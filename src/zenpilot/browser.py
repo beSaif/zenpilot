@@ -133,7 +133,6 @@ BADGE_JS = """(state, send, action) => {
   else if (action != null) b.text.textContent = action;
 }""".replace("LOGO", (files("zenpilot") / "logo.svg").read_text().strip())
 
-# Scrolls the element into view and reports anything covering its center.
 SHOT_MAX = 1024  # default longer side of a screenshot, in pixels: about 870 tokens for a 16:10 viewport
 # An element's size, or the viewport's without one, in CSS pixels, with the device pixel ratio. null if detached.
 BOX_JS = """(el) => {
@@ -147,6 +146,7 @@ REPAINT_JS = """() => new Promise((done) => {
   setTimeout(done, 200);
 })"""
 
+# Scrolls the element into view and reports anything covering its center.
 PREPARE_JS = """(el) => {
   if (!el.isConnected) return ["stale", "", "", ""];
   el.scrollIntoView({block: "center", inline: "center", behavior: "instant"});
