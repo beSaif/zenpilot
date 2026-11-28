@@ -262,6 +262,8 @@ TAB_STATE_JS = "() => [document.title, document.visibilityState, document.hasFoc
 SCROLL_INFO_JS = """() => [innerWidth, innerHeight, scrollX, scrollY,
   document.documentElement.scrollWidth, document.documentElement.scrollHeight]"""
 
+WHEEL_STEP = 200  # px per wheel tick, under the page Gecko clamps a tick to
+
 # Scroll offsets of the window and everything under the viewport's center.
 SCROLL_STATE_JS = """() => {
   const out = [scrollX, scrollY];
@@ -1431,20 +1433,16 @@ class Browser:
     async def scroll(self, tab: dict, direction: str, amount: int) -> str:
         ctx = tab["context"]
         w, h, *_ = await self.run(ctx, SCROLL_INFO_JS)
-        dx, dy = {"down": (0, amount), "up": (0, -amount), "right": (amount, 0), "left": (-amount, 0)}[direction]
+        ux, uy = {"down": (0, 1), "up": (0, -1), "right": (1, 0), "left": (-1, 0)}[direction]
         before = await self.run(ctx, SCROLL_STATE_JS)
+        # Gecko clamps one wheel event to about a page of its scroll target, so send
+        # the amount as several small ticks.
+        steps = [WHEEL_STEP] * (amount // WHEEL_STEP) + [amount % WHEEL_STEP] * (amount % WHEEL_STEP > 0)
+        x, y = int(w // 2), int(h // 2)
+        ticks = [{"type": "scroll", "x": x, "y": y, "deltaX": ux * step, "deltaY": uy * step} for step in steps]
         await self.call(
             "input.performActions",
-            {
-                "context": ctx,
-                "actions": [
-                    {
-                        "type": "wheel",
-                        "id": "wheel",
-                        "actions": [{"type": "scroll", "x": int(w // 2), "y": int(h // 2), "deltaX": dx, "deltaY": dy}],
-                    }
-                ],
-            },
+            {"context": ctx, "actions": [{"type": "wheel", "id": "wheel", "actions": ticks}]},
         )
         # Smooth scrolling takes a while: wait until the position settles (up to 2s),
         # or give up after 0.4s if nothing moved at all.
@@ -1456,7 +1454,7 @@ class Browser:
                 break
             state = now
         if state == before:
-            await self.run(ctx, SCROLL_JS_FALLBACK, dx, dy)
+            await self.run(ctx, SCROLL_JS_FALLBACK, ux * amount, uy * amount)
         _, h, x, y, sw, sh = await self.run(ctx, SCROLL_INFO_JS)
         return f"Scrolled {direction}. Viewport now at y={y:.0f} of {sh:.0f} (height {h:.0f}), x={x:.0f} of {sw:.0f}."
 
