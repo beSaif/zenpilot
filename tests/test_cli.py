@@ -223,6 +223,25 @@ def test_allow_lists_and_removes_sites_allowed_for_a_while(config, capsys):
     assert "For now: other.example.org" in capsys.readouterr().out
 
 
+def test_allow_remove_keeps_a_site_granted_meanwhile(config, monkeypatch, capsys):
+    safety.grant("jobs.example.org")
+    allow("github.com")
+    write = cli.set_config_value
+
+    def write_while_the_server_grants(key, value):
+        write(key, value)
+        safety.grant("new.example.org")  # a popup answered in a running server
+
+    monkeypatch.setattr(cli, "set_config_value", write_while_the_server_grants)
+    assert allow("github.com", "jobs.example.org", "jobs.example.org", remove=True) == 0
+    assert list(safety.grants()) == ["new.example.org"]
+    assert capsys.readouterr().out.splitlines()[-3:] == [
+        "✓ Removed github.com",
+        "✓ Removed jobs.example.org",
+        "· jobs.example.org wasn't allowed; nothing changed",
+    ]
+
+
 def zenpilot(monkeypatch, *argv) -> int:
     """Run the command line; returns its exit code."""
     monkeypatch.setattr(sys, "argv", ["zenpilot", *argv])

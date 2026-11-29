@@ -284,7 +284,7 @@ def allow(args) -> int:
         if granted := _grants():
             print(f"For now: {granted}")
         return 0
-    new, granted, bad = list(cfg.allowlist), grants(), False
+    new, granted, ungrant, bad = list(cfg.allowlist), grants(), [], False
     for text in args.domains:
         site = site_name(text)
         parent = site and next((d for d in new if site.endswith("." + d)), None)
@@ -293,7 +293,8 @@ def allow(args) -> int:
             bad = True
         elif args.remove and (site in new or site in granted):
             new = [d for d in new if d != site]
-            granted.pop(site, None)
+            if granted.pop(site, None):
+                ungrant.append(site)
             print(f"✓ Removed {site}")
         elif args.remove and parent:
             print(f"· {site} is allowed through {parent}, so nothing changed. Remove {parent} to block it.")
@@ -307,8 +308,8 @@ def allow(args) -> int:
             print(f"✓ Added {site}" + (" (and its subdomains)" if "." in site and not is_ip else ""))
     if new != cfg.allowlist:
         set_config_value("allowlist", new)
-    if gone := [d for d in grants() if d not in granted]:
-        revoke(gone)
+    if ungrant:  # only these: a running server may grant another site meanwhile
+        revoke(ungrant)
     return 1 if bad else 0
 
 
