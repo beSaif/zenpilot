@@ -30,11 +30,23 @@
 <span role="button" tabindex="0">SECRETWORD</span>
 <textarea aria-label="Box"></textarea>
 <div role="button" tabindex="0" aria-label="Turns editable" onmousedown="this.contentEditable = 'true'">Turns editable:</div>
+<!-- Dialogs opened by a middle or right click keep zenpilot from removing its guards itself. -->
+<button onauxclick="alert('middle')">Middle alerts</button>
+<button oncontextmenu="alert('right')">Right alerts</button>
+<button onclick="checkGuards()">Check guards</button>
 <!-- A site that isn't allowlisted (127.0.0.1, while the tests allow localhost) starts a download, then comes back. -->
 <a id="away">Leave and come back</a>
 <pre id="log" aria-label="Log"></pre>
 <script>
   function log(msg) { document.getElementById("log").textContent += msg + "\n"; }
+  function checkGuards() {
+    // Like the user's own Ctrl+V and right click, after zenpilot's clicks are done.
+    const paste = new ClipboardEvent("paste", {bubbles: true, cancelable: true});
+    document.body.dispatchEvent(paste);
+    const menu = new MouseEvent("contextmenu", {bubbles: true, cancelable: true});
+    document.body.dispatchEvent(menu);
+    log("paste canceled:" + paste.defaultPrevented + " menu canceled:" + menu.defaultPrevented);
+  }
   document.getElementById("away").href = `http://127.0.0.1:${location.port}/away.html`;
   const card = document.getElementById("card"), done = document.getElementById("done");
   card.addEventListener("dragstart", (e) => e.dataTransfer.setData("text/plain", "card"));

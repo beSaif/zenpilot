@@ -794,6 +794,26 @@ async def test_a_right_click_keeps_zens_own_menu_closed_when_the_page_has_none()
     assert b.scripts[scripts:] == [(PREPARE_JS, None)]  # no guard left listening
 
 
+async def test_click_guards_go_away_on_their_own_when_a_dialog_skips_their_removal():
+    b = await input_browser()
+    pay = b.ref_for(2)
+
+    async def opens_dialog(ref, button, double):  # the page's auxclick or contextmenu handler
+        b._dialogs["a"] = confirm("a", "Sure?")
+
+    b._click = opens_dialog
+    guards = [("middle", PASTE_GUARD_JS, PASTE_RESULT_JS), ("right", MENU_GUARD_JS, MENU_RESULT_JS)]
+    for button, guard, unguard in guards:
+        b.scripts.clear()
+        b._dialogs.pop("a", None)
+        assert "opened a dialog (confirm)" in await b.click(pay, button=button)
+        assert (guard, "zenpilot") in b.scripts and all(fn != unguard for fn, _ in b.scripts)
+    # So each guard removes itself: page timers wait for the dialog, then run.
+    assert 'removeEventListener("paste", h, true);\n    if (globalThis.zenpilotPaste === h)' in PASTE_GUARD_JS
+    assert "}, 2000);" in PASTE_GUARD_JS
+    assert "{once: true}" in MENU_GUARD_JS and 'removeEventListener("contextmenu", s.handler), 2000)' in MENU_GUARD_JS
+
+
 async def test_drag_moves_the_mouse_in_steps_from_one_ref_to_the_other():
     b = await input_browser()
     card, done = b.ref_for(0), b.ref_for(1)

@@ -608,6 +608,17 @@ async def test_a_middle_click_never_pastes_the_users_selection(site, config):
         assert "SECRETWORD" not in re.search(r".*textbox \"Box\".*", await s.ok("read_page")).group(0)
 
 
+async def test_guards_dont_outlast_a_click_that_opens_a_dialog(site, config):
+    async with zenpilot(config) as s, fixture_tab(s, f"{site}/extras.html"):
+        page = await s.ok("read_page")
+        for name, button in [("Middle alerts", "middle"), ("Right alerts", "right")]:
+            assert "opened a dialog (alert)" in await s.ok("click", ref=ref(page, "button", name), button=button)
+            await s.ok("handle_dialog")
+        await asyncio.sleep(2.5)  # the guards' own timers, which waited for the dialogs
+        await s.ok("click", ref=ref(page, "button", "Check guards"))
+        assert "paste canceled:false menu canceled:false" in await page_log(s)
+
+
 async def test_a_download_a_declined_site_started_isnt_reported_later(site, config):
     async with zenpilot(config) as s, fixture_tab(s, f"{site}/extras.html"):
         page = await s.ok("read_page")

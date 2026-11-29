@@ -303,7 +303,10 @@ MENU_GUARD_JS = """() => {
   if (globalThis.zenpilotMenu) removeEventListener("contextmenu", globalThis.zenpilotMenu.handler);
   const s = globalThis.zenpilotMenu = {own: null};
   s.handler = (e) => { s.own = e.defaultPrevented; if (!e.defaultPrevented) e.preventDefault(); };
-  addEventListener("contextmenu", s.handler);
+  // Only for this click's menu, and gone soon even if a dialog keeps MENU_RESULT_JS from running:
+  // page timers wait while a dialog is open, then run once it's answered.
+  addEventListener("contextmenu", s.handler, {once: true});
+  setTimeout(() => removeEventListener("contextmenu", s.handler), 2000);
 }"""
 MENU_RESULT_JS = """() => {
   const s = globalThis.zenpilotMenu;
@@ -323,17 +326,21 @@ PASTE_GUARD_JS = """(el) => {
   const editable = (n) => n && (n.isContentEditable || /^(input|textarea|iframe|frame|object|embed)$/i.test(n.tagName));
   if (el.ownerDocument.designMode === "on" || editable(el) || editable(at)) return true;
   if (globalThis.zenpilotPaste) removeEventListener("paste", globalThis.zenpilotPaste, true);
-  globalThis.zenpilotPaste = (e) => { e.preventDefault(); e.stopImmediatePropagation(); };
-  addEventListener("paste", globalThis.zenpilotPaste, true);
+  const h = globalThis.zenpilotPaste = (e) => { e.preventDefault(); e.stopImmediatePropagation(); };
+  addEventListener("paste", h, true);
+  // Gone soon even if a dialog keeps PASTE_RESULT_JS from running, so the user's own pastes work:
+  // page timers wait while a dialog is open, then run once it's answered.
+  setTimeout(() => {
+    removeEventListener("paste", h, true);
+    if (globalThis.zenpilotPaste === h) globalThis.zenpilotPaste = null;
+  }, 2000);
   return false;
 }"""
 PASTE_RESULT_JS = """() => {
   if (globalThis.zenpilotPaste) removeEventListener("paste", globalThis.zenpilotPaste, true);
   globalThis.zenpilotPaste = null;
 }"""
-MIDDLE_PASTE = (
-    "Middle clicks aren't allowed on text fields: on Linux they paste the user's selected text into the page."
-)
+MIDDLE_PASTE = "Middle clicks aren't allowed on text fields: they can paste the user's selected text into the page."
 
 # Gets both ends of a drag on screen. Returns [status, how, source x, y, target x, y] with the
 # centers: status "ok", "stale" or "apart" (they don't fit on screen together); how "html" for an
