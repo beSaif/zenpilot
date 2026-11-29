@@ -48,6 +48,12 @@ def test_desktop_settings_reach_the_server():
     assert mcp_config["args"][-2:] == ["--upload-dirs", "${user_config.upload_dirs}"]
 
 
+def test_listing_images_are_in_the_bundle():
+    manifest = json.loads((ROOT / "mcpb/manifest.json").read_text())
+    for path in [manifest["icon"], *manifest["screenshots"]]:
+        assert (ROOT / "mcpb" / path).is_file()  # mcpb pack takes everything in mcpb/ not in .mcpbignore
+
+
 @pytest.mark.parametrize(
     ("args", "dirs"),
     [

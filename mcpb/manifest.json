@@ -3,17 +3,23 @@
   "name": "zenpilot",
   "display_name": "zenpilot",
   "version": "0.8.0",
-  "description": "Let Claude drive the Zen browser: tabs, reading pages, clicking and typing, behind a site allowlist.",
-  "long_description": "On first use, a dialog asks which Zen profile Claude should use: a separate, logged-out profile zenpilot creates, or your own. zenpilot then starts Zen with remote debugging (offering to reopen it if it's already open) and controls it over WebDriver BiDi. Sites must be allowed first: a dialog asks when Claude needs a new one. Requires Zen (in /Applications on a Mac; on Linux, on PATH or set ZENPILOT_ZEN, plus zenity or kdialog for dialogs). Settings: ~/.config/zenpilot/config.toml.",
+  "description": "Let Claude use your Zen browser, on the sites you allow.",
+  "long_description": "Let Claude use your Zen browser, kind of like Claude in Chrome but for Zen. There's no browser extension: zenpilot starts Zen with its remote control on and talks to it directly.\n\n### What Claude can do\n\n- Open, switch and close tabs, and go to pages\n- Read a page and find its links, buttons and fields\n- Click, type, pick options, press keys, scroll and upload files\n- Take screenshots, and read the console and network requests to help you debug a site\n\n### You stay in control\n\n- **Only sites you allow.** When Claude needs a new site, a popup asks you. You can also list sites under Allowed sites in this extension's settings.\n- **A glow and a Stop button.** While Claude works, the page glows orange and a badge says what it's doing. Press Stop to halt it.\n- **A separate profile.** By default Claude uses its own Zen profile, logged out of everything. You can pick your everyday profile instead.\n- **A log.** Every action is written to a log on your computer. Typed text is left out.\n- **Read-only mode.** Turn it on in the settings to let Claude look but not click or type.\n\nMore settings are in `~/.config/zenpilot/config.toml`.\n\n### Requirements\n\n- [Zen](https://zen-browser.app), in /Applications on a Mac\n- macOS for Claude Desktop\n- On Linux, zenity or kdialog for the popups",
   "author": {
     "name": "beSaif",
     "url": "https://github.com/beSaif"
   },
-  "homepage": "https://github.com/beSaif/zenpilot",
+  "homepage": "https://zenpilot.codesaif.dev",
+  "documentation": "https://github.com/beSaif/zenpilot#readme",
+  "support": "https://github.com/beSaif/zenpilot/issues",
   "repository": {
     "type": "git",
     "url": "https://github.com/beSaif/zenpilot.git"
   },
+  "icon": "icon.png",
+  "screenshots": [
+    "screenshot.png"
+  ],
   "server": {
     "type": "uv",
     "entry_point": "server.py",
