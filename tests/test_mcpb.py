@@ -18,4 +18,5 @@ async def test_bundle_matches_package():
     assert bundle["dependencies"] == ["zenpilot>=0.4.1"]
     server = json.loads((ROOT / "server.json").read_text())
     assert server["version"] == server["packages"][0]["version"] == version
-    assert [t["name"] for t in manifest["tools"]] == [t.name for t in await mcp.list_tools()]
+    # Every registered tool, also those the config hides from the client's list.
+    assert [t["name"] for t in manifest["tools"]] == [t.name for t in await mcp.all_tools()]

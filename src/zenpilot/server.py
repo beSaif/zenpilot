@@ -6,14 +6,19 @@ import os
 import signal
 import sys
 import time
+import traceback
 from contextvars import ContextVar
 from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
 
 import anyio
+from mcp.server.lowlevel import NotificationOptions
 from mcp.server.mcpserver import Image, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
+from mcp.server.stdio import stdio_server
+from mcp.server.subscriptions import InMemorySubscriptionBus
+from mcp.shared.subscriptions import ToolsListChanged
 
 from . import dialogs, har
 from .bidi import BiDiError
@@ -62,7 +67,62 @@ opened with close_tab, unless the user wants to see the result or keep working t
 When the tools can't do something a task needs, or only with a workaround, call \
 report_limitation so the zenpilot developers can fix it."""
 
-mcp = MCPServer("zenpilot", instructions=INSTRUCTIONS)
+MUTATING: set[str] = set()  # tools registered with mutates=True
+MOCKING_TOOLS = {"network_route", "network_unroute"}
+_listed: frozenset[str] | None = None  # the tools hidden when the client last listed them
+
+
+def _hidden() -> frozenset[str]:
+    """Tools the config turns off, which the tool list leaves out so Claude doesn't try them."""
+    try:
+        cfg = load_config()
+    except (OSError, ValueError):
+        return frozenset()  # every call reports the config error, which says more
+    hidden = set()
+    if not cfg.allow_request_mocking:
+        hidden |= MOCKING_TOOLS
+    if not cfg.upload_dirs:
+        hidden.add("upload")
+    if cfg.read_only:
+        hidden |= MUTATING
+    return frozenset(hidden)
+
+
+class ZenpilotServer(MCPServer):
+    """Lists only the tools the config allows. Hidden ones can still be called, and say why they're off."""
+
+    async def list_tools(self):
+        global _listed
+        _listed = _hidden()
+        return [t for t in await self.all_tools() if t.name not in _listed]
+
+    async def all_tools(self):
+        return await super().list_tools()
+
+    async def run_stdio_async(self) -> None:
+        # MCPServer's, but telling the client the tool list can change, so it lists again on list_changed.
+        server = self._lowlevel_server
+        async with stdio_server() as (read_stream, write_stream):
+            options = server.create_initialization_options(NotificationOptions(tools_changed=True))
+            await server.run(read_stream, write_stream, options)
+
+
+async def _tell_tool_changes(ctx, call_next):
+    """After a tool call, tell the client to list the tools again if a config change hid or showed some."""
+    global _listed
+    result = await call_next(ctx)
+    if ctx.method == "tools/call" and _listed is not None and (hidden := _hidden()) != _listed:
+        _listed = hidden  # once per change, even if the client doesn't list again
+        try:
+            await ctx.session.send_tool_list_changed()  # clients from before 2026-07-28
+            await _bus.publish(ToolsListChanged())  # newer ones, on their subscriptions/listen stream
+        except Exception as e:  # only a hint to the client; the call itself went through
+            print(f"zenpilot: couldn't say the tool list changed: {e!r}", file=sys.stderr)
+    return result
+
+
+_bus = InMemorySubscriptionBus()
+mcp = ZenpilotServer("zenpilot", instructions=INSTRUCTIONS, subscriptions=_bus, middleware=[_tell_tool_changes])
 browser = Browser()
 session_report = SessionReport(zen_version=zen_version())
 _launching = asyncio.Lock()
@@ -137,10 +197,32 @@ async def _mark(context: str) -> None:
     await browser.mark(context, _action())
 
 
+READ_ONLY = (
+    "zenpilot is in read-only mode, so you can't do that. Tell the user; reading tools still work. "
+    "They can turn it off with read_only = false in the config."
+)
+NEXT_STEP = "Call read_page or list_tabs, try once more, then report_limitation if it still fails."
+ERROR_CHARS = 300  # of an error message zenpilot didn't write, which may quote the page
+
+
+def _error_detail(e: Exception, typed: bool) -> str:
+    """What went wrong, for Claude and the audit log. Without the message if it might quote typed text."""
+    kind = e.error if isinstance(e, BiDiError) else e.__class__.__name__  # `type` is a tool here
+    message = e.message if isinstance(e, BiDiError) else str(e)
+    if typed or not message:
+        return kind
+    if len(message) > ERROR_CHARS:
+        message = message[: ERROR_CHARS - 1] + "\N{HORIZONTAL ELLIPSIS}"
+    return f"{kind}: {message}"
+
+
 def tool(mutates: bool = False, redact: tuple[str, ...] = ()):
     """Register an MCP tool with config loading, read-only gating, error mapping and auditing."""
 
     def decorator(fn):
+        if mutates:
+            MUTATING.add(fn.__name__)
+
         @functools.wraps(fn)
         async def wrapper(**kwargs):
             try:
@@ -157,7 +239,7 @@ def tool(mutates: bool = False, redact: tuple[str, ...] = ()):
             start, ok, error, finding = time.perf_counter(), False, None, True
             try:
                 if mutates and cfg.read_only:
-                    raise Blocked(f"zenpilot is in read-only mode ({CONFIG_PATH}), so {fn.__name__} is disabled.")
+                    raise Blocked(READ_ONLY)
                 if cfg.auto_launch and not browser.connected:
                     async with _launching:
                         await anyio.to_thread.run_sync(_start_zen, cfg)
@@ -183,11 +265,13 @@ def tool(mutates: bool = False, redact: tuple[str, ...] = ()):
                 error = str(e)
                 raise ToolError(error) from None
             except BiDiError as e:
-                error = str(e)
-                raise ToolError(f"Browser error: {e}") from None
-            except Exception as e:
-                error = repr(e)
-                raise
+                error = _error_detail(e, any(kwargs.get(k) for k in redact))
+                raise ToolError(f"Zen reported an error ({error}). {NEXT_STEP}") from None
+            except Exception as e:  # a zenpilot bug: the session report collects these
+                error = _error_detail(e, any(kwargs.get(k) for k in redact))
+                tb = "".join(traceback.format_tb(e.__traceback__))
+                print(f"zenpilot: {fn.__name__} failed ({error}):\n{tb}", file=sys.stderr)
+                raise ToolError(f"Something went wrong in zenpilot ({error}). {NEXT_STEP}") from None
             finally:
                 ms = (time.perf_counter() - start) * 1000
                 params = {k: ({"chars": len(v)} if k in redact and v is not None else v) for k, v in kwargs.items()}
