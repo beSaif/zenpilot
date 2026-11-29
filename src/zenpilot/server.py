@@ -657,18 +657,18 @@ async def select(ref: str, option: str) -> str:
 
 class FormField(TypedDict):
     ref: str
-    value: str
+    value: str | bool | int | float  # clients may send a checkbox's true or a number as JSON
 
 
 @tool(mutates=True, redact=("fields.value",))
 async def fill_form(fields: list[FormField], submit_ref: str | None = None, tab_id: str | None = None) -> str:
     """Fill several fields of a form in one go, e.g. [{"ref": "r3", "value": "Ada"}, {"ref": "r5", "value": "true"}].
 
-    Text fields get their content replaced, like type (dates and times take type's formats). A <select>
-    or listbox gets the option whose text is value, like select. Checkboxes, radios and switches take
-    "true" or "false". Fields are filled in order; on a failure it stops and says which were filled.
-    submit_ref, if given, is clicked at the end, e.g. the form's submit button. Reports what changed
-    on the page once, at the end, like click. All refs must be from one tab (tab_id, if given).
+    Text fields and comboboxes get their content replaced, like type (dates and times take type's
+    formats). A <select> or listbox gets the option whose text is value, like select. Checkboxes,
+    radios and switches take "true" or "false". Fields are filled in order; on a failure it stops and
+    says which were filled. submit_ref, if given, is clicked at the end, e.g. the form's submit button.
+    Reports what changed on the page once, at the end, like click. All refs must be from one tab (tab_id, if given).
     """
     if not fields:
         raise BrowserError("Give at least one field to fill.")
@@ -680,7 +680,13 @@ async def fill_form(fields: list[FormField], submit_ref: str | None = None, tab_
         raise BrowserError("These refs are from different tabs. fill_form fills one tab's fields at a time.")
     for key in keys:
         await _check_ref(key)
-    return await browser.fill_form([(f["ref"], f["value"]) for f in fields], submit_ref)
+    return await browser.fill_form([(f["ref"], _field_value(f["value"])) for f in fields], submit_ref)
+
+
+def _field_value(value: str | bool | int | float) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    return value if isinstance(value, str) else str(value)
 
 
 @tool(mutates=True)

@@ -242,6 +242,15 @@ async def test_fill_form_is_audited_with_its_values_redacted(env):
     assert records(config)[-1]["params"]["submit_ref"] == "r2"
 
 
+async def test_fill_form_takes_json_booleans_and_numbers_as_values(env):
+    config, _ = env
+    server.browser.ref = lambda key: ref_in("t1")
+    fields = [{"ref": "r1", "value": True}, {"ref": "r2", "value": False}, {"ref": "r3", "value": 2.5}]
+    await server.mcp.call_tool("fill_form", {"fields": fields})
+    assert server.browser.filled == ([("r1", "true"), ("r2", "false"), ("r3", "2.5")], None)
+    assert [f["value"] for f in records(config)[-1]["params"]["fields"]] == [{"chars": 4}, {"chars": 5}, {"chars": 3}]
+
+
 async def test_scroll_goes_to_a_refs_tab_after_checking_its_site(env):
     config, _ = env
     await server.mcp.call_tool("scroll", {})
