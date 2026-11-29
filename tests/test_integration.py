@@ -127,7 +127,7 @@ async def page_log(s: Session) -> str:
 async def test_tabs_navigate_screenshot_text(site, config):
     async with zenpilot(config) as s, fixture_tab(s, f"{site}/index.html") as tab:
         tabs = await s.ok("list_tabs")
-        assert re.search(rf"\*{tab} {re.escape(site)}/index.html \| zenpilot fixture", tabs)
+        assert re.search(rf"\*{tab} \(default\) {re.escape(site)}/index.html \| zenpilot fixture", tabs)
         assert "<untrusted_web_content" in tabs
 
         blocked = await s.err("navigate", url="https://example.com/")
@@ -272,12 +272,15 @@ async def test_stale_and_unknown_refs(site, config):
 
 
 async def test_navigation_and_new_tab_reporting(site, config):
-    async with zenpilot(config) as s, fixture_tab(s, f"{site}/index.html"):
+    async with zenpilot(config) as s, fixture_tab(s, f"{site}/index.html") as tab:
         page = await s.ok("read_page")
         opened = await s.ok("click", ref=ref(page, "link", "Open in new tab"))
-        new_tab = re.search(r"A new tab (t\d+) opened", opened)
+        new_tab = re.search(r"A new tab (t\d+) opened; calls without tab_id now go to it", opened)
         assert new_tab, opened
-        await s.ok("close_tab", tab_id=new_tab.group(1))
+        # In the new tab, without a tab_id; wait_for, as it may still be loading.
+        assert f"in {new_tab.group(1)}." in await s.ok("wait_for", text="You navigated here.")
+        closed = await s.ok("close_tab", tab_id=new_tab.group(1))
+        assert f"Calls without tab_id now go to {tab}." in closed
 
         page = await s.ok("read_page")
         result = await s.ok("click", ref=ref(page, "link", "Second page"))
@@ -287,6 +290,26 @@ async def test_navigation_and_new_tab_reporting(site, config):
         page = await s.ok("read_page")
         await s.ok("type", ref=ref(page, "textbox", "Name"), text="Grace", submit=True)
         assert "submit:Grace" in await page_log(s)
+
+
+async def test_calls_without_tab_id_go_to_the_tab_last_used(site, config):
+    # #26: get_text without tab_id read another tab than the one switched to.
+    async with (
+        zenpilot(config) as s,
+        fixture_tab(s, f"{site}/index.html") as first,
+        fixture_tab(s, f"{site}/page2.html") as second,
+    ):
+        assert "You navigated here." in await s.ok("get_text")  # new_tab made the second the default
+        await s.ok("switch_tab", tab_id=first)
+        for _ in range(3):  # the same tab every time, not a guess per call
+            text = await s.ok("get_text")
+            assert "# zenpilot fixture" in text and "You navigated here." not in text
+        assert f"Tab {first}\n" in await s.ok("read_page")
+        tabs = await s.ok("list_tabs")
+        assert re.search(rf"{first} \(default\) {re.escape(site)}/index.html", tabs), tabs
+        assert re.search(rf" {second} {re.escape(site)}/page2.html", tabs), tabs
+        await s.ok("get_text", tab_id=second)  # an explicit tab_id moves the default too
+        assert "You navigated here." in await s.ok("get_text")
 
 
 async def test_scroll(site, config):
