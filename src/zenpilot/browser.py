@@ -86,6 +86,7 @@ CAPABILITIES = {
 # state: "on", "waiting" (no tool call for a while), "paused", "pausing" and "stopping" (the user
 # pressed the button during an action), "stopped", "needs" (an OS popup waits for the user),
 # "hidden" (for screenshots) or "off". text is the second line; steps the recent actions.
+# "stopping" has no buttons: Stop is already pressed, and Dismiss comes once the step is done.
 # A button sends [name, where it was clicked] (null from the keyboard), so zenpilot can tell
 # the user's click from its own synthetic one landing on the badge.
 BADGE_JS = """(state, send, text, steps) => {
@@ -158,6 +159,8 @@ BADGE_JS = """(state, send, text, steps) => {
     const $ = (s) => root.querySelector(s);
     b = globalThis.zenpilotBadge = {host, pill: $(".pill"), word: $(".word"), text: $(".text"),
       steps: $(".steps"), live: $(".live"), buttons: root.querySelectorAll("[data-send]"), state: ""};
+    // A mouse press doesn't take focus from the page, so Claude's next keys still go to its field.
+    root.addEventListener("mousedown", (e) => e.preventDefault());
     root.addEventListener("click", (e) => {
       const button = e.target.closest?.("button");
       if (!e.isTrusted || !button) return;
@@ -184,7 +187,9 @@ BADGE_JS = """(state, send, text, steps) => {
   b.text.textContent = b.text.title = text || "";
   for (const button of b.buttons) button.hidden = !shown.includes(button.dataset.send);
   const li = (s) => Object.assign(document.createElement("li"), {textContent: s});
-  b.steps.replaceChildren(...(steps || []).map(li));
+  // The newest step is often the second line already; list it only when it isn't.
+  steps = (steps || []).filter((s, i, all) => i < all.length - 1 || s !== text);
+  b.steps.replaceChildren(...steps.map(li));
   b.text.classList.toggle("more", b.steps.children.length > 0);
   if (!b.steps.children.length) { b.steps.hidden = true; b.text.setAttribute("aria-expanded", "false"); }
   // Announce changes of state, not every action.
@@ -629,7 +634,7 @@ class Browser:
             yield
         finally:
             self._busy -= 1
-            if self._settling and self._busy == 0:  # "Stopping after this step" becomes Stopped
+            if self._settling and self._busy <= self._holding:  # "Stopping after this step" becomes Stopped
                 self._settling = False
                 await self._show()
             loop = asyncio.get_running_loop()
@@ -647,6 +652,10 @@ class Browser:
         loop = asyncio.get_running_loop()
         deadline = loop.time() + seconds
         self._holding += 1
+        if self.paused and not self.stopped:  # the badge says Paused while this waits
+            if self._busy <= self._holding:  # unless another call is still doing a step
+                self._settling = False
+            await self._show()
         try:
             while self.paused and not self.stopped:
                 if loop.time() >= deadline:
@@ -715,17 +724,14 @@ class Browser:
 
     def _look(self) -> tuple[str, str]:
         """The badge's state and second line, from what the user pressed and what Claude is doing."""
-        running = self._busy > self._holding  # a step is being done, not waiting for Resume
         if self._needs is not None:
             return "needs", self._needs
         if self.stopped:
-            if running:
-                self._settling = True
+            if self._settling:
                 return "stopping", "Stopping after this step\u2026"
             return ("off" if self._dismissed else "stopped"), "Tell Claude what to do next in the Claude app."
         if self.paused:
-            if running:
-                self._settling = True
+            if self._settling:
                 return "pausing", "Pausing after this step\u2026"
             return "paused", "Claude waits until you resume."
         if self._waiting:
@@ -765,13 +771,15 @@ class Browser:
         self._needs = text
         await self._show()
 
-    def _own(self, at: list | None) -> bool:
+    def _own(self, button: object, at: list | None) -> bool:
         """Whether a badge click came from zenpilot's own input action landing on it, not the user."""
         if not (self._busy_input or time.monotonic() - self._acted < 1):
             return False
         keys, point, top = self._input
         if at is None:  # Enter or Space on a focused button: zenpilot's if it was pressing keys
-            return keys
+            # Whose Enter it was can't be told, so Stop and Pause count anyway: a wrong Stop only
+            # makes Claude ask the user, while a dropped one ignores them. Claude can't Resume itself.
+            return keys and button not in ("stop", "pause")
         if not (point and isinstance(at, list) and len(at) == 4):
             return False
         # The badge is in the top frame: compare viewport points there, screen points from a frame.
@@ -782,15 +790,16 @@ class Browser:
         if params.get("channel") != "zenpilot":
             return
         data = unwrap(params["data"])
-        if not (isinstance(data, list) and len(data) == 2) or self._own(data[1]):
+        if not (isinstance(data, list) and len(data) == 2) or self._own(*data):
             return
         button = data[0]
+        running = self._busy > self._holding  # a step is being done, not waiting for Resume
         if button == "stop":
-            self.stopped, self.paused, self._dismissed = True, False, False
+            self.stopped, self.paused, self._dismissed, self._settling = True, False, False, running
         elif button == "pause" and not self.stopped:
-            self.paused = True
+            self.paused, self._settling = True, running
         elif button == "resume":
-            self.paused = False
+            self.paused, self._settling = False, False
         elif button == "dismiss" and self.stopped:
             self._dismissed = True
         else:

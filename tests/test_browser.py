@@ -259,12 +259,23 @@ async def test_a_click_point_zenpilot_couldnt_tell_never_hides_a_press():
     assert b.stopped
 
 
-async def test_enter_on_a_focused_badge_button_is_the_users_unless_zenpilot_was_pressing_keys():
+async def test_enter_on_a_focused_resume_is_the_users_unless_zenpilot_was_pressing_keys():
     b = BadgeBrowser()
+    b.paused = True
     b._input, b._busy_input = (True, None, True), True  # zenpilot is pressing keys
-    b.press("stop", None)
-    assert not b.stopped
+    b.press("resume", None)
+    assert b.paused  # Claude can't resume itself
     b._input = (False, [40, 760, None, None], True)  # zenpilot is clicking
+    b.press("resume", None)
+    assert not b.paused
+
+
+async def test_enter_on_a_focused_stop_or_pause_always_counts():
+    b = BadgeBrowser()
+    b._input, b._busy_input = (True, None, True), True  # zenpilot is pressing keys: whose Enter can't be told
+    b.press("pause", None)
+    assert b.paused
+    b._busy_input, b._acted = False, time.monotonic()  # it just ended
     b.press("stop", None)
     assert b.stopped
 
@@ -302,13 +313,61 @@ async def test_a_call_waiting_out_the_pause_shows_paused_and_goes_on_after_resum
     b = BadgeBrowser()
     b._badge_tab, b.paused = "c1", True
     async with b.session(9222):
+        await b.mark("c1")  # as server._mark does: show the badge, then wait
+        assert b.shown[-1][1:] == ("paused", "Claude waits until you resume.")
         hold = asyncio.ensure_future(b.hold_while_paused(5))
         await asyncio.sleep(0.01)
-        b.press("pause", [1, 2, 3, 4])  # again, while waiting: still Paused, not Pausing
+        assert b.shown[-1][1] == "paused"  # for the whole wait, not "Pausing after this step"
+        b.press("pause", [1, 2, 3, 4])  # again, while waiting: still Paused
         assert (await b.settled())[0] == "paused"
         b.press("resume", [1, 2, 3, 4])
         assert await hold
         assert b._holding == 0
+    b.end_timers()
+
+
+async def test_reading_while_paused_shows_paused():
+    b = BadgeBrowser()
+    b.paused = True
+    async with b.session(9222):
+        await b.mark("c1", "Reading the page")
+        assert b.shown[-1][1] == "paused"
+    assert b.shown[-1][1] == "paused"
+    b.end_timers()
+
+
+async def test_pause_pressed_during_a_read_next_to_a_waiting_call_ends_as_paused(monkeypatch):
+    monkeypatch.setattr("zenpilot.browser.WAIT_POLL_SECONDS", 0.01)
+    b = BadgeBrowser()
+    b._badge_tab, b.paused = "c1", True
+
+    async def held():
+        async with b.session(9222):
+            await b.mark("c1")
+            return await b.hold_while_paused(5)
+
+    hold = asyncio.ensure_future(held())
+    await asyncio.sleep(0.02)
+    async with b.session(9222):  # a read in parallel
+        await b.mark("c1", "Reading the page")
+        b.press("pause", [1, 2, 3, 4])  # during the read: it's a step being done
+        assert (await b.settled())[0] == "pausing"
+    assert b.shown[-1][1] == "paused"  # the read ended; the other call still waits
+    b.press("resume", [1, 2, 3, 4])
+    assert await hold
+    b.end_timers()
+
+
+async def test_a_hold_with_nothing_paused_leaves_the_badge_alone():
+    b = BadgeBrowser()
+    b._badge_tab = "c1"
+    async with b.session(9222):
+        await b.mark("c1", "Clicking “Pay”")
+        b.press("stop", [1, 2, 3, 4])
+        assert (await b.settled())[0] == "stopping"
+        await b.hold_while_paused(1)  # not paused: returns at once, the step still runs
+        assert b.shown[-1][1] == "stopping"
+    assert b.shown[-1][1] == "stopped"
     b.end_timers()
 
 
