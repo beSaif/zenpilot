@@ -529,14 +529,15 @@ def _grant(domain: str, cfg: Config, url: str = "") -> bool | None:
 async def _tab(tab_id: str | None, use: bool = True) -> dict:
     """Resolve a tab (default: the one last used) and enforce the allowlist on its current page.
 
-    With use, it becomes the default for calls without tab_id, once the allowlist lets it through.
+    With use, it becomes the default for calls without tab_id, once the allowlist lets it through
+    and any pause is over: a call refused meanwhile changes nothing.
     """
     tab = await browser.tab(tab_id)
     _domain.set(domain_of(tab["url"]))
     check_url(tab["url"], _cfg.get())
+    await _mark(tab["context"])
     if use:
         browser.use(tab["id"])
-    await _mark(tab["context"])
     return tab
 
 

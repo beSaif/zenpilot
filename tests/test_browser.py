@@ -301,6 +301,15 @@ async def test_changes_name_the_dialog_or_form_an_added_line_is_in():
     assert '+ in alertdialog "' + "x" * 40 + '\u2026": r7 button "Close"' in out  # the page names it: capped
 
 
+async def test_a_dialog_with_a_ref_still_names_its_lines():
+    before = [Item(0, 'button "Delete"', "a", "n1", 'button "Delete"')] * 3
+    # read_page gives sections refs, so a dialog has a node like a control.
+    after = [*before, Item(0, 'dialog "Confirm"', "a", "d1", 'dialog "Confirm"', size=1)]
+    after.append(Item(1, 'button "OK"', "a", "n2", 'button "OK"'))
+    out = (await changes_after(before, after)).split("Page changes:\n")[1]
+    assert '+ in dialog "Confirm": r' in out and 'button "OK"' in out, out
+
+
 async def test_many_removed_lines_become_a_count_and_added_ones_are_capped():
     from zenpilot.browser import MAX_ADDED, MAX_REMOVED
 

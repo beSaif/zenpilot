@@ -734,7 +734,7 @@ def _contexts(items: list[Item]) -> dict[int, str]:
         if inner := dialogs or [p for _, kind, p in stack if p]:
             out[i] = inner[-1]
         kind, _, name = it.line.partition(" ")
-        if kind in ("dialog", "alertdialog", "form") and not it.shared_id:
+        if kind in ("dialog", "alertdialog", "form"):  # with a ref or not: read_page gives sections refs
             name = name or _heading(items, i)
             if len(name) > CONTEXT_CHARS + 2:
                 name = name[: CONTEXT_CHARS + 1] + '\u2026"'

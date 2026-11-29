@@ -295,6 +295,19 @@ async def test_a_blank_new_tab_doesnt_wait_out_a_pause_but_loading_a_url_does(en
     assert opened == ["t3"] and b.marked == "c1"
 
 
+async def test_a_call_refused_while_paused_doesnt_change_the_default_tab(env):
+    b = server.browser
+    b.tabs_list.append({"id": "t3", "context": "c3", "url": "https://ok.com/other", "title": "", "active": False})
+    b.use("t1")
+    b.paused, b.badge_tab = True, "c1"
+    with pytest.raises(server.ToolError, match="paused"):
+        await server.navigate(url="https://ok.com/done", tab_id="t3")
+    assert b._used == "t1"
+    b.paused = False
+    await server.navigate(url="https://ok.com/done", tab_id="t3")
+    assert b._used == "t3"
+
+
 async def test_a_held_action_in_another_tab_leaves_the_paused_badge_where_it_is(env):
     b = server.browser
     b.paused, b.badge_tab = True, "c2"  # the user sees Paused, and its Resume button, in another tab
