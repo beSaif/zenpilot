@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -537,6 +538,14 @@ async def test_a_click_that_loads_a_blocked_page_doesnt_show_it(env):
     assert landed.get() is not None
     await server.press_key(keys="Enter")
     assert landed.get() is None  # each call starts afresh
+
+
+async def test_a_click_that_loads_a_just_declined_site_doesnt_promise_a_prompt(env):
+    server._declined["mail.example.com"] = time.time()  # read_page would refuse at once
+    server.browser.click_lands = True
+    server.browser.landing = "https://mail.example.com/inbox"
+    out = await server.click(ref="r1")
+    assert out.endswith("mail.example.com isn't allowed (ask the user to allow it).")
 
 
 async def test_a_parallel_call_neither_loses_nor_gets_a_clicks_outline(env):
