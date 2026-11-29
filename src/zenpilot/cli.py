@@ -203,7 +203,9 @@ def _claude_code() -> tuple[bool, str | None, str]:
     except (OSError, subprocess.SubprocessError):
         r = None
     if r and r.returncode:
-        return True, None, ""
+        if "No MCP server found" in r.stdout + r.stderr:
+            return True, None, ""
+        r = None  # failed some other way: the file may still tell
     if r:
         fields = dict(line.strip().split(": ", 1) for line in r.stdout.splitlines() if ": " in line.strip())
         cmd = " ".join(filter(None, [fields.get("Command"), fields.get("Args")]))

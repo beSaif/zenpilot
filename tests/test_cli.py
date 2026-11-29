@@ -544,6 +544,20 @@ def test_doctor_asks_claude_when_its_on_path(machine):
     assert ["/usr/bin/claude", "mcp", "get", "zenpilot"] in machine.calls
 
 
+def test_doctor_reads_the_file_when_claude_fails(machine, monkeypatch):
+    machine.add("claude")
+    cli.CLAUDE_CODE_CONFIG.write_text(json.dumps({"mcpServers": {"zenpilot": {"command": "/opt/zp"}}}))
+
+    def hangs(cmd, **kw):
+        raise subprocess.TimeoutExpired(cmd, 10)
+
+    monkeypatch.setattr(cli.subprocess, "run", hangs)
+    assert doctor()[1]["Claude Code"]["detail"] == "/opt/zp (user scope)"
+    failed = subprocess.CompletedProcess([], 1, "", "Not logged in")
+    monkeypatch.setattr(cli.subprocess, "run", lambda cmd, **kw: failed)
+    assert doctor()[1]["Claude Code"]["detail"] == "/opt/zp (user scope)"
+
+
 def test_claude_code_config_follows_claude_config_dir(monkeypatch, tmp_path):
     import importlib
 
