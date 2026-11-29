@@ -52,7 +52,8 @@ def server_command() -> list[str]:
 def register_claude_code(cmd: list[str]) -> str:
     claude = shutil.which("claude")
     if not claude:
-        return "· Claude Code: `claude` isn't on PATH, skipped"
+        cmd_line = shlex.join(["claude", "mcp", "add", "--scope", "user", NAME, "--", *cmd])
+        return f"· Claude Code: `claude` isn't on PATH, skipped. Once it is, run:\n    {cmd_line}"
     subprocess.run([claude, "mcp", "remove", "--scope", "user", NAME], capture_output=True)
     r = subprocess.run([claude, "mcp", "add", "--scope", "user", NAME, "--", *cmd], capture_output=True, text=True)
     if r.returncode:
@@ -141,8 +142,18 @@ def _pick_profile(current: str | None) -> str:
     default = names.index(current) + 1 if current in names else 1
     while True:
         answer = input(f"Choose [{default}]: ").strip() or str(default)
-        if answer.isdigit() and 1 <= int(answer) <= len(names):
-            return names[int(answer) - 1]
+        if not (answer.isdigit() and 1 <= int(answer) <= len(names)):
+            print(f"Pick a number from 1 to {len(names)}.")
+            continue
+        name = names[int(answer) - 1]
+        if name == zen.DEFAULT_PROFILE or name == current:
+            return name
+        question = (
+            "Use your everyday profile? Claude can then act on sites you're logged into "
+            "(only after you allow each one), and pages could try to steer it. [y/N] "
+        )
+        if input(question).strip().lower() in ("y", "yes"):
+            return name
 
 
 def setup(args) -> int:
@@ -155,25 +166,32 @@ def setup(args) -> int:
     path = zen.resolve(name)  # creates only the dedicated profile, so a typo can't make a new one
     print(f"✓ Zen profile '{name}'" + ("" if existed else " created"))
     added = zen.ensure_prefs(path, [zen.SAFE_PREF, zen.WELCOME_PREF, zen.DIALOG_PREF, *_prefs(cfg)])
-    print(f"✓ Set {', '.join(added)} in its user.js" if added else "✓ Its user.js already has zenpilot's prefs")
+    done = "Prepared the profile" if added else "The profile is already prepared"
+    print(f"✓ {done} for Claude (kept Zen's protections on, skipped the welcome screen)")
     if name != cfg.profile:
         set_config_value("profile", name)
         print(f'✓ Set profile = "{name}" in {CONFIG_PATH}')
     if interactive:
         print(f"\nClaude may use: {', '.join(cfg.allowlist) or '(no sites)'}.")
-        print("When it needs another site, a dialog asks you.")
+        print("When it needs another site, a popup asks you.")
         if sites := input("Sites to allow now, separated by spaces (Enter to skip): ").split():
             allow(argparse.Namespace(domains=sites, remove=False))
         print()
+    restart_desktop = False
     if not args.no_register:
         cmd = server_command()
         print(register_claude_code(cmd))
-        print(register_desktop(cmd))
-    if args.no_launch:
-        return 0
-    if zen.launch(name, cfg.port, _yes if interactive else None, prefs=_prefs(cfg)):
-        print(f"✓ Started Zen on profile '{name}'")
-    return 0 if asyncio.run(_print_tabs(cfg.port)) else 1
+        print(desktop := register_desktop(cmd, DESKTOP_CONFIG))
+        restart_desktop = "restart" in desktop
+    if not args.no_launch:
+        if _launch(name, cfg, _yes if interactive else None):
+            print(f"✓ Started Zen on profile “{name}”")
+        if not asyncio.run(_print_tabs(cfg.port)):
+            return 1
+    print("\nNext: ask Claude to open example.com in Zen.")
+    if restart_desktop:
+        print("Using Claude Desktop? Restart Claude Desktop first.")
+    return 0
 
 
 def _prefs(cfg) -> list[tuple[str, str]]:

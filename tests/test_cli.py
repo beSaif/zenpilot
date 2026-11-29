@@ -354,6 +354,64 @@ def test_zenpilot_in_a_terminal_prints_help(monkeypatch, capsys):
     assert "zenpilot setup" in capsys.readouterr().out
 
 
+@pytest.fixture
+def fake_setup(config, zen_dir, tmp_path, monkeypatch):
+    """setup() in a terminal, with Zen already listening, no `claude` on PATH and Claude Desktop installed."""
+    answers = []
+    monkeypatch.setattr(cli, "_interactive", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda prompt="": print(prompt) or answers.pop(0))
+    monkeypatch.setattr(zen, "command", lambda: ["zen"])
+    monkeypatch.setattr(zen, "holder", lambda path: None)
+    monkeypatch.setattr(zen, "port_open", lambda port: True)
+    monkeypatch.setattr(cli.shutil, "which", lambda name: None)
+    monkeypatch.setattr(cli, "server_command", lambda: ["/opt/bin/zenpilot"])
+    (tmp_path / "Claude").mkdir()
+    monkeypatch.setattr(cli, "DESKTOP_CONFIG", tmp_path / "Claude/claude_desktop_config.json")
+
+    async def tabs(port):
+        print("✓ Connected to Zen")
+        return True
+
+    monkeypatch.setattr(cli, "_print_tabs", tabs)
+    (zen_dir / "Profiles/x.Default (release)").mkdir(parents=True)
+    return answers
+
+
+def setup(**kw):
+    return cli.setup(argparse.Namespace(**{"profile": None, "no_register": False, "no_launch": False} | kw))
+
+
+def test_setup_checks_the_choice_and_confirms_the_everyday_profile(fake_setup, config, capsys):
+    fake_setup += ["5", "x", "2", "n", "2", "yes", ""]  # then Enter: no sites to allow now
+    assert setup() == 0
+    out = capsys.readouterr().out
+    assert out.count("Pick a number from 1 to 2.") == 2
+    assert out.count("Use your everyday profile? Claude can then act on sites you're logged into") == 2
+    assert load_config(config).profile == "Default (release)"
+
+
+def test_setup_says_what_it_did_and_what_to_do_next(fake_setup, zen_dir, config, capsys):
+    fake_setup += ["", "github.com"]  # the recommended profile, then a site
+    assert setup() == 0
+    out = capsys.readouterr().out
+    assert "Use your everyday profile?" not in out
+    assert "✓ Prepared the profile for Claude (kept Zen's protections on, skipped the welcome screen)" in out
+    assert "remote.prefs.recommended" not in out and zen.is_safe(zen_dir / "Profiles/abc.zenpilot")
+    assert "✓ Added github.com" in out
+    assert (
+        "isn't on PATH, skipped. Once it is, run:\n    claude mcp add --scope user zenpilot -- /opt/bin/zenpilot" in out
+    )
+    assert out.endswith(
+        "✓ Connected to Zen\n\nNext: ask Claude to open example.com in Zen.\n"
+        "Using Claude Desktop? Restart Claude Desktop first.\n"
+    )
+    fake_setup += ["", ""]
+    assert setup(no_launch=True) == 0
+    out = capsys.readouterr().out
+    assert "✓ The profile is already prepared for Claude" in out and "Claude Desktop: already registered" in out
+    assert out.endswith("\nNext: ask Claude to open example.com in Zen.\n")
+
+
 def test_server_command(tmp_path, monkeypatch):
     monkeypatch.setenv("UV_CACHE_DIR", str(tmp_path / "cache"))
     monkeypatch.setattr(sys, "argv", ["/home/me/.local/bin/zenpilot", "setup"])
