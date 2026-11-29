@@ -501,6 +501,7 @@ async def test_drag_checks_both_refs_sites_and_says_what_it_drags(env):
     assert await server.drag(from_ref="r1", to_ref="r2") == "Dragged r1 to r2 with the mouse."
     assert server.browser.actions[-2:] == ["Dragging “Apply”", "Dragged “Apply”"]
     assert records(config)[-1]["tool"] == "drag" and records(config)[-1]["ok"]
+    assert records(config)[-1]["params"]["from_element"] == 'button "Apply"'  # r2's isn't known
     config.prompts = False
     server.browser.ref_url = lambda key: _async("https://mail.example.com/" if key == "r2" else "https://ok.com/")
     del server.browser.dragged

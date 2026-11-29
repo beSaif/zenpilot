@@ -811,6 +811,20 @@ async def test_drag_moves_the_mouse_in_steps_from_one_ref_to_the_other():
     assert (DRAG_PROBE_JS, "zenpilot") in b.scripts and all(fn != DRAG_EVENTS_JS for fn, _ in b.scripts)
 
 
+async def test_a_drop_that_takes_the_frame_away_still_counts_as_dragged():
+    b = await input_browser()
+    b.answers[DRAG_VIEW_JS] = ["ok", "mouse", 40, 30, 240, 330]
+    run = b.run
+
+    async def gone(context, fn, *args, **kw):
+        if fn == DRAG_PROBE_RESULT_JS:  # the drop navigated: the probe's realm is gone
+            raise BiDiError("no such frame", "gone")
+        return await run(context, fn, *args, **kw)
+
+    b.run = gone
+    assert (await b.drag(b.ref_for(0), b.ref_for(1))).startswith("Dragged r1 to r2 with the mouse.")
+
+
 @pytest.mark.parametrize("how", ["html", "mouse"])
 async def test_html_drag_and_drop_is_finished_by_zenpilots_own_script(how):
     b = await input_browser()

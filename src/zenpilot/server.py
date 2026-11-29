@@ -109,6 +109,8 @@ class ZenpilotServer(MCPServer):
 
 async def _tell_tool_changes(ctx, call_next):
     """After a tool call, tell the client to list the tools again if a config change hid or showed some."""
+    # Checked only here, as zenpilot doesn't watch the config file: an edit made while the client
+    # is idle is announced after its next call. That call still sees the new config either way.
     global _listed
     result = await call_next(ctx)
     if ctx.method == "tools/call" and _listed is not None and (hidden := _hidden()) != _listed:
@@ -277,8 +279,9 @@ def tool(mutates: bool = False, redact: tuple[str, ...] = ()):
             finally:
                 ms = (time.perf_counter() - start) * 1000
                 params = {k: ({"chars": len(v)} if k in redact and v is not None else v) for k, v in kwargs.items()}
-                if kwargs.get("ref") and (element := browser.ref_key(kwargs["ref"])):
-                    params["element"] = element
+                for arg, name in (("ref", "element"), ("from_ref", "from_element"), ("to_ref", "to_element")):
+                    if kwargs.get(arg) and (element := browser.ref_key(kwargs[arg])):
+                        params[name] = element
                 try:
                     audit(cfg, fn.__name__, params, _domain.get(), ok, ms, error)
                 except OSError as e:

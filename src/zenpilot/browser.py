@@ -298,6 +298,8 @@ SCROLL_JS_FALLBACK = """(dx, dy) => {
 # Run in zenpilot's sandbox around a right click: keeps Zen's own context menu closed when the
 # page shows none of its own, since a native menu would stay open over the user's window.
 MENU_GUARD_JS = """() => {
+  // A guard that a dialog kept MENU_RESULT_JS from removing would keep the user's own menus closed.
+  if (globalThis.zenpilotMenu) removeEventListener("contextmenu", globalThis.zenpilotMenu.handler);
   const s = globalThis.zenpilotMenu = {own: null};
   s.handler = (e) => { s.own = e.defaultPrevented; if (!e.defaultPrevented) e.preventDefault(); };
   addEventListener("contextmenu", s.handler);
@@ -1469,7 +1471,9 @@ class Browser:
                 await self._actions(src, [self._drag_moves(src, dst, (sx, sy), (tx, ty))])
                 if self._tab_dialogs(top):
                     return
-                started, dropped = await self.run(src.context, DRAG_PROBE_RESULT_JS, sandbox="zenpilot")
+                started, dropped = 0, 0
+                with suppress(BrowserError, BiDiError):  # the drop navigated or removed the frame: it worked
+                    started, dropped = await self.run(src.context, DRAG_PROBE_RESULT_JS, sandbox="zenpilot")
                 if not started or dropped:
                     return
             # The page uses HTML drag and drop, which Zen doesn't finish for a mouse drag.
