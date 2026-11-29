@@ -26,9 +26,16 @@
 <button oncontextmenu="event.preventDefault(); log('own menu')">Own menu</button>
 <button onauxclick="log('auxclick:' + event.button)">Middle me</button>
 <a href="data:text/plain,zenpilot%20test%20download" download="zenpilot-test-download.txt">Download file</a>
+<!-- Middle clicks paste the primary selection on Linux: the selected word must never reach these. -->
+<span role="button" tabindex="0">SECRETWORD</span>
+<textarea aria-label="Box"></textarea>
+<div role="button" tabindex="0" aria-label="Turns editable" onmousedown="this.contentEditable = 'true'">Turns editable:</div>
+<!-- A site that isn't allowlisted (127.0.0.1, while the tests allow localhost) starts a download, then comes back. -->
+<a id="away">Leave and come back</a>
 <pre id="log" aria-label="Log"></pre>
 <script>
   function log(msg) { document.getElementById("log").textContent += msg + "\n"; }
+  document.getElementById("away").href = `http://127.0.0.1:${location.port}/away.html`;
   const card = document.getElementById("card"), done = document.getElementById("done");
   card.addEventListener("dragstart", (e) => e.dataTransfer.setData("text/plain", "card"));
   done.addEventListener("dragover", (e) => e.preventDefault());

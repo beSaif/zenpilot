@@ -594,3 +594,26 @@ async def test_disabled_tools_are_hidden_from_the_list(site, config):
         assert "click" not in names and "read_page" in names
         assert "read_only = false" in await s.err("click", ref="r1")  # still explained when called
         config(read_only=False)
+
+
+async def test_a_middle_click_never_pastes_the_users_selection(site, config):
+    async with zenpilot(config) as s, fixture_tab(s, f"{site}/extras.html"):
+        page = await s.ok("read_page")
+        await s.ok("click", ref=ref(page, "button", "SECRETWORD"), double=True)  # selects the word, as a user might
+        refused = await s.err("click", ref=ref(page, "textbox", "Box"), button="middle")
+        assert "Middle clicks aren't allowed on text fields" in refused, refused
+        # Not editable when checked, editable by the time the click lands: the paste guard catches it.
+        await s.ok("click", ref=ref(page, "button", "Turns editable"), button="middle")
+        assert (await page_log(s)).count("SECRETWORD") == 1
+        assert "SECRETWORD" not in re.search(r".*textbox \"Box\".*", await s.ok("read_page")).group(0)
+
+
+async def test_a_download_a_declined_site_started_isnt_reported_later(site, config):
+    async with zenpilot(config) as s, fixture_tab(s, f"{site}/extras.html"):
+        page = await s.ok("read_page")
+        # To 127.0.0.1, which isn't allowlisted; it starts a download and sends the tab back.
+        await s.call("click", ref=ref(page, "link", "Leave and come back"))
+        await asyncio.sleep(3)
+        page = await s.ok("read_page")
+        out = await s.ok("click", ref=ref(page, "button", "Double me"))
+        assert "DECLINED" not in out and "Download" not in out, out
