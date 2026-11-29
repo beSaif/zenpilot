@@ -58,8 +58,8 @@ The first time, a few popups may show up. Only you see them, not Claude:
   your own profile if you want Claude to use sites you're logged into.
 - **Restart Zen?** If Zen is already open without remote control, zenpilot offers to restart
   it. Your tabs come back on a Mac; on Linux, tabs you opened in the last few seconds may not.
-- **Allow this site?** Claude only works on sites you allow. Choose *Don't Allow*, *Allow
-  for 12 Hours* or *Always Allow*. If you miss it, it asks again next time. After *Don't
+- **Allow this site?** Claude only works on sites you allow. Choose *Don't Allow*, *Always
+  Allow* or *Allow for 12 Hours*. If you miss it, it asks again next time. After *Don't
   Allow* it waits 10 minutes before asking again, or run `zenpilot allow <site>`.
 
 On *Allow this site?*, Enter picks *Allow for 12 Hours*, and Esc or closing it picks *Don't
