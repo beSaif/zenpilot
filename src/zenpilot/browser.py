@@ -223,8 +223,14 @@ NEAR_JS = """(...els) => {
   const STOP = "body, main, nav, aside, header, footer, form, dialog, fieldset, section, ul, ol, table, " +
     ["main", "navigation", "complementary", "banner", "contentinfo", "form", "dialog", "region", "list",
      "table", "grid", "tree", "menu", "tablist"].map((r) => `[role=${r}]`).join(",");
+  // Matches in one big container share its ancestors: read each one's text once.
+  const texts = new Map();
+  const textOf = (a) => {
+    if (!texts.has(a)) texts.set(a, norm(a.innerText));
+    return texts.get(a);
+  };
   const rest = (a, el) => {
-    let t = norm(a.innerText);
+    let t = textOf(a);
     const labels = [...(el.labels || [])].map((l) => l.innerText);
     const own = [el.innerText, el.getAttribute("aria-label"), el.value, ...labels];
     for (const o of own.map(norm).filter(Boolean)) t = t.replace(o, " ");
