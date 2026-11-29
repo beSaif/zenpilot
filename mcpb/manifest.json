@@ -122,7 +122,7 @@
     },
     {
       "name": "get_text",
-      "description": "Readable main text of the page (prefers <main> or a single <article>)."
+      "description": "Readable text of the page (prefers <main> or a single <article>), or of one element by ref."
     },
     {
       "name": "wait_for",

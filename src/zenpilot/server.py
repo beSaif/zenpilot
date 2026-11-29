@@ -745,10 +745,19 @@ async def screenshot(tab_id: str | None = None, ref: str | None = None, max_size
 
 
 @tool()
-async def get_text(tab_id: str | None = None, max_chars: int = 8000) -> str:
-    """Readable main text of the page (prefers <main> or a single <article>)."""
-    tab = await _tab(tab_id)
-    title, text = await browser.get_text(tab, max(100, min(max_chars, 100_000)))
+async def get_text(ref: str | None = None, offset: int = 0, max_chars: int = 8000, tab_id: str | None = None) -> str:
+    """Readable text of the page (prefers <main> or a single <article>), or of one element by ref.
+
+    Shows max_chars characters (100 to 100000) from offset. When there's more, the last line
+    says how to read on, e.g. [more: get_text(offset=8000); ...]. With ref, tab_id is ignored.
+    """
+    size = max(100, min(max_chars, 100_000))
+    if ref is not None:
+        await _check_ref(ref)
+        tab = await browser.tab(browser.ref(ref).tab)
+    else:
+        tab = await _tab(tab_id)
+    title, text = await browser.get_text(tab, size, max(0, offset), ref)
     return untrusted(f"# {title}\n\n{text}", tab["url"])
 
 

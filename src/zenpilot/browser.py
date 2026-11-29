@@ -193,11 +193,17 @@ SET_VALUE_JS = """(el, v) => {
   return el.value;
 }"""
 
-GET_TEXT_JS = """(max) => {
+# The text of one element, or else of the page's main part, from offset: [title, length, text, end].
+# null if the element is gone. Offsets count UTF-16 units, as JS does, and don't split an emoji.
+GET_TEXT_JS = """(max, offset, el) => {
+  if (el && !el.isConnected) return null;
   const articles = document.querySelectorAll("article");
-  const root = document.querySelector("main, [role=main]") || (articles.length === 1 ? articles[0] : document.body);
+  const root = el || document.querySelector("main, [role=main]") ||
+    (articles.length === 1 ? articles[0] : document.body);
   const text = (root?.innerText || "").replace(/[ \\t]+\\n/g, "\\n").replace(/\\n{3,}/g, "\\n\\n").trim();
-  return [document.title, text.length, text.slice(0, max)];
+  let end = Math.min(offset + max, text.length);
+  if (end > offset + 1 && end < text.length && /[\\uD800-\\uDBFF]/.test(text[end - 1])) end--;
+  return [document.title, text.length, text.slice(offset, end), end];
 }"""
 
 # The option to pick in a <select>, an ARIA combobox's popup or a listbox: an exact match,
@@ -1048,11 +1054,32 @@ class Browser:
         outline = render(items, self.refs, tab["id"], truncated, url, self._session, total, later)
         return f"{found.strip()}\n{outline}" if found else outline
 
-    async def get_text(self, tab: dict, max_chars: int) -> tuple[str, str]:
-        title, length, text = await self.run(tab["context"], GET_TEXT_JS, max_chars)
-        if length > max_chars:
-            text += f"\n[truncated: showing {max_chars} of {length} characters]"
-        return title, text or "[no text]"
+    async def get_text(self, tab: dict, max_chars: int, offset: int = 0, key: str | None = None) -> tuple[str, str]:
+        """The page's main text, or the ref key's element's, from offset. Returns (title, text)."""
+        found = ""
+        if key:
+
+            async def read(key: str, ref: Ref) -> list:
+                try:
+                    got = await self.run(ref.context, GET_TEXT_JS, max_chars, offset, {"sharedId": ref.shared_id})
+                except BiDiError as e:
+                    if e.error in STALE_ERRORS:
+                        raise _stale(key) from None
+                    raise
+                if got is None:
+                    raise _stale(key)
+                return got
+
+            _, (title, length, text, end), found = await self._target(key, read)
+        else:
+            title, length, text, end = await self.run(tab["context"], GET_TEXT_JS, max_chars, offset, None)
+        if offset and not text:
+            text = f"[no text past offset {offset}; the text has {length} characters]"
+        elif end < length:
+            more = f"ref={key}, " if key else ""
+            text += f"\n[more: get_text({more}offset={end}); {length} characters in all]"
+        text = text or "[no text]"
+        return title, f"{found.strip()}\n{text}" if found else text
 
     async def screenshot(self, tab: dict, key: str | None = None, max_size: int = SHOT_MAX) -> tuple[bytes, str]:
         """JPEG of the tab's viewport, or of the ref's element, its longer side at most max_size pixels.

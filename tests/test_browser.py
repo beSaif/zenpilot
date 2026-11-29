@@ -230,6 +230,43 @@ async def test_a_section_that_was_rendered_again_is_found_again():
     assert out.splitlines()[:2] == [f'({key} was found again as aside "Filters")', 'r2 aside "Filters"']
 
 
+class TextBrowser(FakeBrowser):
+    """GET_TEXT_JS over self.text, or over self.texts[sharedId] for an element."""
+
+    text, texts = "", {}
+
+    async def run(self, context, fn, max_chars, offset, el, timeout=15):
+        text = self.texts.get(el["sharedId"]) if el else self.text
+        end = min(offset + max_chars, len(text or ""))
+        return None if text is None else ["Shop", len(text), text[offset:end], end]
+
+
+async def test_get_text_says_how_to_read_on():
+    b = TextBrowser([ctx("a", "https://shop.example.com/")])
+    await ids(b)
+    tab = await b.tab("t1")
+    b.text = "a" * 250
+    assert await b.get_text(tab, 100) == ("Shop", "a" * 100 + "\n[more: get_text(offset=100); 250 characters in all]")
+    assert (await b.get_text(tab, 100, 200))[1] == "a" * 50  # the end, no note
+    assert (await b.get_text(tab, 100, 300))[1] == "[no text past offset 300; the text has 250 characters]"
+    b.text = ""
+    assert (await b.get_text(tab, 100))[1] == "[no text]"
+
+
+async def test_get_text_of_a_ref():
+    url = "https://shop.example.com/"
+    b = TextBrowser([ctx("a", url)])
+    await ids(b)
+    tab = await b.tab("t1")
+    key = b.refs.add(Ref("t1", "a", "rv", 'region "Reviews"', url, b._session))
+    b.texts = {"rv": "Great mug. " * 20}
+    _, text = await b.get_text(tab, 100, 100, key)
+    assert text.endswith(f"\n[more: get_text(ref={key}, offset=200); 220 characters in all]")
+    b.texts = {"rv": None}  # gone from the page
+    with pytest.raises(BrowserError, match="stale"):
+        await b.get_text(tab, 100, 0, key)
+
+
 async def test_stop_on_the_badge_is_the_users_not_zenpilots_click():
     b = FakeBrowser([])
     stop = {"channel": "zenpilot", "data": {"type": "string", "value": "stop"}}
