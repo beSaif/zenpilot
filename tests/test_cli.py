@@ -177,7 +177,7 @@ def test_launch_reopens_an_open_profile_only_when_confirmed(zen_dir, fake_launch
     questions = []
     assert zen.launch("zenpilot", 9222, lambda q: questions.append(q) or True) is True
     assert fake_launch == [("quit", 123), ("open", "zenpilot")]
-    assert "Quit and reopen Zen" in questions[0]
+    assert questions[0].startswith("Restart Zen so Claude can use it?\n\nZen is open on profile \u201czenpilot\u201d")
 
 
 needs_proc = pytest.mark.skipif(sys.platform != "linux", reason="needs /proc")

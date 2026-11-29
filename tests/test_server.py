@@ -1,5 +1,6 @@
 """Tool wrappers: audit records, allowlist hints and redirects, with the browser faked."""
 
+import asyncio
 import json
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -14,6 +15,8 @@ from zenpilot.safety import Config
 class FakeBrowser:
     connected = True
     stopped = False
+    paused = False
+    badge_tab = None
 
     def __init__(self):
         self.tabs_list = [
@@ -58,8 +61,21 @@ class FakeBrowser:
         return "c1"
 
     async def mark(self, context, action=None):
-        self.marked = context
+        self.marked = self.badge_tab = context
         self.actions = [*getattr(self, "actions", []), action]
+
+    async def show_needs(self, text):
+        self.needs = [*getattr(self, "needs", []), text]
+
+    async def hold_while_paused(self, seconds):
+        self.held = seconds
+        return not self.paused
+
+    async def new_tab(self):
+        return "t1"
+
+    async def close_tab(self, tab):
+        self.closed = tab["id"]
 
     async def ref_url(self, key):
         return "https://ok.com/form"
@@ -114,8 +130,11 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(server, "browser", FakeBrowser())
     monkeypatch.setattr(server, "_declined", {})
     monkeypatch.setattr(server, "_stop_told", False)
+    monkeypatch.setattr(server, "_missed", False)
+    monkeypatch.setattr(server, "_doing", "")
     answers = []
-    monkeypatch.setattr(server.dialogs, "ask", lambda message, buttons, default: answers.pop(0))
+    monkeypatch.setattr(server.dialogs, "ask", lambda message, buttons, default, cancel=None: answers.pop(0))
+    monkeypatch.setattr(server.dialogs, "available", lambda: True)
     return config, answers
 
 
@@ -159,6 +178,10 @@ async def test_dialog_timeout_says_nobody_answered(env):
     answers.append(None)
     with pytest.raises(server.ToolError, match="Nobody answered the dialog asking to allow 'idp.example.net'"):
         await server.navigate(url="https://ok.com/login")
+    question = "Let Claude use idp.example.net? Answer the zenpilot popup."
+    assert server.browser.needs == [question, "You missed a question. Claude will ask again."]
+    await server.list_tabs()  # the badge says so until the next call
+    assert server.browser.needs[2:] == [None]
 
 
 async def test_stop_refuses_once_then_asks_to_continue(env):
@@ -170,9 +193,121 @@ async def test_stop_refuses_once_then_asks_to_continue(env):
     answers.append("Keep Stopped")
     with pytest.raises(server.ToolError, match="pressed Stop"):
         await server.click(ref="r1")
-    answers.append("Let It Continue")
+    answers.append("Continue")
     assert await server.click(ref="r1") == "Clicked r1."
     assert server.browser.stopped is False and server.browser.marked == "c1"
+    assert server._doing == "Clicking \u201cApply\u201d"  # for "You pressed Stop while Claude was clicking…"
+
+
+async def test_pause_holds_actions_but_not_reading(env):
+    config, _ = env
+    server.browser.paused = True
+    with pytest.raises(server.ToolError, match="paused zenpilot in Zen and didn't press Resume in time"):
+        await server.click(ref="r1")
+    assert server.PAUSE_WAIT_SECONDS - 1 < server.browser.held <= server.PAUSE_WAIT_SECONDS
+    assert records(config)[-1]["ok"] is False
+    assert server.browser.actions == [None]  # the badge's steps don't list a click that never happened
+    with pytest.raises(server.ToolError, match="paused"):
+        await server.navigate(url="https://ok.com/done")
+    del server.browser.held
+    assert "r1" in await server.find(query="save")  # reading doesn't wait
+    assert not hasattr(server.browser, "held")
+
+
+async def test_a_blank_new_tab_doesnt_wait_out_a_pause_but_loading_a_url_does(env):
+    b = server.browser
+    b.paused = True
+    assert await server.new_tab() == "Opened tab t1."
+    assert not hasattr(b, "held")
+    opened = []
+
+    async def new_tab():
+        opened.append("t3")
+        return "t1"
+
+    b.new_tab, b.badge_tab = new_tab, None
+    with pytest.raises(server.ToolError, match="paused"):
+        await server.new_tab(url="https://ok.com/done")
+    assert opened == []  # no tab opens and takes the user's focus while paused
+    assert b.held and b.badge_tab == "c1"  # with no badge yet, Paused shows on the active tab
+
+    async def resumed(seconds):
+        assert opened == []
+        b.paused = False
+        return True
+
+    b.hold_while_paused, b.badge_tab = resumed, "c2"
+    assert await server.new_tab(url="https://ok.com/done") == "Opened tab t1. Now at https://ok.com/done."
+    assert opened == ["t3"] and b.marked == "c1"
+
+
+async def test_a_held_action_in_another_tab_leaves_the_paused_badge_where_it_is(env):
+    b = server.browser
+    b.paused, b.badge_tab = True, "c2"  # the user sees Paused, and its Resume button, in another tab
+    seen = []
+
+    async def resumed(seconds):
+        seen.append((b.badge_tab, getattr(b, "actions", None)))
+        b.paused = False
+        return True
+
+    b.hold_while_paused = resumed
+    assert await server.click(ref="r1") == "Clicked r1."
+    assert seen == [("c2", None)]  # nothing was moved off it before Resume
+    assert b.marked == "c1"  # then the badge goes to the tab Claude acts in
+
+    b.paused, b.badge_tab, b.actions = True, "c9", []  # the user closed the tab with the badge
+    assert await server.click(ref="r1") == "Clicked r1."
+    assert seen[-1] == ("c1", [None])  # so Paused showed on the tab Claude would act in
+
+
+async def test_every_call_waiting_out_a_pause_is_refused_when_the_user_stops(env):
+    _, answers = env
+    b = server.browser
+    b.paused, waiting, pressed = True, [], asyncio.Event()
+
+    async def hold(seconds):
+        waiting.append(seconds)
+        await pressed.wait()
+        return True
+
+    b.hold_while_paused = hold
+    calls = [asyncio.ensure_future(server.click(ref="r1")) for _ in range(2)]
+    while len(waiting) < 2:
+        await asyncio.sleep(0)
+    b.stopped, b.paused = True, False  # Stop also ends the pause
+    pressed.set()
+    for call in calls:  # neither asks to go on yet: Claude hasn't been told about this Stop
+        with pytest.raises(server.ToolError, match="pressed Stop"):
+            await call
+    assert answers == []
+    answers.append("Continue")  # the next call asks
+    assert await server.click(ref="r1") == "Clicked r1."
+
+
+async def test_an_action_goes_on_once_the_user_resumes(env):
+    server.browser.paused = True
+
+    async def resumed(seconds):
+        server.browser.paused = False
+        return True
+
+    server.browser.hold_while_paused = resumed
+    assert await server.click(ref="r1") == "Clicked r1."
+    # The step is shown once it goes ahead.
+    assert server.browser.actions == [None, "Clicking \u201cApply\u201d", "Clicked \u201cApply\u201d"]
+
+
+async def test_stop_pressed_while_paused_refuses_the_waiting_action(env):
+    server.browser.paused = True
+
+    async def stopped(seconds):  # Stop also ends the pause
+        server.browser.stopped, server.browser.paused = True, False
+        return True
+
+    server.browser.hold_while_paused = stopped
+    with pytest.raises(server.ToolError, match="pressed Stop"):
+        await server.click(ref="r1")
 
 
 async def test_the_badge_says_what_zenpilot_is_doing_but_not_what_it_types(env):

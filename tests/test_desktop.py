@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from zenpilot import server
+from zenpilot.report import SessionReport
 from zenpilot.safety import (
     Blocked,
     Config,
@@ -120,12 +121,13 @@ async def test_dialog_fallbacks_name_the_desktop_setting(desktop, monkeypatch, a
     monkeypatch.setattr(server, "_grant", lambda domain, cfg, url: answer)
     with pytest.raises(Blocked) as e:
         await server._ask("github.com", Config([], False, False, 9222, None))
-    assert "they can allow it in Claude Desktop under Settings" in str(e.value)
+    assert "allow it in Claude Desktop under Settings" in str(e.value)
     assert "`uvx zenpilot allow github.com`" in str(e.value)
 
 
 @pytest.mark.parametrize(
-    ("on_desktop", "words"), [(False, "Run `zenpilot report --issue`"), (True, "Run uvx zenpilot report")]
+    ("on_desktop", "words"),
+    [(False, "To send it, run `zenpilot report --issue`."), (True, "To send it, run uvx zenpilot report --issue in a")],
 )
 def test_end_of_session_notice(tmp_path, monkeypatch, on_desktop, words):
     if on_desktop:
@@ -134,5 +136,7 @@ def test_end_of_session_notice(tmp_path, monkeypatch, on_desktop, words):
     monkeypatch.setattr(server, "load_config", lambda: Config([], False, False, 9222, None))
     monkeypatch.setattr(server, "_save_report", lambda cfg: tmp_path / "report.md")
     monkeypatch.setattr(server.dialogs, "notify", lambda text, title: notes.append(text))
+    monkeypatch.setattr(server, "session_report", SessionReport())
+    server.session_report.add_limitation("pick a date", "the picker ignores clicks")
     server._finish()
-    assert words in notes[0] and notes[0].endswith("to file them on GitHub.")
+    assert words in notes[0]

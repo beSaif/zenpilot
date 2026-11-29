@@ -562,3 +562,226 @@ def test_doctor_sees_the_running_zen(config):
         "fix": None,
     }
     assert checks["Protections"]["status"] == "ok"
+
+
+BADGE_BUTTON_JS = """(name) => {
+  const button = [...globalThis.zenpilotBadge.buttons].find((b) => b.dataset.send === name && !b.hidden);
+  if (!button) return null;
+  const r = button.getBoundingClientRect();
+  return [r.left, r.top, r.width, r.height];
+}"""
+UNDER_BADGE_JS = """(l, t, w, h) => {
+  const el = document.createElement("button");
+  el.textContent = "Under the badge";
+  el.style.cssText = `position: fixed; left: ${l}px; top: ${t}px; width: ${w}px; height: ${h}px`;
+  el.onclick = (e) => log("under-badge:" + e.isTrusted);
+  document.body.append(el);
+}"""
+
+
+async def test_badge_buttons_and_states(site):
+    from zenpilot.browser import Browser
+
+    b = Browser()
+
+    async def badge_state():
+        return await b._sandboxed(ctx, "() => globalThis.zenpilotBadge?.state ?? null")
+
+    async def press(name):
+        """The user's click, in the middle of one of the badge's buttons."""
+        left, top, width, height = await b._sandboxed(ctx, BADGE_BUTTON_JS, name)
+        move = {"type": "pointerMove", "x": int(left + width / 2), "y": int(top + height / 2)}
+        down, up = {"type": "pointerDown", "button": 0}, {"type": "pointerUp", "button": 0}
+        mouse = {"type": "pointer", "id": "user", "parameters": {"pointerType": "mouse"}, "actions": [move, down, up]}
+        await b.call("input.performActions", {"context": ctx, "actions": [mouse]})
+        await asyncio.sleep(0.3)
+
+    try:
+        async with b.session(PORT):
+            other = await b.tab(await b.new_tab())
+            tab = await b.tab(await b.new_tab())
+            ctx = tab["context"]
+            await b.navigate(tab, f"{site}/index.html")
+            await b.set_viewport(tab, 390, 700)
+            await b.mark(other["context"], "Opened a new tab")
+            await b.mark(ctx, "Reading the page")
+            # Only the tab Claude works in has the badge.
+            assert await b._sandboxed(other["context"], "() => !!globalThis.zenpilotBadge") is False
+            assert await badge_state() == "on"
+            # Its buttons fit a phone-sized viewport.
+            for name in ("pause", "stop"):
+                left, _, width, _ = await b._sandboxed(ctx, BADGE_BUTTON_JS, name)
+                assert left >= 0 and left + width <= 390
+            # The page can't read it.
+            outline = await b.read_page(tab, lambda url: None)
+            _, text = await b.get_text(tab, 20_000)
+            for words in ("Stop Claude", "Pause", "Reading the page", "Working"):
+                assert words not in outline and words not in text
+
+            # zenpilot's own click on something under the badge reaches the page and isn't a Stop.
+            await b.run(ctx, UNDER_BADGE_JS, *await b._sandboxed(ctx, BADGE_BUTTON_JS, "stop"))
+            under = ref(await b.read_page(tab, lambda url: None), "button", "Under the badge")
+            assert "covered" not in await b.click(under)
+            assert "under-badge:true" in (await b.get_text(tab, 20_000))[1]
+            assert not b.stopped and await badge_state() == "on"
+
+            # With the badge left in place, the click lands on Stop itself: matched by its point, it isn't
+            # the user's Stop. This checks the clientX/screenX zenpilot compares against real Firefox events.
+            async def keep_badge(ref, point):
+                return False
+
+            b._clear_badge = keep_badge
+            try:
+                assert "zenpilot-badge" in await b.click(under)
+                await asyncio.sleep(0.3)  # the badge's message comes after the click
+            finally:
+                del b._clear_badge
+            assert (await b.get_text(tab, 20_000))[1].count("under-badge:true") == 1  # the page didn't get it
+            assert not b.stopped and await badge_state() == "on"
+            await b.close_tab(other)
+        await asyncio.sleep(1)  # a press where zenpilot just clicked would count as its own click
+
+        # The user's clicks, between tool calls.
+        await press("pause")
+        assert b.paused and await badge_state() == "paused"
+        await press("resume")
+        assert not b.paused and await badge_state() == "on"
+        await press("stop")
+        assert b.stopped and await badge_state() == "stopped"
+        await press("dismiss")
+        assert await badge_state() is None
+        b.stopped = False
+
+        async with b.session(PORT):
+            await b.mark(ctx, "Clicking")
+            await b.show_needs("Allow example.com? Answer the zenpilot popup.")
+            assert await badge_state() == "needs"
+            await b.show_needs(None)
+            assert await badge_state() == "on"
+            await press("stop")  # during a call
+            assert b.stopped and await badge_state() == "stopping"
+        assert await badge_state() == "stopped"
+        await b.set_viewport(tab, None, None)
+        await b.close_tab(tab)
+    finally:
+        await b.close()
+
+
+async def test_a_call_waiting_out_a_pause_changes_no_tab(site, monkeypatch, tmp_path):
+    """While paused, new_tab opens nothing and an action in another tab leaves Paused where the user sees it."""
+    from zenpilot import safety, server
+    from zenpilot.browser import Browser
+    from zenpilot.safety import Config
+
+    cfg = Config(["localhost"], False, False, PORT, tmp_path / "audit.jsonl", auto_launch=False, prompts=False)
+    cfg.report_dir = tmp_path / "reports"
+    monkeypatch.setattr(safety, "STATE_DIR", tmp_path / "state")
+    monkeypatch.setattr(server, "load_config", lambda: cfg)
+    monkeypatch.setattr(server, "PAUSE_WAIT_SECONDS", 1)
+    b = Browser()
+    monkeypatch.setattr(server, "browser", b)
+
+    async def badge(context):
+        return await b._sandboxed(context, "() => globalThis.zenpilotBadge?.state ?? null")
+
+    first = second = None
+    try:
+        first = re.search(r"t\d+", await server.new_tab(url=f"{site}/index.html")).group(0)
+        second = re.search(r"t\d+", await server.new_tab(url=f"{site}/index.html")).group(0)
+        await server.switch_tab(tab_id=first)
+        await server.get_text(tab_id=first)  # reading still works, and puts the badge here
+        b.paused = True
+        tabs = await b.tabs()
+        with pytest.raises(server.ToolError, match="paused"):
+            await server.new_tab(url=f"{site}/index.html")
+        assert len(await b.tabs()) == len(tabs)  # no tab was opened, or opened and closed again
+        with pytest.raises(server.ToolError, match="paused"):
+            await server.navigate(url=f"{site}/index.html", tab_id=second)
+        async with b.session(PORT):
+            assert (await b.tab(None))["id"] == first
+            assert await badge((await b.tab(first))["context"]) == "paused"  # Resume is still in sight
+            assert await badge((await b.tab(second))["context"]) is None
+    finally:
+        b.paused = False
+        for tab in (first, second):
+            if tab:
+                await server.close_tab(tab_id=tab)
+        await b.close()
+
+
+async def test_stop_still_works_after_the_page_calls_document_open(site):
+    """document.open() drops the listeners of every node in the page, the badge's included."""
+    from zenpilot.browser import Browser
+
+    b = Browser()
+    try:
+        async with b.session(PORT):
+            tab = await b.tab(await b.new_tab())
+            ctx = tab["context"]
+            await b.navigate(tab, f"{site}/index.html")
+            await b.mark(ctx, "Reading the page")
+            await b.run(ctx, "() => { document.open(); document.write('<p>Rewritten</p>'); document.close(); }")
+            await b.mark(ctx, "Read the page")
+        await asyncio.sleep(1)  # a press where zenpilot just acted could count as its own
+        left, top, width, height = await b._sandboxed(ctx, BADGE_BUTTON_JS, "stop")
+        move = {"type": "pointerMove", "x": int(left + width / 2), "y": int(top + height / 2)}
+        down, up = {"type": "pointerDown", "button": 0}, {"type": "pointerUp", "button": 0}
+        mouse = {"type": "pointer", "id": "user", "parameters": {"pointerType": "mouse"}, "actions": [move, down, up]}
+        await b.call("input.performActions", {"context": ctx, "actions": [mouse]})
+        await asyncio.sleep(0.3)
+        assert b.stopped
+        b.stopped = False
+        async with b.session(PORT):
+            await b.close_tab(tab)
+    finally:
+        await b.close()
+
+
+async def test_the_badge_says_needs_you_while_a_site_popup_is_open(site, monkeypatch, tmp_path):
+    """A site popup (faked) puts Needs you on Claude's tab, and a missed one says so until the next call."""
+    import anyio
+
+    from zenpilot import safety, server
+    from zenpilot.browser import Browser
+    from zenpilot.safety import Config
+
+    cfg = Config(["localhost"], False, False, PORT, tmp_path / "audit.jsonl", auto_launch=False, prompts=True)
+    cfg.report_dir = tmp_path / "reports"
+    monkeypatch.setattr(safety, "STATE_DIR", tmp_path / "state")
+    monkeypatch.setattr(server, "load_config", lambda: cfg)
+    monkeypatch.setattr(server, "_declined", {})
+    monkeypatch.setattr(server.dialogs, "available", lambda: True)
+    b = Browser()
+    monkeypatch.setattr(server, "browser", b)
+    ctx = None
+
+    async def badge():
+        return await b._sandboxed(
+            ctx, "() => [globalThis.zenpilotBadge?.state ?? null, globalThis.zenpilotBadge?.text.textContent]"
+        )
+
+    seen = []
+
+    def popup(message, buttons, default, cancel=None):  # runs in a thread, like the real one
+        seen.append(anyio.from_thread.run(badge))
+        return None  # it timed out
+
+    monkeypatch.setattr(server.dialogs, "ask", popup)
+    tab = None
+    try:
+        tab = re.search(r"t\d+", await server.new_tab(url=f"{site}/index.html")).group(0)
+        async with b.session(PORT):
+            ctx = (await b.tab(tab))["context"]
+        blocked = site.replace("localhost", "127.0.0.1")
+        with pytest.raises(server.ToolError, match="Nobody answered"):
+            await server.navigate(url=f"{blocked}/index.html", tab_id=tab)
+        assert seen == [["needs", "Let Claude use 127.0.0.1? Answer the zenpilot popup."]]
+        async with b.session(PORT):
+            assert await badge() == ["needs", "You missed a question. Claude will ask again."]
+        await server.get_text(tab_id=tab)
+        async with b.session(PORT):
+            assert (await badge())[0] == "on"
+    finally:
+        if tab:
+            await server.close_tab(tab_id=tab)
+        await b.close()
