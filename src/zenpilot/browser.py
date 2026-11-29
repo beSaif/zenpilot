@@ -73,6 +73,7 @@ DIALOG_CHARS = 1000  # of a dialog's message, which the page chooses
 DOWNLOAD_CHARS = 100  # of a download's file name, which the site chooses
 DOWNLOAD_LIMIT = 50  # downloads remembered, to report when they finish
 DOWNLOAD_WAIT = 3  # seconds an action waits for a download it started to finish
+BLOCKED_DOWNLOAD = "a file from a site that isn't allowed"  # in place of the name that site chose
 # Firefox 144 added downloadWillBegin and 145 downloadEnd; subscribing to an unknown event fails.
 DOWNLOAD_EVENTS = ["browsingContext.downloadWillBegin", "browsingContext.downloadEnd"]
 BUTTONS = {"left": 0, "middle": 1, "right": 2}
@@ -821,9 +822,9 @@ class Browser:
             entry["error"] = params.get("errorText") or "failed"
 
     def _on_download(self, params: dict) -> None:
-        """downloadWillBegin or downloadEnd. Older Zens send no download id, so the URL stands in."""
-        context = params.get("context")
-        key = params.get("download") or f"{context} {params.get('url')}"
+        """downloadWillBegin or downloadEnd. Older Zens send no download id, so the navigation or URL stands in."""
+        context, url = params.get("context"), params.get("url") or ""
+        key = params.get("download") or f"{context} {params.get('navigation') or url}"
         if "status" in params:  # downloadEnd: only for a download that was recorded when it began
             if (entry := self._downloads.get(key)) is None:
                 return
@@ -838,10 +839,16 @@ class Browser:
             # so the limit drops the oldest.
             self._downloads.pop(key, None)
             entry = self._downloads[key] = {"context": context, "status": None, "told": None}
-        if "suggestedFilename" in params or "name" not in entry:
-            entry["name"] = _download_name(params.get("suggestedFilename"), params.get("url") or "")
-        if path := params.get("filepath"):  # the name it was saved under, e.g. "report(1).csv"; never the folder
-            entry["name"] = _download_name(path.replace("\\", "/").rsplit("/", 1)[-1])
+        # A link on an allowed page can fetch a file straight from a site that isn't allowed, and the
+        # tab stays on the page. Still say a download started, so Claude doesn't click again, but
+        # nothing that site chose: not the name it suggests, nor the name the file was saved under.
+        if urlsplit(url).scheme in ("http", "https") and not self.allowed(url):
+            entry["name"] = BLOCKED_DOWNLOAD
+        if entry.get("name") != BLOCKED_DOWNLOAD:
+            if "suggestedFilename" in params or "name" not in entry:
+                entry["name"] = _download_name(params.get("suggestedFilename"), url)
+            if path := params.get("filepath"):  # the name it was saved under, e.g. "report(1).csv"; never the folder
+                entry["name"] = _download_name(path.replace("\\", "/").rsplit("/", 1)[-1])
         if status := params.get("status"):
             entry["status"] = status
         if len(self._downloads) > DOWNLOAD_LIMIT:
