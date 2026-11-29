@@ -132,6 +132,9 @@ blocker and so on), which would otherwise happen when remote control is on.
 They live in `~/.config/zenpilot/config.toml`, and changes apply right away. See
 [all settings](https://github.com/beSaif/zenpilot/blob/main/docs/configuration.md).
 
+With the Claude Desktop extension, you can also allow sites, turn on read-only mode and pick
+upload folders in Claude Desktop under Settings → Extensions → zenpilot. These add to the file.
+
 ## Good to know
 
 - Only one Claude can drive Zen at a time. zenpilot lets go after 2 minutes of doing

@@ -149,7 +149,59 @@ def read_settings(path: Path = CONFIG_PATH) -> dict:
         raise ValueError(f"{path}: {e}") from None
 
 
+def desktop() -> bool:
+    """Whether the Claude Desktop extension started this server (its manifest sets ZENPILOT_DESKTOP)."""
+    return os.environ.get("ZENPILOT_DESKTOP") == "1"
+
+
+def allow_hint(domain: str) -> str:
+    """How the user allows a site, to follow "ask the user to" or "they can"."""
+    if desktop():  # the extension puts no zenpilot command on PATH
+        return (
+            "allow it in Claude Desktop under Settings → Extensions → zenpilot → Allowed sites, "
+            f"or run `uvx zenpilot allow {domain}` in a terminal"
+        )
+    return f"run `zenpilot allow {domain}`"
+
+
+def report_hint() -> str:
+    """How the user files the session report, to follow "ask the user to" or start a sentence."""
+    return "run uvx zenpilot report --issue in a terminal" if desktop() else "run `zenpilot report --issue`"
+
+
+# The extension's settings in Claude Desktop, which mcpb/manifest.json passes in the environment.
+DESKTOP_SITES = "ZENPILOT_EXTRA_ALLOWLIST"  # sites separated by commas or spaces
+DESKTOP_READ_ONLY = "ZENPILOT_READ_ONLY"  # true or false
+DESKTOP_UPLOADS = "ZENPILOT_EXTRA_UPLOAD_DIRS"  # one folder per line; mcpb/server.py joins them
+
+
+def _env(name: str) -> list[str]:
+    # A setting Claude Desktop has no value for can arrive as its placeholder, ${user_config.x}.
+    return [v for v in os.environ.get(name, "").splitlines() if v.strip() and not v.strip().startswith("${")]
+
+
+def desktop_settings() -> tuple[list[str], bool, list[Path]]:
+    """Sites, read-only mode and upload folders set in Claude Desktop. ValueError if one is wrong."""
+    sites = []
+    for text in filter(None, re.split(r"[\s,]+", " ".join(_env(DESKTOP_SITES)))):
+        if (site := site_name(text)) is None:
+            raise ValueError(f'Allowed sites in Claude Desktop: "{text}" isn\'t a site name. Try one like github.com')
+        if site not in sites:
+            sites.append(site)
+    read_only = " ".join(_env(DESKTOP_READ_ONLY)).strip()
+    if read_only.lower() not in ("", "true", "false"):
+        raise ValueError(f"{DESKTOP_READ_ONLY} must be true or false (got {json.dumps(read_only)})")
+    dirs = []
+    for line in _env(DESKTOP_UPLOADS):
+        folder = Path(line.strip()).expanduser()
+        if not folder.is_absolute():
+            raise ValueError(f'Upload folders in Claude Desktop: "{line.strip()}" isn\'t a full path to a folder')
+        dirs.append(folder.resolve())
+    return sites, read_only.lower() == "true", dirs
+
+
 def load_config(path: Path = CONFIG_PATH) -> Config:
+    """The settings in the file, plus the ones set in Claude Desktop."""
     raw = read_settings(path)
     for key in SETTINGS.keys() & raw.keys():
         try:
@@ -157,9 +209,12 @@ def load_config(path: Path = CONFIG_PATH) -> Config:
         except ValueError as e:
             raise ValueError(f"{path}: {e}") from None
     v = defaults() | raw
+    sites, read_only, dirs = desktop_settings()
+    allowlist = [normalize_domain(d) for d in v["allowlist"] if d.strip()]
+    upload_dirs = [Path(d).expanduser().resolve() for d in v["upload_dirs"] if d.strip()]
     return Config(
-        allowlist=[normalize_domain(d) for d in v["allowlist"] if d.strip()],
-        read_only=v["read_only"],
+        allowlist=allowlist + [d for d in sites if d not in allowlist],
+        read_only=v["read_only"] or read_only,
         allow_all_sites=v["dangerously_allow_all_sites"],
         port=v["port"],
         audit_log=Path(v["audit_log"]).expanduser(),
@@ -168,7 +223,7 @@ def load_config(path: Path = CONFIG_PATH) -> Config:
         prompts=v["prompts"],
         report_dir=Path(v["report_dir"]).expanduser(),
         audit_redact_urls=v["audit_redact_urls"],
-        upload_dirs=[Path(d).expanduser().resolve() for d in v["upload_dirs"] if d.strip()],
+        upload_dirs=upload_dirs + [d for d in dirs if d not in upload_dirs],
         allow_request_mocking=v["allow_request_mocking"],
         warnings=[unknown_setting(k) for k in raw if k not in SETTINGS],
     )
@@ -211,7 +266,11 @@ def set_config_value(key: str, value, path: Path = CONFIG_PATH) -> None:
     The other settings aren't checked, so `zenpilot config set` can fix a bad one.
     """
     check_value(key, value)
-    read_settings(path)  # creates the file, and refuses one that isn't valid TOML
+    saved = read_settings(path)  # creates the file, and refuses one that isn't valid TOML
+    if key == "allowlist":  # callers pass load_config's list: keep out the sites only Claude Desktop adds
+        kept = {normalize_domain(d) for d in saved.get(key, []) if isinstance(d, str)}
+        added = set(desktop_settings()[0]) - kept
+        value = [d for d in value if normalize_domain(d) not in added]
     text = path.read_text()
     line = f"{key} = {json.dumps(value)}"  # JSON strings, lists and bools are valid TOML here
     pattern = re.compile(rf"(?ms)^{re.escape(key)}\s*=\s*(\[.*?\]|[^\n]*)")
@@ -239,7 +298,7 @@ def check_url(url: str, cfg: Config) -> str:
         return domain
     raise Blocked(
         f"Domain '{domain}' is not on the zenpilot allowlist. "
-        f"If they want you to use it, ask the user to run `zenpilot allow {domain}`.",
+        f"If they want you to use it, ask the user to {allow_hint(domain)}.",
         domain,
         url,
     )
@@ -248,7 +307,10 @@ def check_url(url: str, cfg: Config) -> str:
 def check_upload(path: str, cfg: Config) -> str:
     """Resolve a file for upload, or raise Blocked unless it's inside one of upload_dirs."""
     if not cfg.upload_dirs:
-        raise Blocked(f"Uploads are off. Ask the user to add the folder with the file to upload_dirs in {CONFIG_PATH}.")
+        where = f"upload_dirs in {CONFIG_PATH}"
+        if desktop():
+            where = f"Upload folders in Claude Desktop (Settings → Extensions → zenpilot), or to {where}"
+        raise Blocked(f"Uploads are off. Ask the user to add the folder with the file to {where}.")
     p = Path(path).expanduser()
     if not p.is_absolute():
         raise Blocked(f"'{path}' isn't an absolute path.")

@@ -23,8 +23,36 @@
         "run",
         "--directory",
         "${__dirname}",
-        "server.py"
-      ]
+        "server.py",
+        "--upload-dirs",
+        "${user_config.upload_dirs}"
+      ],
+      "env": {
+        "ZENPILOT_DESKTOP": "1",
+        "ZENPILOT_EXTRA_ALLOWLIST": "${user_config.allowed_sites}",
+        "ZENPILOT_READ_ONLY": "${user_config.read_only}"
+      }
+    }
+  },
+  "user_config": {
+    "allowed_sites": {
+      "type": "string",
+      "title": "Allowed sites",
+      "description": "Sites Claude may use, like github.com. Separate several with commas. Adds to the list in config.toml.",
+      "default": ""
+    },
+    "read_only": {
+      "type": "boolean",
+      "title": "Read-only mode",
+      "description": "Claude can look but not click or type.",
+      "default": false
+    },
+    "upload_dirs": {
+      "type": "directory",
+      "title": "Upload folders",
+      "description": "Folders Claude may attach files from.",
+      "multiple": true,
+      "default": []
     }
   },
   "tools": [
