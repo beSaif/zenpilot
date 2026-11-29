@@ -68,8 +68,13 @@ class FakeBrowser:
     async def ref_url(self, key):
         return "https://ok.com/form"
 
-    async def click(self, key):
+    async def click(self, key, double=False, button="left"):
+        self.clicked = (key, double, button)
         return f"Clicked {key}."
+
+    async def drag(self, from_key, to_key):
+        self.dragged = (from_key, to_key)
+        return f"Dragged {from_key} to {to_key} with the mouse."
 
     async def hover(self, key):
         return f"Hovered {key}."
@@ -481,6 +486,37 @@ async def test_screenshot_of_a_ref_on_a_blocked_site_is_refused(env):
 
 async def _async(value):
     return value
+
+
+async def test_click_passes_double_and_button_on(env):
+    await server.click(ref="r1")
+    assert server.browser.clicked == ("r1", False, "left")
+    # Through MCP, as a client calls it.
+    await server.mcp.call_tool("click", {"ref": "r1", "double": True, "button": "right"})
+    assert server.browser.clicked == ("r1", True, "right")
+
+
+async def test_drag_checks_both_refs_sites_and_says_what_it_drags(env):
+    config, _ = env
+    assert await server.drag(from_ref="r1", to_ref="r2") == "Dragged r1 to r2 with the mouse."
+    assert server.browser.actions[-2:] == ["Dragging “Apply”", "Dragged “Apply”"]
+    assert records(config)[-1]["tool"] == "drag" and records(config)[-1]["ok"]
+    config.prompts = False
+    server.browser.ref_url = lambda key: _async("https://mail.example.com/" if key == "r2" else "https://ok.com/")
+    del server.browser.dragged
+    with pytest.raises(server.ToolError, match="mail.example.com"):
+        await server.drag(from_ref="r1", to_ref="r2")
+    assert not hasattr(server.browser, "dragged")
+    config.read_only = True
+    with pytest.raises(server.ToolError, match="read-only"):
+        await server.drag(from_ref="r1", to_ref="r2")
+
+
+async def test_drag_refuses_refs_from_another_tab_than_tab_id(env):
+    server.browser.ref = lambda key: type("R", (), {"tab": "t1"})()
+    with pytest.raises(server.ToolError, match="aren't both in t2"):
+        await server.drag(from_ref="r1", to_ref="r2", tab_id="t2")
+    assert await server.drag(from_ref="r1", to_ref="r2", tab_id="t1") == "Dragged r1 to r2 with the mouse."
 
 
 async def listed():

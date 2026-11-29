@@ -539,3 +539,49 @@ async def test_network_route_stubs_or_fails_a_request(site, config):
         await s.ok("network_unroute", route_id=re.search(r"Route (\S+):", routed).group(1))
         await s.ok("navigate", url=f"{site}/network.html")
         await s.ok("wait_for", text="fetched: hello from data.json")
+
+
+def any_ref(outline: str, name: str) -> str:
+    m = re.search(rf"(r\d+) \S+ \"{re.escape(name)}\"", outline)
+    assert m, f'no "{name}" in:\n{outline}'
+    return m.group(1)
+
+
+async def test_drag_a_card_between_columns_and_a_slider(site, config):
+    async with zenpilot(config) as s, fixture_tab(s, f"{site}/extras.html"):
+        page = await s.ok("read_page")
+        # draggable="true": HTML drag and drop, which Zen doesn't finish for a mouse drag.
+        moved = await s.ok("drag", from_ref=ref(page, "button", "Write report"), to_ref=any_ref(page, "Done column"))
+        assert "with HTML drag and drop events from zenpilot's own script" in moved, moved
+        assert "drop:card" in await page_log(s)
+        # A slider that follows pointer events: a plain mouse drag.
+        page = await s.ok("read_page")
+        slid = await s.ok("drag", from_ref=ref(page, "slider", "Volume"), to_ref=ref(page, "button", "Slider end"))
+        assert "with the mouse" in slid, slid
+        assert "slider:100" in await page_log(s)
+
+
+async def test_double_right_and_middle_clicks(site, config):
+    async with zenpilot(config) as s, fixture_tab(s, f"{site}/extras.html"):
+        page = await s.ok("read_page")
+        assert "Double-clicked" in await s.ok("click", ref=ref(page, "button", "Double me"), double=True)
+        right = await s.ok("click", ref=ref(page, "button", "Right me"), button="right")
+        assert "Zen's menu was kept closed" in right, right
+        own = await s.ok("click", ref=ref(page, "button", "Own menu"), button="right")
+        assert "Zen's menu" not in own
+        assert "Middle-clicked" in await s.ok("click", ref=ref(page, "button", "Middle me"), button="middle")
+        log = await page_log(s)
+        for line in ["dblclick:true", "contextmenu:true:2", "own menu", "auxclick:1"]:
+            assert line in log, log
+
+
+async def test_disabled_tools_are_hidden_from_the_list(site, config):
+    async with zenpilot(config) as s:
+        names = {t.name for t in (await s.client.list_tools()).tools}
+        assert "click" in names and "drag" in names and "upload" not in names and "network_route" not in names
+        config(read_only=True)
+        await s.ok("list_tabs")  # the next call notices the change and tells the client
+        names = {t.name for t in (await s.client.list_tools()).tools}
+        assert "click" not in names and "read_page" in names
+        assert "read_only = false" in await s.err("click", ref="r1")  # still explained when called
+        config(read_only=False)

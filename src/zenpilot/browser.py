@@ -69,6 +69,9 @@ BODY_BYTES = 1_000_000  # Zen keeps response bodies up to this size for network_
 SECRET_HEADERS = {"cookie", "set-cookie", "authorization", "proxy-authorization"}  # never kept
 MAX_ADDED, MAX_REMOVED = 15, 8  # lines of page changes shown after an action
 DIALOG_CHARS = 1000  # of a dialog's message, which the page chooses
+BUTTONS = {"left": 0, "middle": 1, "right": 2}
+DRAG_STEPS = 4  # pointer moves between a drag's two ends
+DRAG_STEP_MS = 50  # per move: Firefox fires dragenter and dragover only for moves that take a while
 # Without this, Zen dismisses alert, confirm and prompt dialogs by itself, so clicking "Delete"
 # behind a "Delete this?" confirm silently does nothing. Left open, they're answered with
 # handle_dialog. beforeunload keeps its default (leave the page), so navigating never gets stuck.
@@ -284,6 +287,74 @@ SCROLL_JS_FALLBACK = """(dx, dy) => {
   }
   const target = el && el !== document.documentElement ? el : document.scrollingElement;
   target.scrollBy({left: dx, top: dy, behavior: "instant"});
+}"""
+
+# Run in zenpilot's sandbox around a right click: keeps Zen's own context menu closed when the
+# page shows none of its own, since a native menu would stay open over the user's window.
+MENU_GUARD_JS = """() => {
+  const s = globalThis.zenpilotMenu = {own: null};
+  s.handler = (e) => { s.own = e.defaultPrevented; if (!e.defaultPrevented) e.preventDefault(); };
+  addEventListener("contextmenu", s.handler);
+}"""
+MENU_RESULT_JS = """() => {
+  const s = globalThis.zenpilotMenu;
+  if (!s) return null;
+  removeEventListener("contextmenu", s.handler);
+  globalThis.zenpilotMenu = null;
+  return s.own;
+}"""
+
+# Gets both ends of a drag on screen. Returns [status, how, source x, y, target x, y] with the
+# centers: status "ok", "stale" or "apart" (they don't fit on screen together); how "html" for an
+# element the page made draggable, whose HTML drag and drop Zen doesn't finish for a mouse drag.
+DRAG_VIEW_JS = """(src, dst) => {
+  if (!src.isConnected || !dst.isConnected) return ["stale"];
+  const center = (el) => { const r = el.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; };
+  const shown = (el) => { const [x, y] = center(el); return x >= 0 && y >= 0 && x < innerWidth && y < innerHeight; };
+  src.scrollIntoView({block: "center", inline: "center", behavior: "instant"});
+  if (!shown(dst)) dst.scrollIntoView({block: "nearest", inline: "nearest", behavior: "instant"});
+  if (!shown(src) || !shown(dst)) return ["apart"];
+  let how = "mouse";
+  for (let el = src; el; el = el.parentElement) if (el.getAttribute("draggable") === "true") how = "html";
+  return ["ok", how, ...center(src), ...center(dst)];
+}"""
+
+# Counts the HTML drag events a mouse drag fires, in zenpilot's sandbox so the page can't see or fake it.
+DRAG_PROBE_JS = """() => {
+  const s = globalThis.zenpilotDrag = {dragstart: 0, drop: 0};
+  s.count = (e) => { s[e.type]++; };
+  addEventListener("dragstart", s.count, true);
+  addEventListener("drop", s.count, true);
+}"""
+DRAG_PROBE_RESULT_JS = """() => {
+  const s = globalThis.zenpilotDrag;
+  if (!s) return [0, 0];
+  removeEventListener("dragstart", s.count, true);
+  removeEventListener("drop", s.count, true);
+  globalThis.zenpilotDrag = null;
+  return [s.dragstart, s.drop];
+}"""
+
+# HTML drag and drop as a browser does it, for when a mouse drag doesn't finish it. zenpilot's own
+# fixed script, run in its sandbox so the page can't change it. Returns "dropped", "refused" (the
+# target doesn't take drops), "canceled" (the page's dragstart said no) or "stale".
+DRAG_EVENTS_JS = """(src, dst) => {
+  if (!src.isConnected || !dst.isConnected) return "stale";
+  const data = new DataTransfer();
+  const at = (el) => {
+    const r = el.getBoundingClientRect();
+    return {clientX: r.left + r.width / 2, clientY: r.top + r.height / 2};
+  };
+  const fire = (el, type, pos) => el.dispatchEvent(
+    new DragEvent(type, {bubbles: true, cancelable: true, composed: true, dataTransfer: data, ...pos}));
+  const from = at(src), to = at(dst);
+  if (!fire(src, "dragstart", from)) return "canceled";
+  fire(src, "drag", from);
+  fire(dst, "dragenter", to);
+  const takes = !fire(dst, "dragover", to);  // a drop target cancels dragover
+  fire(dst, takes ? "drop" : "dragleave", to);
+  fire(src, "dragend", to);
+  return takes ? "dropped" : "refused";
 }"""
 
 
@@ -555,13 +626,13 @@ class Browser:
         except TimeoutError:
             raise BrowserTimeout(f"Zen did not answer {method} within {timeout:g}s.") from None
 
-    async def run(self, context: str, fn: str, *args, timeout: float = 15):
-        """Call a JS function in a browsing context and return its unwrapped result."""
+    async def run(self, context: str, fn: str, *args, timeout: float = 15, sandbox: str | None = None):
+        """Call a JS function in a browsing context (or a sandbox in it) and return its unwrapped result."""
         r = await self.call(
             "script.callFunction",
             {
                 "functionDeclaration": fn,
-                "target": {"context": context},
+                "target": {"context": context} | ({"sandbox": sandbox} if sandbox else {}),
                 "arguments": [_arg(a) for a in args],
                 "awaitPromise": True,
                 "resultOwnership": "none",
@@ -1145,8 +1216,9 @@ class Browser:
             opened.cancel()
             self._busy_input, self._acted = False, time.monotonic()
 
-    async def _click(self, ref: Ref) -> None:
+    async def _click(self, ref: Ref, button: int = 0, double: bool = False) -> None:
         origin = {"type": "element", "element": {"sharedId": ref.shared_id}}
+        press = [{"type": "pointerDown", "button": button}, {"type": "pointerUp", "button": button}]
         await self._actions(
             ref,
             [
@@ -1154,11 +1226,8 @@ class Browser:
                     "type": "pointer",
                     "id": "mouse",
                     "parameters": {"pointerType": "mouse"},
-                    "actions": [
-                        {"type": "pointerMove", "x": 0, "y": 0, "origin": origin},
-                        {"type": "pointerDown", "button": 0},
-                        {"type": "pointerUp", "button": 0},
-                    ],
+                    # Two presses in a row at one spot are a double click, as for a person.
+                    "actions": [{"type": "pointerMove", "x": 0, "y": 0, "origin": origin}, *press * (1 + double)],
                 }
             ],
         )
@@ -1238,14 +1307,106 @@ class Browser:
             lines.append(f"[{more} more changes; read_page shows the whole page]")
         return "\nPage changes:\n" + untrusted("\n".join(lines), url)
 
-    async def click(self, key: str) -> str:
+    async def click(self, key: str, double: bool = False, button: str = "left") -> str:
         ref, (_, _, cover), note = await self._target(key, self._prepare)
-        result = f"Clicked {key}{note}."
+        verb = ("double-" if double else "") + ("" if button == "left" else f"{button}-") + "clicked"
+        verb = verb.capitalize()  # "Clicked", "Double-clicked", "Right-clicked"
+        result = f"{verb} {key}{note}."
         if cover:
             result += f" Note: its center was covered by <{cover}>, which received the click."
-        if nav := await self._settle(ref, lambda: self._click(ref)):
+        if button == "right":
+            await self.run(ref.context, MENU_GUARD_JS, sandbox="zenpilot")
+        try:
+            nav = await self._settle(ref, lambda: self._click(ref, BUTTONS[button], double))
+        finally:
+            own_menu = None
+            if button == "right" and not self._tab_dialogs(self.top_context(ref)):  # a dialog blocks scripts
+                with suppress(BrowserError, BiDiError):  # the page may have navigated away
+                    own_menu = await self.run(ref.context, MENU_RESULT_JS, sandbox="zenpilot")
+        if own_menu is False:
+            result += " The page has no menu of its own there, so Zen's menu was kept closed."
+        if nav:
             return result + f" {nav}."
         return result + await self._changes(ref)
+
+    async def drag(self, from_key: str, to_key: str) -> str:
+        """Drag one element onto another: a mouse drag, or HTML drag and drop events where that won't do."""
+        src, _, note = await self._target(from_key, self._box)
+        dst, _, to_note = await self._target(to_key, self._box)
+        if src.context != dst.context:
+            raise BrowserError(f"{from_key} and {to_key} are in different tabs or frames. Drag within one page.")
+        view = await self.run(src.context, DRAG_VIEW_JS, {"sharedId": src.shared_id}, {"sharedId": dst.shared_id})
+        if view[0] == "stale":
+            raise BrowserError(f"{from_key} or {to_key} is stale: the page changed. Call read_page again.")
+        if view[0] == "apart":
+            raise BrowserError(
+                f"{from_key} and {to_key} don't fit on screen together, so they can't be dragged in one move. "
+                "Make the viewport taller with resize_window, or move it in steps."
+            )
+        how, sx, sy, tx, ty = view[1:]
+        top, el = self.top_context(src), {"sharedId": src.shared_id}
+        method = how
+
+        async def act():
+            nonlocal method
+            if how == "mouse":
+                await self.run(src.context, DRAG_PROBE_JS, sandbox="zenpilot")
+                await self._actions(src, [self._drag_moves(src, dst, (sx, sy), (tx, ty))])
+                if self._tab_dialogs(top):
+                    return
+                started, dropped = await self.run(src.context, DRAG_PROBE_RESULT_JS, sandbox="zenpilot")
+                if not started or dropped:
+                    return
+            # The page uses HTML drag and drop, which Zen doesn't finish for a mouse drag.
+            method = await self._drag_events(src, el, {"sharedId": dst.shared_id})
+
+        nav = await self._settle(src, act)
+        result = {
+            "mouse": f"Dragged {from_key}{note} to {to_key}{to_note} with the mouse.",
+            "dropped": f"Dragged {from_key}{note} to {to_key}{to_note} with HTML drag and drop events from "
+            "zenpilot's own script, as Zen's mouse drag doesn't finish those.",
+            "refused": f"Sent HTML drag and drop events from {from_key}{note} to {to_key}{to_note}, but {to_key} "
+            "doesn't take drops. Try the element around it, or the list or area it's in.",
+            "canceled": f"The page wouldn't let {from_key}{note} be dragged (it canceled the drag).",
+            "stale": f"{from_key} or {to_key} went away during the drag. Call read_page again.",
+            "dialog": f"Started dragging {from_key}{note} to {to_key}{to_note}, but the page opened a dialog.",
+        }[method]
+        if nav:
+            return result + f" {nav}."
+        return result + await self._changes(src)
+
+    def _drag_moves(self, src: Ref, dst: Ref, start: tuple[float, float], end: tuple[float, float]) -> dict:
+        """Press on the source, move to the target in steps that take a while, release there."""
+
+        def on(r: Ref) -> dict:
+            return {"type": "element", "element": {"sharedId": r.shared_id}}
+
+        moves = [{"type": "pointerMove", "x": 0, "y": 0, "origin": on(src)}, {"type": "pointerDown", "button": 0}]
+        for i in range(1, DRAG_STEPS + 1):
+            f = i / (DRAG_STEPS + 1)
+            x, y = start[0] + (end[0] - start[0]) * f, start[1] + (end[1] - start[1]) * f
+            moves.append({"type": "pointerMove", "x": int(x), "y": int(y), "duration": DRAG_STEP_MS})
+        moves += [
+            {"type": "pointerMove", "x": 0, "y": 0, "origin": on(dst), "duration": DRAG_STEP_MS},
+            {"type": "pause", "duration": 100},  # drop targets often highlight before they take a drop
+            {"type": "pointerUp", "button": 0},
+        ]
+        return {"type": "pointer", "id": "mouse", "parameters": {"pointerType": "mouse"}, "actions": moves}
+
+    async def _drag_events(self, ref: Ref, src: dict, dst: dict) -> str:
+        """Run DRAG_EVENTS_JS. A dialog the page opens on drop holds the script, so stop waiting then."""
+        top = self.top_context(ref)
+        opened = self._bidi.expect("browsingContext.userPromptOpened", lambda p: p["context"] in (top, ref.context))
+        run = asyncio.ensure_future(self.run(ref.context, DRAG_EVENTS_JS, src, dst, sandbox="zenpilot"))
+        self._busy_input = True
+        try:
+            await asyncio.wait({run, opened}, return_when=asyncio.FIRST_COMPLETED)
+            return run.result() if run.done() else "dialog"
+        finally:
+            if not run.done():  # it ends when the dialog is answered; nobody waits for it now
+                run.add_done_callback(lambda t: t.cancelled() or t.exception())
+            opened.cancel()
+            self._busy_input, self._acted = False, time.monotonic()
 
     async def type(self, key: str, text: str, submit: bool) -> str:
         ref, (tag, kind, _), note = await self._target(key, self._prepare)

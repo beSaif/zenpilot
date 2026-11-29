@@ -166,6 +166,7 @@ ACTIONS = {
     "type": ("Typing in {el}", "Typed in {el}"),
     "select": ("Choosing {option}", "Chose {option}"),
     "hover": ("Hovering {el}", "Hovered {el}"),
+    "drag": ("Dragging {el}", "Dragged {el}"),
     "press_key": ("Pressing keys", "Pressed keys"),  # never the keys: they may be typed text
     "wait_for": ("Waiting for the page", "Waited for the page"),
     "upload": ("Attaching files", "Attached files"),
@@ -184,7 +185,8 @@ def _action(done: bool = False) -> str:
     if name not in ACTIONS:
         return ""
     el = ""
-    if key := kwargs.get("ref") and browser.ref_key(kwargs["ref"]):
+    ref = kwargs.get("ref") or kwargs.get("from_ref")
+    if key := ref and browser.ref_key(ref):
         role, _, label = key.partition(" ")
         el = _quote(label.strip('"')) if label else f"a {role}"
     site = domain_of(kwargs["url"]) if kwargs.get("url") else "a new tab"
@@ -683,13 +685,34 @@ async def _check_ref(key: str) -> None:
 
 
 @tool(mutates=True)
-async def click(ref: str) -> str:
+async def click(ref: str, double: bool = False, button: Literal["left", "middle", "right"] = "left") -> str:
     """Click an element by ref (from read_page) with a real mouse event.
 
-    Reports what changed on the page: + lines appeared (new controls get refs), - lines went away.
+    double=true double-clicks. button="right" right-clicks, for a page's own menu; Zen's menu stays closed.
+    button="middle" middle-clicks, which opens a link in a new tab. Reports what changed on the page:
+    + lines appeared (new controls get refs), - lines went away.
     """
     await _check_ref(ref)
-    return await browser.click(ref)
+    return await browser.click(ref, double, button)
+
+
+@tool(mutates=True)
+async def drag(from_ref: str, to_ref: str, tab_id: str | None = None) -> str:
+    """Drag an element (by ref) and drop it on another, e.g. to reorder a list or move a card.
+
+    It drags with the mouse. Where the page uses HTML drag and drop, which Zen doesn't finish for a
+    mouse drag, zenpilot sends the drag events itself; the result says which ran. to_ref can be the
+    drop area or any control inside it, like another card in the target list. Both refs must be on
+    the same page and fit on screen together. tab_id, if given, must be the refs' tab. Reports what
+    changed on the page, like click.
+    """
+    if tab_id is not None:
+        tab = await browser.tab(tab_id)
+        if any(browser.ref(r).tab != tab["id"] for r in (from_ref, to_ref)):
+            raise BrowserError(f"{from_ref} and {to_ref} aren't both in {tab['id']}. Call read_page on that tab.")
+    await _check_ref(from_ref)
+    await _check_ref(to_ref)
+    return await browser.drag(from_ref, to_ref)
 
 
 @tool(mutates=True, redact=("text",))
@@ -872,8 +895,8 @@ async def wait_for(
 async def report_limitation(goal: str, problem: str, workaround: str = "") -> str:
     """Tell the zenpilot developers about something you couldn't do in Zen with these tools.
 
-    Call it once per problem when a task needs something the tools lack (drag and drop, a
-    widget that ignores clicks, typing or select, content read_page doesn't show) or only
+    Call it once per problem when a task needs something the tools lack (a widget that
+    ignores clicks, typing, select or drag, content read_page doesn't show) or only
     works after a workaround. goal: what you were trying to do, in a few words, like "pick a
     date on a booking form". problem: what you tried and what happened, naming the elements, refs'
     roles and errors. workaround: what worked instead, if anything. It's saved on the user's

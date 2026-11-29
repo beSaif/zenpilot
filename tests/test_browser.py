@@ -5,7 +5,20 @@ import asyncio
 import pytest
 
 from zenpilot.bidi import BiDiError
-from zenpilot.browser import DIALOG_CHARS, NETWORK_LIMIT, Browser, BrowserError
+from zenpilot.browser import (
+    BOX_JS,
+    DIALOG_CHARS,
+    DRAG_EVENTS_JS,
+    DRAG_PROBE_JS,
+    DRAG_PROBE_RESULT_JS,
+    DRAG_VIEW_JS,
+    MENU_GUARD_JS,
+    MENU_RESULT_JS,
+    NETWORK_LIMIT,
+    PREPARE_JS,
+    Browser,
+    BrowserError,
+)
 from zenpilot.tree import Item, Ref
 
 
@@ -692,6 +705,121 @@ async def test_a_ref_screenshot_clips_to_its_element():
     assert method == "browsingContext.captureScreenshot"
     assert params["clip"] == {"type": "element", "element": {"sharedId": "node-1"}}
     assert params["origin"] == "document"  # scrolled out of view is fine
+
+
+class InputBrowser(FakeBrowser):
+    """Records input actions and the scripts run; scripts answer from self.answers, keyed by the script.
+
+    Events in self.during reach the event handlers while the actions run, as Zen sends them.
+    """
+
+    def __init__(self, contexts):
+        super().__init__(contexts)
+        self._bidi = self
+        self.actions, self.scripts, self.during = [], [], []
+        self.answers = {PREPARE_JS: ["ok", "BUTTON", "", ""], BOX_JS: [80, 20, 1]}
+        self.pages["a"] = page("a", 'button "Card"', 'list "Done"', 'button "Pay"')
+        self._outlines["a"] = [it.line for it in self.pages["a"]]
+        self.allowed = lambda url: url.startswith("https://shop.example.com/")
+
+    def expect(self, method, predicate=lambda p: True):
+        fut = asyncio.get_running_loop().create_future()
+        self.waiting = [*getattr(self, "waiting", []), (method, predicate, fut)]
+        return fut
+
+    async def call(self, method, params=None, timeout=30):
+        if method != "input.performActions":
+            return await super().call(method, params, timeout)
+        self.actions.append(params["actions"][0]["actions"])
+        for event in self.during:
+            self._on_download(event)
+            for m, predicate, fut in self.waiting:
+                if m == "browsingContext.downloadWillBegin" and not fut.done() and predicate(event):
+                    fut.set_result(event)
+        self.during = []
+        return {}
+
+    async def run(self, context, fn, *args, timeout=15, sandbox=None):
+        self.scripts.append((fn, sandbox))
+        return self.answers.get(fn)
+
+    def ref_for(self, n):
+        return self.refs.add(Ref("t1", "a", f"node-a-{n}", self.pages["a"][n].key, "", self._session))
+
+
+async def input_browser():
+    b = InputBrowser([ctx("a", "https://shop.example.com/board")])
+    await ids(b)
+    return b
+
+
+async def test_click_can_double_click_and_use_other_buttons():
+    b = await input_browser()
+    pay = b.ref_for(2)
+    assert (await b.click(pay)).startswith(f"Clicked {pay}.\nThe page outline didn't change")
+    assert [a["type"] for a in b.actions[-1]] == ["pointerMove", "pointerDown", "pointerUp"]
+    assert (await b.click(pay, double=True)).startswith(f"Double-clicked {pay}.")
+    assert [a["type"] for a in b.actions[-1]][1:] == ["pointerDown", "pointerUp"] * 2
+    assert (await b.click(pay, button="middle")).startswith(f"Middle-clicked {pay}.")
+    assert {a.get("button") for a in b.actions[-1][1:]} == {1}
+
+
+async def test_a_right_click_keeps_zens_own_menu_closed_when_the_page_has_none():
+    b = await input_browser()
+    pay = b.ref_for(2)
+    b.answers[MENU_RESULT_JS] = False  # nothing on the page handled contextmenu
+    out = await b.click(pay, button="right")
+    assert out.startswith(f"Right-clicked {pay}. The page has no menu of its own there, so Zen's menu was kept")
+    assert {a.get("button") for a in b.actions[-1][1:]} == {2}
+    assert (MENU_GUARD_JS, "zenpilot") in b.scripts and (MENU_RESULT_JS, "zenpilot") in b.scripts
+    b.answers[MENU_RESULT_JS] = True  # the page opened its own menu
+    assert "Zen's menu" not in await b.click(pay, button="right")
+
+
+async def test_drag_moves_the_mouse_in_steps_from_one_ref_to_the_other():
+    b = await input_browser()
+    card, done = b.ref_for(0), b.ref_for(1)
+    b.answers[DRAG_VIEW_JS] = ["ok", "mouse", 40, 30, 240, 330]
+    b.answers[DRAG_PROBE_RESULT_JS] = [0, 0]  # no HTML drag started: the page follows the mouse
+    out = await b.drag(card, done)
+    assert out.startswith(f"Dragged {card} to {done} with the mouse.")
+    moves = b.actions[-1]
+    assert [a["type"] for a in moves[:2]] == ["pointerMove", "pointerDown"]
+    assert moves[0]["origin"]["element"] == {"sharedId": "node-a-0"}
+    steps = [(a["x"], a["y"]) for a in moves[2:-3]]
+    assert steps == [(80, 90), (120, 150), (160, 210), (200, 270)] and all(a["duration"] for a in moves[2:-2])
+    assert moves[-3]["origin"]["element"] == {"sharedId": "node-a-1"}
+    assert [a["type"] for a in moves[-2:]] == ["pause", "pointerUp"]
+    assert (DRAG_PROBE_JS, "zenpilot") in b.scripts and all(fn != DRAG_EVENTS_JS for fn, _ in b.scripts)
+
+
+@pytest.mark.parametrize("how", ["html", "mouse"])
+async def test_html_drag_and_drop_is_finished_by_zenpilots_own_script(how):
+    b = await input_browser()
+    card, done = b.ref_for(0), b.ref_for(1)
+    b.answers[DRAG_VIEW_JS] = ["ok", how, 40, 30, 240, 330]
+    b.answers[DRAG_PROBE_RESULT_JS] = [1, 0]  # a default-draggable element: dragstart came, drop didn't
+    b.answers[DRAG_EVENTS_JS] = "dropped"
+    out = await b.drag(card, done)
+    assert out.startswith(f"Dragged {card} to {done} with HTML drag and drop events from zenpilot's own script")
+    assert (DRAG_EVENTS_JS, "zenpilot") in b.scripts  # in the sandbox, out of the page's reach
+    assert len(b.actions) == (how == "mouse")  # a draggable="true" element isn't mouse-dragged first
+    b.answers[DRAG_EVENTS_JS] = "refused"
+    assert f"but {done} doesn't take drops" in await b.drag(card, done)
+
+
+@pytest.mark.parametrize(
+    ("view", "message"), [(["apart"], "don't fit on screen together"), (["stale"], "is stale: the page changed")]
+)
+async def test_drag_explains_what_stops_it(view, message):
+    b = await input_browser()
+    b.answers[DRAG_VIEW_JS] = view
+    with pytest.raises(BrowserError, match=message):
+        await b.drag(b.ref_for(0), b.ref_for(1))
+    other = b.refs.add(Ref("t1", "frame", "node-f", 'button "X"', "", b._session))
+    with pytest.raises(BrowserError, match="different tabs or frames"):
+        await b.drag(b.ref_for(0), other)
+    assert b.actions == []
 
 
 @pytest.mark.parametrize(("box", "message"), [(None, "is stale"), ([0, 0, 1], "no longer visible")])
