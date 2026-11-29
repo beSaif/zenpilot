@@ -711,6 +711,7 @@ async def read_page(ref: str | None = None, tab_id: str | None = None) -> str:
     Checkboxes, radios and switches show checked or unchecked. "clickable" marks an element with
     a pointer cursor but no role, often a custom toggle; its label is usually the text before it.
     An open dropdown's options are listed under it, the first few only; select picks any.
+    Footnote markers like [1] are left out; find("[1]") finds one.
     A long page is cut, and the note at the end names sections to read next.
     Refs expire when you call read_page again without ref or the page navigates. Refs that click,
     type and select give for new controls count as this read_page's. With ref, tab_id is ignored.
@@ -724,18 +725,21 @@ async def read_page(ref: str | None = None, tab_id: str | None = None) -> str:
 
 @tool()
 async def find(query: str, tab_id: str | None = None) -> str:
-    """List only the interactive elements whose read_page line contains query, ignoring case.
+    """List the interactive elements whose read_page line contains query, ignoring case, then the text.
 
     Cheaper than read_page on a long page when you need one control, e.g. find("save") or
     find("email"). Each match says where it is, to tell same-named ones apart: the rest of its list
     item, table row or card (— in "Blue mug, 12 CHF"), or else the heading before it (— under "Reviews").
     Its refs work with click, type and select, and replace earlier refs like read_page's.
+    After the controls come up to 20 lines of text and headings that contain query, each with the
+    heading it's under and the section it's in: text "…" — under "History", in r3 main. Footnote
+    markers like [12], which read_page leaves out, are found by their name, e.g. find("[12]").
     """
     tab = await _tab(tab_id)
     outline = await browser.read_page(tab, _frame_reason, query)
     url = await _read_from(tab)
     if not outline:
-        return f"Tab {tab['id']}\nNothing interactive on the page matches {query!r}. Call read_page to see it all."
+        return f"Tab {tab['id']}\nNothing on the page matches {query!r}. Call read_page to see it all."
     dialog = await browser.dialog_note(tab["context"])
     return f"Tab {tab['id']}\n" + untrusted(outline, url) + (f"\n{dialog}" if dialog else "")
 

@@ -19,7 +19,20 @@ import websockets
 
 from .bidi import BiDi, BiDiError
 from .safety import load_state, save_state, untrusted
-from .tree import COUNT_MS, COUNT_TO, FIND_MS, MAX_ITEMS, WALKER_JS, Item, Ref, Refs, mark_unique, render, unwrap
+from .tree import (
+    COUNT_MS,
+    COUNT_TO,
+    FIND_MS,
+    MAX_ITEMS,
+    WALKER_JS,
+    Item,
+    Ref,
+    Refs,
+    mark_unique,
+    render,
+    text_matches,
+    unwrap,
+)
 
 # BiDi errors that mean "this node or frame no longer exists".
 STALE_ERRORS = {"no such node", "no such element", "stale element reference", "detached shadow root", "no such frame"}
@@ -1588,16 +1601,18 @@ class Browser:
         count_to: int = 0,
         max_items: int = MAX_ITEMS,
         budget: int = COUNT_MS,
+        search: bool = False,
     ) -> tuple[list[tuple[Item, dict | None]], int, list[tuple[int, Item]], bool]:
         """One frame's outline, or root's: (item, child frame or None) pairs, how many lines it has
         (counted up to count_to, or for budget ms past the first MAX_ITEMS), the sections that start
-        past the pairs, with their line numbers, and whether the walk stopped before the page's end."""
+        past the pairs, with their line numbers, and whether the walk stopped before the page's end.
+        search, for find, adds footnote markers and the longer text of text lines."""
         out, total, later, stopped = await self.run(
-            context, WALKER_JS, max_items, root, count_to, budget, min(max_items, MAX_ITEMS), timeout=20
+            context, WALKER_JS, max_items, root, count_to, budget, min(max_items, MAX_ITEMS), search, timeout=20
         )
         items = [
-            (Item(d, line, context, node and node["sharedId"], key, size=size), frame)
-            for d, line, node, frame, key, size in out
+            (Item(d, line, context, node and node["sharedId"], key, size=size, text=text or "", note=bool(note)), frame)
+            for d, line, node, frame, key, size, text, note in out
         ]
         sections = [
             (n, Item(d, line, context, node["sharedId"], key, size=size)) for d, line, node, key, size, n in later
@@ -1627,7 +1642,8 @@ class Browser:
     ) -> str:
         """Outline of the page, or of the ref key's element. frame_allowed(url) gives a reason to skip a frame.
 
-        With a query, only the interactive lines containing it, with where each is, or "" if none do.
+        With a query, the interactive lines containing it, with where each is, then the lines of text
+        that do, or "" if none do. A footnote marker like [12] matches by its name only.
         """
         items: list[Item] = []
         later: list[tuple[int, Item]] = []
@@ -1638,10 +1654,13 @@ class Browser:
             if walked is None:
                 # find looks further than read_page shows, so it reaches what a cut outline left out.
                 if query:
-                    walked = await self._walk(context, count_to=COUNT_TO, max_items=COUNT_TO, budget=FIND_MS)
+                    walked = await self._walk(
+                        context, count_to=COUNT_TO, max_items=COUNT_TO, budget=FIND_MS, search=True
+                    )
                 else:
                     walked = await self._walk(context, count_to=COUNT_TO)
-                self._outlines[context] = [item.line for item, _ in walked[0][:MAX_ITEMS]]
+                # Without its notes, a search's outline is read_page's, which actions report changes against.
+                self._outlines[context] = [item.line for item, _ in walked[0] if not item.note][:MAX_ITEMS]
             out, lines, sections, cut = walked
             stopped |= cut
             truncated |= cut or lines > len(out)
@@ -1691,15 +1710,21 @@ class Browser:
                 it.unique = it.unique and page.get(it.key) == [it.shared_id]
         url = await self.url_of(tab["context"])  # where the refs were read, to find them again there only
         if query:
-            items = [
+            want = query.lower()
+            # A note's line ends in where it points, which every note on the page shares, e.g. #cite_note-.
+            controls = [
                 replace(it, depth=0)
                 for it in items
-                if it.shared_id and not it.size and query.lower() in it.line.lower()
+                if it.shared_id and not it.size and want in ((it.key or "") if it.note else it.line).lower()
             ]
-            if not items:
+            texts, count = text_matches(items, query)
+            if not controls and not texts:
                 return ""
-            await self._near(items)
-            return render(items, self.refs, tab["id"], truncated, url, self._session, total, matches=True)
+            await self._near(controls)
+            out = render(controls + texts, self.refs, tab["id"], truncated, url, self._session, total, matches=True)
+            if count > len(texts):
+                out += f"\n[{count - len(texts)} more lines of text match. To narrow, use more of it, or get_text]"
+            return out
         outline = render(items, self.refs, tab["id"], truncated, url, self._session, total, later, stopped=stopped)
         return f"{found.strip()}\n{outline}" if found else outline
 
@@ -1842,6 +1867,8 @@ class Browser:
         if not ref.url or not context or (await self.url_of(context)).split("#")[0] != ref.url.split("#")[0]:
             return None
         same = [it for it, _ in (await self._walk(context))[0] if it.key == ref.key]
+        if not same:  # maybe a footnote marker, which only find lists
+            same = [it for it, _ in (await self._walk(context, search=True))[0] if it.key == ref.key]
         if len(same) != 1:
             return None
         ref = replace(ref, context=context, shared_id=same[0].shared_id, session=self._session)

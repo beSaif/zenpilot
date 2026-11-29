@@ -88,7 +88,7 @@
     },
     {
       "name": "find",
-      "description": "List only the interactive elements whose read_page line contains query, ignoring case."
+      "description": "List the interactive elements whose read_page line contains query, ignoring case, then the text."
     },
     {
       "name": "read_console",
