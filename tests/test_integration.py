@@ -548,6 +548,8 @@ async def test_network_route_stubs_or_fails_a_request(site, config):
 def test_doctor_sees_the_running_zen(config):
     exe = shutil.which("zenpilot", path=str(ROOT / ".venv" / "bin")) or "zenpilot"
     env = {**os.environ, "ZENPILOT_CONFIG": str(config.path), "ZENPILOT_STATE": str(config.state)}
+    # Without `claude`, which would start your registered zenpilot to check it, for up to 10s.
+    env["PATH"] = os.pathsep.join(d for d in env["PATH"].split(os.pathsep) if not (Path(d) / "claude").exists())
     out = subprocess.run([exe, "doctor", "--json"], capture_output=True, text=True, env=env, timeout=60).stdout
     checks = {c["name"]: c for c in json.loads(out)}
     assert checks["Remote control"]["status"] == "ok", checks["Remote control"]

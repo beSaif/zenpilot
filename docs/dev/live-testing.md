@@ -15,7 +15,7 @@ ZENPILOT_TEST_PROFILE=zp-test-1 ZENPILOT_TEST_PORT=9401 scripts/live-test.sh ../
 ZENPILOT_TEST_PROFILE=zp-test-2 ZENPILOT_TEST_PORT=9402 scripts/live-test.sh ../pr21
 ```
 
-A profile that doesn't exist yet is created and given zenpilot's prefs, as `zenpilot setup` would. Runs at the same time need different profiles and ports: Zen opens a profile only once, and only one client can drive a Zen at a time. Remove test profiles you're done with in Zen's `about:profiles`.
+A profile that doesn't exist yet is created and given zenpilot's prefs, as `zenpilot setup` would. An existing profile is only used if it's `zenpilot` or its name starts with `zp-test`, so the tests never run in a profile you browse with. Runs at the same time need different profiles and ports: Zen opens a profile only once, and only one client can drive a Zen at a time. Remove test profiles you're done with in Zen's `about:profiles`.
 
 Port 9222 is the default for zenpilot and for the tests, so a bare `uv run pytest` drives whichever Zen holds it, possibly the one you browse with.
 

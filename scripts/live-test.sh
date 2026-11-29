@@ -20,14 +20,19 @@ from zenpilot import zen
 
 PORT = int(os.environ.get("ZENPILOT_TEST_PORT", "9333"))
 NAME = os.environ.get("ZENPILOT_TEST_PROFILE", zen.DEFAULT_PROFILE)
-# Made and prepared the way `zenpilot setup` does it, the first time a profile is used for tests.
-profile = zen.profile_path(NAME) or zen.create_profile(NAME)
-zen.ensure_prefs(profile, [zen.SAFE_PREF, zen.WELCOME_PREF, zen.DIALOG_PREF, zen.UPLOAD_PREF])
+# The tests change prefs and browse in the profile, so never in one you use: only zenpilot's own,
+# and test profiles named zp-test..., which this makes the first time.
+profile = zen.profile_path(NAME)
+if profile and NAME != zen.DEFAULT_PROFILE and not NAME.startswith("zp-test"):
+    sys.exit(f"'{NAME}' is an existing Zen profile. Name a new one, like zp-test-1, and it's created for you.")
+profile = profile or zen.create_profile(NAME)
 if zen.port_open(PORT) and not zen.holder(profile):
     sys.exit(
         f"Something other than the {NAME} profile is listening on port {PORT}. "
         "Stop it and retry, or pick another ZENPILOT_TEST_PORT."
     )
+# Prepared the way `zenpilot setup` does it.
+zen.ensure_prefs(profile, [zen.SAFE_PREF, zen.WELCOME_PREF, zen.DIALOG_PREF, zen.UPLOAD_PREF])
 
 # A Zen that was already up stays up; only the one started here is closed.
 started = zen.launch(NAME, PORT, prefs=[zen.UPLOAD_PREF])
