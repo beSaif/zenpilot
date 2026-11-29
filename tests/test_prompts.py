@@ -1,8 +1,10 @@
-"""The popups zenpilot shows: site access, the profile choice, Restart Zen and after Stop (dialogs faked)."""
+"""The popups zenpilot shows: site access, the profile choice, Restart Zen, after Stop, and the
+end-of-session note (dialogs faked)."""
 
 import pytest
 
 from zenpilot import safety, server
+from zenpilot.report import SessionReport
 from zenpilot.safety import Config, load_config, set_config_value
 
 
@@ -224,3 +226,49 @@ async def test_after_stop_without_popups_goes_on(env, badge, monkeypatch):
     badge.stopped = True
     await server._after_stop(cfg())
     assert badge.stopped is False and env[2] == []
+
+
+@pytest.fixture
+def finish(tmp_path, monkeypatch):
+    c = Config(["localhost"], False, False, 9222, None)
+    c.report_dir = tmp_path / "reports"
+    monkeypatch.setattr(server, "load_config", lambda: c)
+    monkeypatch.setattr(server, "session_report", SessionReport())
+    notes = []
+    monkeypatch.setattr(server.dialogs, "notify", lambda message, subtitle="": notes.append((message, subtitle)))
+    return server.session_report, notes
+
+
+def test_the_session_note_names_the_failures_and_the_site(finish):
+    report, notes = finish
+    report.record_call("click", "github.com", 10, None)
+    report.record_call("click", "github.com", 10, "Element r3 not found")
+    report.record_call("read_page", "github.com", 10, None)
+    report.record_call("navigate", "evil.com", 10, "The user didn't allow it")
+    report.record_call("navigate", "evil.com", 10, "The user didn't allow it")
+    server._finish()
+    assert notes == [
+        (
+            "Claude is done in Zen. 3 steps failed and were saved to a report. To send it: zenpilot report --issue",
+            "github.com",
+        )
+    ]
+
+
+def test_the_session_note_counts_noted_limitations(finish):
+    report, notes = finish
+    report.add_limitation("pick a date", "the picker ignores clicks")
+    server._finish()
+    assert notes == [
+        ("Claude is done in Zen. It noted 1 thing it couldn't do in a report. To send it: zenpilot report --issue", "")
+    ]
+    report.record_call("click", None, 10, "boom")
+    server._finish()
+    assert notes[-1][0].startswith("Claude is done in Zen. 1 step failed and it noted 1 thing it couldn't do, all")
+
+
+def test_slow_calls_alone_dont_interrupt_the_user(finish):
+    report, notes = finish
+    report.record_call("navigate", "github.com", 9000, None)
+    server._finish()
+    assert notes == [] and report.path and report.path.exists()  # still in the report

@@ -6,6 +6,7 @@ import os
 import signal
 import sys
 import time
+from collections import Counter
 from contextvars import ContextVar
 from pathlib import Path
 from typing import Literal
@@ -906,13 +907,21 @@ def _finish() -> None:
         cfg = load_config()
     except (OSError, ValueError):
         return
-    if (path := _save_report(cfg)) and cfg.prompts:
-        n = session_report.problems
-        dialogs.notify(
-            f"Claude ran into {n} problem{'s' * (n != 1)} in Zen this session. "
-            "Run `zenpilot report --issue` to file them on GitHub.",
-            path.name,
-        )
+    failed, noted = len(session_report.failed), len(session_report.limitations)
+    # Slow calls alone go in the report but aren't worth interrupting the user for.
+    if not (_save_report(cfg) and cfg.prompts and (failed or noted)):
+        return
+    steps = f"{failed} step{'s' * (failed != 1)} failed"
+    things = f"{noted} thing{'s' * (noted != 1)} it couldn't do"
+    if failed and noted:
+        found = f"{steps} and it noted {things}, all saved to a report."
+    elif failed:
+        found = f"{steps} and {'were' if failed != 1 else 'was'} saved to a report."
+    else:
+        found = f"It noted {things} in a report."
+    sites = Counter(c.domain for c in session_report.calls if c.domain and not c.error)
+    site = sites.most_common(1)[0][0] if sites else ""
+    dialogs.notify(f"Claude is done in Zen. {found} To send it: zenpilot report --issue", site)
 
 
 async def serve() -> None:
