@@ -789,7 +789,11 @@ class Browser:
         return picked
 
     def network_quiet_ms(self, tab: dict) -> float:
-        """How long since the tab's last recorded request ended, in ms: 0 while one is in flight."""
+        """How long since the tab's last recorded request ended, in ms: 0 while one is in flight.
+
+        Only recorded requests count: one cleared by read_network_requests or dropped past NETWORK_LIMIT
+        while still in flight is forgotten, and an empty record reads as quiet since forever.
+        """
         latest: dict[str, dict] = {}  # request id -> its last redirect hop; earlier hops may never finish
         for e in self._network.get(tab["context"], {}).values():
             latest[e["request"]] = e
@@ -1521,22 +1525,26 @@ class Browser:
                 break
         return chosen, open_
 
-    async def _check(self, key: str, want: bool) -> tuple[Ref, str]:
-        """Check or uncheck a checkbox, radio or switch by clicking it, if it isn't already."""
+    async def _check(self, key: str, want: bool) -> tuple[Ref, str, str]:
+        """Check or uncheck a checkbox, radio or switch by clicking it, if it isn't already.
+
+        Returns (ref, result, navigation note or ""): some pages submit or reload when one changes.
+        """
         ref, (_, _, cover), note = await self._target(key, self._prepare)
         el = {"sharedId": ref.shared_id}
         state = await self.run(ref.context, CHECKED_JS, el)
         if state is None:
             raise BrowserError(f"Ref {key} doesn't say whether it's checked. Use click for it.")
         if state == want:
-            return ref, f"{key}{note} was already {'checked' if want else 'unchecked'}."
+            return ref, f"{key}{note} was already {'checked' if want else 'unchecked'}.", ""
         if not want and ref.key.startswith(("radio", "menuitemradio")):
             raise BrowserError(f"Radio {key} can't be unchecked by clicking it. Check another option in its group.")
-        await self._click(ref)
+        if nav := await self._settle(ref, lambda: self._click(ref)):
+            return ref, f"Clicked {key}{note}.", nav  # the element is gone with the old page
         for _ in range(5):  # frameworks may update it a moment later
             await asyncio.sleep(0.1)
             if (state := await self.run(ref.context, CHECKED_JS, el)) == want:
-                return ref, f"{'Checked' if want else 'Unchecked'} {key}{note}."
+                return ref, f"{'Checked' if want else 'Unchecked'} {key}{note}.", ""
         covered = f" Its center was covered by <{cover}>, which received the click." if cover else ""
         raise BrowserError(f"Clicked {key}{note}, but it's still {'checked' if state else 'unchecked'}.{covered}")
 
@@ -1581,7 +1589,7 @@ class Browser:
             nav = ""
             try:
                 if role in TOGGLE_ROLES:
-                    ref, result = await self._check(key, value.strip().lower() == "true")
+                    ref, result, nav = await self._check(key, value.strip().lower() == "true")
                 elif role in CHOICE_ROLES:
                     ref, result, nav = await self._choose(key, value, "the value given")
                 else:
@@ -1592,7 +1600,12 @@ class Browser:
             lines.append(result)
             if nav:
                 if i + 1 < len(plan) or submit:
-                    raise BrowserError(f"{result} {nav}, so filling stopped there. {progress(i + 1)}")
+                    # Not result: it can quote the option the value matched.
+                    then = nav[0].lower() + nav[1:]
+                    raise BrowserError(
+                        f"Field {i + 1} of {len(plan)} ({key}) was filled, then {then}, so filling stopped there. "
+                        f"{progress(i + 1)}"
+                    )
                 return "\n".join(lines) + f" {nav}."
         if submit is not None:
             if why := self._halted():
@@ -1642,6 +1655,8 @@ class Browser:
         """
         if direction is None and key is not None:
             ref, _, note = await self._target(key, self._prepare)  # which scrolls it into view
+            await asyncio.sleep(0.3)  # what came into view may start loading more
+            await self._fetched(tab)
             return f"Scrolled {key}{note} into view." + await self._changes(ref)
         direction = direction or "down"
         dx, dy = {"down": (0, 1), "up": (0, -1), "right": (1, 0), "left": (-1, 0)}[direction]
@@ -1652,7 +1667,10 @@ class Browser:
             # Not _prepare: bringing an item of a list into view would scroll the list back to it.
             ref, _, note = await self._target(key, self._box)
             scroller = await self.run(ref.context, SCROLLER_JS, {"sharedId": ref.shared_id}, dx, dy)
-        await self._wheel(ref.context, scroller, dx * amount, dy * amount)
+        # A page can navigate on scroll, e.g. to the next article; then the old page's changes mean nothing.
+        if nav := await self._settle(ref, lambda: self._wheel(ref.context, scroller, dx * amount, dy * amount)):
+            return f"Scrolled {direction}{f' in {key}{note}' if scroller else ''}. {nav}."
+        await self._fetched(tab)
         if scroller:
             w, h, x, y, sw, sh = await self.run(ref.context, SCROLLER_INFO_JS, scroller[0])
             result = f"Scrolled {direction} in {key}{note}: its scroll area is now at"
@@ -1664,6 +1682,13 @@ class Browser:
             result += " Viewport now at"
         result += f" y={y:.0f} of {sh:.0f} (height {h:.0f}), x={x:.0f} of {sw:.0f}."
         return result + await self._changes(ref)
+
+    async def _fetched(self, tab: dict) -> None:
+        """Wait (up to 2s) until no request has been in flight for 300ms, so an endless list's new items are in."""
+        for _ in range(20):
+            if self.network_quiet_ms(tab) >= 300:
+                return
+            await asyncio.sleep(0.1)
 
     async def _wheel(self, ctx: str, scroller: list | None, dx: int, dy: int) -> None:
         """Turn the mouse wheel by dx and dy pixels over SCROLLER_JS's [element, x, y], or the viewport's center."""

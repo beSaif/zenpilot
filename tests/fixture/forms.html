@@ -20,6 +20,10 @@
     <textarea name="notes" aria-label="Notes"></textarea>
     <button type="submit">Order</button>
   </form>
+  <!-- Picking a sort submits at once, as such radios often do. -->
+  <form action="page2.html" aria-label="Sort">
+    <label><input type="radio" name="sort" value="price" onchange="this.form.submit()"> Sort by price</label>
+  </form>
   <button id="save" onclick="save()">Save</button> <span id="status"></span>
   <button onclick="fetchThrice()">Fetch three times</button>
   <button onclick="document.getElementById('confirm').show()">Open dialog</button>
@@ -27,7 +31,7 @@
     <p>Really?</p>
     <button onclick="log('confirmed'); this.closest('dialog').close()">OK</button>
   </dialog>
-  <!-- An endless list: scrolling near its end adds ten more items. -->
+  <!-- An endless list: scrolling near its end fetches ten more items, like a real one. -->
   <div id="results"></div>
   <pre id="log" aria-label="Log"></pre>
   <div id="spacer">Tall content</div>
@@ -59,8 +63,11 @@
   }
   more();
   more();
+  let loading = false;
   results.addEventListener("scroll", () => {
-    if (results.scrollTop + results.clientHeight > results.scrollHeight - 100) more();
+    if (loading || results.scrollTop + results.clientHeight <= results.scrollHeight - 100) return;
+    loading = true;
+    fetch("/data.json?after=" + count).then(() => { more(); loading = false; });
   });
 </script>
 </body>

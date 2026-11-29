@@ -571,6 +571,14 @@ async def test_fill_form(site, config):
         audit = config.audit.read_text()
         assert "Ada" not in audit and "Leave at the door" not in audit and "Grace" not in audit  # typed text
 
+        # A radio that submits its form: filling stops there, and the next page isn't reported as changes.
+        page = await s.ok("read_page")
+        sort, name = ref(page, "radio", "Sort by price"), ref(page, "textbox", "Name")
+        stopped = await s.err("fill_form", fields=[{"ref": sort, "value": "true"}, {"ref": name, "value": "Grace"}])
+        assert f"Field 1 of 2 ({sort}) was filled, then page navigated to" in stopped, stopped
+        assert "page2.html?sort=price, so filling stopped there" in stopped
+        assert f"Filled: {sort}. Not done: {name}." in stopped and "Grace" not in stopped
+
 
 async def test_wait_for_text_to_go_and_the_network_to_go_idle(site, config):
     async with zenpilot(config) as s, fixture_tab(s, f"{site}/forms.html"):

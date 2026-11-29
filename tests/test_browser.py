@@ -819,8 +819,12 @@ class ScrollBrowser(FakeBrowser):
 
     def __init__(self, states, scroller=None, box=None):
         super().__init__([ctx("a", "https://shop.example.com/")])
-        self.states, self.scroller, self.box, self.calls = iter(states), scroller, box, []
+        self.states, self.scroller, self.box, self.calls, self.nav = iter(states), scroller, box, [], ""
         self.key = self.refs.add(Ref("t1", "a", "item", 'button "Item 1"', "", self._session))
+
+    async def _settle(self, ref, action):
+        await action()
+        return self.nav
 
     async def call(self, method, params=None, timeout=30):
         if method == "browsingContext.getTree":
@@ -887,12 +891,28 @@ async def test_scroll_with_a_ref_brings_it_into_view_or_scrolls_what_it_is_in():
     )
 
 
+async def test_a_scroll_that_navigates_reports_it_instead_of_the_new_pages_changes():
+    b = ScrollBrowser(["0,0", "0,600", "0,600"])
+    b.nav = "Page navigated to https://shop.example.com/page/2"
+    b._changes = None  # diffing the new page against the old one would fail the test
+    out = await b.scroll(await b.tab("t1"), "down", 600)
+    assert out == "Scrolled down. Page navigated to https://shop.example.com/page/2."
+
+
+async def test_scroll_waits_for_an_endless_lists_fetch_before_reporting():
+    b = ScrollBrowser(["0,0", "0,600", "0,600"])
+    quiet = iter([0, 0, 120, 400])  # a fetch starts as the list nears its end, then finishes
+    b.network_quiet_ms = lambda tab: next(quiet)
+    out = await b.scroll(await b.tab("t1"), "down", 600)
+    assert next(quiet, "all read") == "all read" and "Item 21" in out
+
+
 class FormBrowser(FakeBrowser):
     """fill_form with each field's step faked: did records the steps, fail maps a ref to the error its step raises."""
 
     def __init__(self, *keys):
         super().__init__([ctx("a", "https://shop.example.com/checkout")])
-        self.did, self.fail, self.nav = [], {}, ""
+        self.did, self.fail, self.nav = [], {}, {}  # nav maps a ref to the navigation its step starts
         self.keys = [self.refs.add(Ref("t1", "a", f"n{i}", k, "", self._session)) for i, k in enumerate(keys)]
 
     def _step(self, *step):
@@ -905,10 +925,11 @@ class FormBrowser(FakeBrowser):
         return self._step("type", key, text), f"Typed {len(text)} characters into {key}."
 
     async def _choose(self, key, option, said):
-        return self._step("choose", key, option, said), f"Selected {key}.", self.nav
+        # The real format, which quotes the option the value matched.
+        return self._step("choose", key, option, said), f"Selected {option!r} in {key}.", self.nav.get(key, "")
 
     async def _check(self, key, want):
-        return self._step("check", key, want), f"Checked {key}."
+        return self._step("check", key, want), f"Checked {key}.", self.nav.get(key, "")
 
     async def _prepare(self, key, ref):
         return "BUTTON", "", ""
@@ -941,7 +962,7 @@ async def test_fill_form_fills_each_field_its_way_then_reports_the_changes_once(
         ("click", "n4"),
         ("changes",),
     ]
-    assert out.startswith(f"Typed 12 characters into {name}.\nSelected {size}.\n")
+    assert out.startswith(f"Typed 12 characters into {name}.\nSelected 'Large' in {size}.\n")
     assert out.count("Page changes") == 1 and f"Clicked {order}." in out
 
 
@@ -998,38 +1019,75 @@ async def test_fill_form_stops_between_fields_when_the_user_stops_or_pauses(flag
 async def test_fill_form_stops_when_a_field_navigates_the_page():
     b = FormBrowser(*FORM)
     name, size, gift, *_ = b.keys
-    b.nav = "Page navigated to https://shop.example.com/large"
-    with pytest.raises(BrowserError, match=rf"/large, so filling stopped there\. Filled: {name}, {size}\. Not done"):
+    b.nav[size] = "Page navigated to https://shop.example.com/sizes"
+    with pytest.raises(BrowserError) as e:
         await b.fill_form([(name, "Ada"), (size, "Large"), (gift, "true")])
+    assert str(e.value) == (
+        f"Field 2 of 3 ({size}) was filled, then page navigated to https://shop.example.com/sizes, "
+        f"so filling stopped there. Filled: {name}, {size}. Not done: {gift}."
+    )
+    assert "Large" not in str(e.value) and "Ada" not in str(e.value)  # errors go to the audit log
+    b.did.clear()
     out = await b.fill_form([(size, "Large")])  # the last field: nothing was left to fill
-    assert out.endswith("Page navigated to https://shop.example.com/large.")
+    assert out.endswith("Page navigated to https://shop.example.com/sizes.")
+    assert ("changes",) not in b.did  # the new page isn't diffed against the old one
+
+
+async def test_fill_form_stops_when_a_checkbox_navigates_the_page():
+    b = FormBrowser(*FORM)
+    name, size, gift, express, order = b.keys
+    b.nav[gift] = "A new tab t2 opened"
+    with pytest.raises(BrowserError) as e:
+        await b.fill_form([(name, "Ada Lovelace"), (gift, "true"), (size, "Large")], order)
+    assert str(e.value) == (
+        f"Field 2 of 3 ({gift}) was filled, then a new tab t2 opened, so filling stopped there. "
+        f"Filled: {name}, {gift}. Not done: {size}, {order}."
+    )
+    assert "Ada" not in str(e.value) and "Large" not in str(e.value)
+    assert [d[0] for d in b.did] == ["type", "check"]  # nothing after it, not even the submit
+    b.did.clear()
+    b.nav = {express: "Page navigated to https://shop.example.com/express"}
+    out = await b.fill_form([(name, "Ada"), (express, "true")])
+    assert out == (
+        f"Typed 3 characters into {name}.\nChecked {express}. Page navigated to https://shop.example.com/express."
+    )
+    assert ("changes",) not in b.did
 
 
 class CheckBrowser(FakeBrowser):
     """A field whose run() answers states[0], and states[1] once it's clicked."""
 
-    def __init__(self, key, states, kind="checkbox"):
+    def __init__(self, key, states, kind="checkbox", nav=""):
         super().__init__([ctx("a", "https://shop.example.com/")])
-        self.states, self.kind, self.clicks = list(states), kind, 0
+        self.states, self.kind, self.clicks, self.nav, self.reads = list(states), kind, 0, nav, 0
         self.key = self.refs.add(Ref("t1", "a", "n1", key, "", self._session))
 
     async def _prepare(self, key, ref):
         return "INPUT", self.kind, ""
 
     async def run(self, context, fn, *args, timeout=15):
+        self.reads += 1
         return self.states[min(self.clicks, len(self.states) - 1)]
 
     async def _click(self, ref):
         self.clicks += 1
 
+    async def _settle(self, ref, action):
+        await action()
+        return self.nav
+
 
 async def test_checking_clicks_only_when_needed_and_checks_it_took():
     b = CheckBrowser('checkbox "Gift wrap"', [False, True])
-    assert (await b._check(b.key, True))[1] == f"Checked {b.key}."
+    assert (await b._check(b.key, True))[1:] == (f"Checked {b.key}.", "")
     assert b.clicks == 1
     b = CheckBrowser('checkbox "Gift wrap"', [True])
-    assert (await b._check(b.key, True))[1] == f"{b.key} was already checked."
+    assert (await b._check(b.key, True))[1:] == (f"{b.key} was already checked.", "")
     assert b.clicks == 0
+    nav = "Page navigated to https://shop.example.com/?sort=price"
+    b = CheckBrowser('radio "Price"', [False], nav=nav)  # a sort radio that reloads the page
+    assert (await b._check(b.key, True))[1:] == (f"Clicked {b.key}.", nav)
+    assert b.clicks == 1 and b.reads == 1  # the old page's radio isn't polled
     b = CheckBrowser('radio "Express"', [True])
     with pytest.raises(BrowserError, match="can't be unchecked by clicking it. Check another option"):
         await b._check(b.key, False)
