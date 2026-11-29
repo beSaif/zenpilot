@@ -76,12 +76,18 @@ STOPPED = (
     "The user pressed Stop on zenpilot's badge in Zen. Stop what you're doing and ask them how to go on. "
     "If they want you to continue, try again: zenpilot asks them to confirm."
 )
+PAUSE_WAIT_SECONDS = 40  # how long an action waits for Resume; MCP clients give up on a call after 60s
+PAUSED = (
+    f"The user paused zenpilot in Zen and didn't press Resume within {PAUSE_WAIT_SECONDS}s, so nothing was done. "
+    "Ask them whether to go on, or try again later. Reading the page still works while paused."
+)
 
 
 _cfg: ContextVar[Config] = ContextVar("cfg")
 _domain: ContextVar[str | None] = ContextVar("domain", default=None)
 _call: ContextVar[tuple[str, dict]] = ContextVar("call", default=("", {}))
 _marked: ContextVar[str | None] = ContextVar("marked", default=None)  # the tab context the badge shows this call on
+_holds: ContextVar[bool] = ContextVar("holds", default=False)  # this call acts on a page, so it waits out a pause
 
 WAIT_MIN_MS, WAIT_MAX_MS = 100, 30_000
 VIEWPORT_MIN, VIEWPORT_MAX = 200, 4000
@@ -132,9 +138,18 @@ def _action(done: bool = False) -> str:
 
 
 async def _mark(context: str) -> None:
-    """Show the badge on the tab this call works on, saying what it's doing."""
+    """Show the badge on the tab this call works on, saying what it's doing.
+
+    A call that acts on the page waits here while the user has zenpilot paused, with the badge
+    on the tab it would act in, so its Resume button is there even after a reconnect.
+    """
     _marked.set(context)
     await browser.mark(context, _action())
+    if _holds.get() and browser.paused:
+        if not await browser.hold_while_paused(PAUSE_WAIT_SECONDS):
+            raise Blocked(PAUSED)
+        if browser.stopped:  # pressed while paused
+            await _after_stop(_cfg.get())
 
 
 def tool(mutates: bool = False, redact: tuple[str, ...] = ()):
@@ -154,6 +169,8 @@ def tool(mutates: bool = False, redact: tuple[str, ...] = ()):
             _domain.set(None)
             _call.set((fn.__name__, kwargs))
             _marked.set(None)
+            # Pause holds what acts on a page; opening a blank tab doesn't.
+            _holds.set(mutates and (fn.__name__ != "new_tab" or bool(kwargs.get("url"))))
             start, ok, error, finding = time.perf_counter(), False, None, True
             try:
                 if mutates and cfg.read_only:

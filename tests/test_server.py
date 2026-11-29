@@ -14,6 +14,7 @@ from zenpilot.safety import Config
 class FakeBrowser:
     connected = True
     stopped = False
+    paused = False
 
     def __init__(self):
         self.tabs_list = [
@@ -60,6 +61,13 @@ class FakeBrowser:
     async def mark(self, context, action=None):
         self.marked = context
         self.actions = [*getattr(self, "actions", []), action]
+
+    async def hold_while_paused(self, seconds):
+        self.held = seconds
+        return not self.paused
+
+    async def new_tab(self):
+        return "t1"
 
     async def ref_url(self, key):
         return "https://ok.com/form"
@@ -173,6 +181,51 @@ async def test_stop_refuses_once_then_asks_to_continue(env):
     answers.append("Let It Continue")
     assert await server.click(ref="r1") == "Clicked r1."
     assert server.browser.stopped is False and server.browser.marked == "c1"
+
+
+async def test_pause_holds_actions_but_not_reading(env):
+    config, _ = env
+    server.browser.paused = True
+    with pytest.raises(server.ToolError, match="paused zenpilot in Zen and didn't press Resume within 40s"):
+        await server.click(ref="r1")
+    assert server.browser.held == server.PAUSE_WAIT_SECONDS
+    assert records(config)[-1]["ok"] is False
+    with pytest.raises(server.ToolError, match="paused"):
+        await server.navigate(url="https://ok.com/done")
+    del server.browser.held
+    assert "r1" in await server.find(query="save")  # reading doesn't wait
+    assert not hasattr(server.browser, "held")
+
+
+async def test_a_blank_new_tab_doesnt_wait_out_a_pause_but_loading_a_url_does(env):
+    server.browser.paused = True
+    assert await server.new_tab() == "Opened tab t1."
+    assert not hasattr(server.browser, "held")
+    with pytest.raises(server.ToolError, match="paused"):
+        await server.new_tab(url="https://ok.com/done")
+
+
+async def test_an_action_goes_on_once_the_user_resumes(env):
+    server.browser.paused = True
+
+    async def resumed(seconds):
+        server.browser.paused = False
+        return True
+
+    server.browser.hold_while_paused = resumed
+    assert await server.click(ref="r1") == "Clicked r1."
+
+
+async def test_stop_pressed_while_paused_refuses_the_waiting_action(env):
+    server.browser.paused = True
+
+    async def stopped(seconds):  # Stop also ends the pause
+        server.browser.stopped, server.browser.paused = True, False
+        return True
+
+    server.browser.hold_while_paused = stopped
+    with pytest.raises(server.ToolError, match="pressed Stop"):
+        await server.click(ref="r1")
 
 
 async def test_the_badge_says_what_zenpilot_is_doing_but_not_what_it_types(env):
