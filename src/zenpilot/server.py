@@ -322,20 +322,23 @@ def _choose_profile() -> str:
 
 async def _after_stop(cfg: Config) -> None:
     """The user pressed Stop: refuse the first call after it, then ask whether to go on."""
-    global _stop_told
+    global _stop_told, _doing
     if not _stop_told:
         _stop_told = True
         raise Blocked(STOPPED)
     go, question = "Continue", "Let Claude continue in Zen?"
     detail = f"\n\nYou pressed Stop while Claude was {_doing[:1].lower()}{_doing[1:]}." if _doing else ""
-    # Without popups, Claude was told to stop and ask, so its next call means the user agreed.
-    if (
-        cfg.prompts
-        and dialogs.available()
-        and await _popup(question, dialogs.ask, question + detail, ["Keep Stopped", go], "Keep Stopped") != go
-    ):
+    # Without prompts, Claude was told to stop and ask, so its next call means the user agreed.
+    # A popup that can't show is no answer, though: the Stop holds.
+    if cfg.prompts and not dialogs.available():
+        raise Blocked(
+            f"The user pressed Stop on zenpilot's badge in Zen, and {NO_POPUPS} to ask whether to continue. "
+            "Ask the user to install zenity, or to restart Claude to clear the Stop."
+        )
+    stay = "Keep Stopped"
+    if cfg.prompts and await _popup(question, dialogs.ask, question + detail, [stay, go], stay) != go:
         raise Blocked(STOPPED)
-    browser.stopped, _stop_told = False, False
+    browser.stopped, _stop_told, _doing = False, False, ""
 
 
 async def _ask(domain: str, cfg: Config, url: str = "") -> None:

@@ -217,15 +217,34 @@ async def test_after_stop_asks_whether_to_continue(env, badge):
     assert buttons == ["Keep Stopped", "Continue"] and default == "Keep Stopped" and cancel is None
     assert badge.needs == ["Let Claude continue in Zen? Answer the zenpilot popup.", None]
     await server._after_stop(cfg())
-    assert badge.stopped is False
+    assert badge.stopped is False and server._doing == ""
 
 
-async def test_after_stop_without_popups_goes_on(env, badge, monkeypatch):
+async def test_after_stop_without_popups_keeps_stopped(env, badge, monkeypatch):
+    # A popup that can't show is no answer: Claude retrying must not get past the user's Stop.
+    monkeypatch.setattr(server.dialogs, "available", lambda: False)
+    badge.stopped = True
+    for _ in range(2):  # every call, not just the next one
+        with pytest.raises(server.Blocked) as e:
+            await server._after_stop(cfg())
+        assert str(e.value) == (
+            "The user pressed Stop on zenpilot's badge in Zen, and zenpilot can't show popups on this computer "
+            "(no zenity or kdialog, or no display) to ask whether to continue. "
+            "Ask the user to install zenity, or to restart Claude to clear the Stop."
+        )
+    assert badge.stopped is True and server._stop_told and env[2] == [] and badge.needs == []
+
+
+async def test_after_stop_with_prompts_off_goes_on(env, badge, monkeypatch):
     # Claude was told to stop and ask the user, so its next call means they agreed.
     monkeypatch.setattr(server.dialogs, "available", lambda: False)
     badge.stopped = True
-    await server._after_stop(cfg())
-    assert badge.stopped is False and env[2] == []
+    server._doing = "Clicking “Pay”"
+    c = cfg()
+    c.prompts = False
+    await server._after_stop(c)
+    assert badge.stopped is False and not server._stop_told and env[2] == []
+    assert server._doing == ""  # a later Stop doesn't name this action
 
 
 @pytest.fixture
