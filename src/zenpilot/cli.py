@@ -430,6 +430,10 @@ def report(args) -> int:
     except FileNotFoundError:
         print(f"No report at {path}")
         return 1
+    except (OSError, UnicodeError) as e:  # a folder, a file we may not read, or not text
+        why = (e.strerror or str(e)) if isinstance(e, OSError) else "not a text file"
+        print(f"Can't read {path}: {why}")
+        return 1
     if not args.issue:
         print(f"{path}\n\n{text}", end="")
         return 0

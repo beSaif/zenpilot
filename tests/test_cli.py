@@ -537,9 +537,14 @@ def test_report_issue_too_long_for_a_link(config, tmp_path, browser_and_clipboar
     assert f"so paste it from {tmp_path / 'r.md'} into the issue." in out and "issues/new?" in out
 
 
-def test_report_of_a_missing_file(config, tmp_path, capsys):
+def test_report_of_a_missing_or_unreadable_file(config, tmp_path, capsys):
     assert report(tmp_path / "nope.md", issue=False) == 1
     assert capsys.readouterr().out == f"No report at {tmp_path / 'nope.md'}\n"
+    assert report(tmp_path, issue=False) == 1
+    assert capsys.readouterr().out == f"Can't read {tmp_path}: Is a directory\n"
+    (tmp_path / "bin.md").write_bytes(b"\xff\xfe\x00")
+    assert report(tmp_path / "bin.md", issue=False) == 1
+    assert capsys.readouterr().out == f"Can't read {tmp_path / 'bin.md'}: not a text file\n"
 
 
 def test_log_prints_a_timeline(tmp_path, monkeypatch, capsys):
