@@ -5,6 +5,7 @@ import asyncio
 import importlib.metadata
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -13,7 +14,19 @@ from pathlib import Path
 
 from . import report as reports
 from . import zen
-from .safety import CONFIG_PATH, grants, load_config, revoke, set_config_value, site_name
+from .safety import (
+    CONFIG_PATH,
+    SETTINGS,
+    check_value,
+    defaults,
+    grants,
+    load_config,
+    read_settings,
+    revoke,
+    set_config_value,
+    site_name,
+    unknown_setting,
+)
 
 NAME = "zenpilot"
 DESKTOP_CONFIG = Path(
@@ -283,6 +296,87 @@ def _grants() -> str:
     return ", ".join(f"{d} (until {until(ts)})" for d, ts in sorted(grants().items()))
 
 
+def _warn(cfg) -> None:
+    for warning in cfg.warnings:
+        print(f"zenpilot: {warning} in {CONFIG_PATH}", file=sys.stderr)
+
+
+def config(args) -> int:
+    """`zenpilot config path|get|set|edit`."""
+    key = getattr(args, "key", None)
+    if key is not None and key not in SETTINGS:
+        raise ValueError(unknown_setting(key))
+    if args.action == "path":
+        print(CONFIG_PATH)
+    elif args.action == "get":
+        load_config()  # a bad value is an error here too, saying which one
+        values = defaults() | read_settings(CONFIG_PATH)
+        for k in [key] if key else SETTINGS:
+            print(f"{k} = {json.dumps(values[k])}" if k in values else f"{k} = (not set)")
+    elif args.action == "set":
+        return _set(key, args.values)
+    else:
+        return _edit()
+    return 0
+
+
+def _set(key: str, values: list[str]) -> int:
+    kind = SETTINGS[key]
+    if kind == "list":
+        value = values
+        if key == "allowlist":
+            if bad := [v for v in values if site_name(v) is None]:
+                raise ValueError(f'"{bad[0]}" isn\'t a site name. Try a hostname like example.com')
+            value = list(dict.fromkeys(site_name(v) for v in values))
+    elif len(values) != 1:
+        raise ValueError(f"{key} takes one value" + (", in quotes if it has spaces" if kind == "text" else ""))
+    elif kind == "bool":
+        value = {"true": True, "false": False}.get(values[0].lower(), values[0])
+    elif kind == "port":
+        value = int(values[0]) if values[0].isdigit() else values[0]
+    else:
+        value = values[0]
+    check_value(key, value)
+    if (defaults() | read_settings(CONFIG_PATH)).get(key) == value:
+        print(f"· {key} was already {json.dumps(value)}")
+    else:
+        set_config_value(key, value)
+        print(f"✓ {key} = {json.dumps(value)}")
+        if key == "dangerously_allow_all_sites" and value:
+            print("  Claude can now read and act on any site, including ones you're logged into. Pages can")
+            print("  try to steer it. Set it back with `zenpilot config set dangerously_allow_all_sites false`.")
+    try:  # another setting may still be wrong
+        load_config()
+    except ValueError as e:
+        print(f"✗ {e}")
+        return 1
+    return 0
+
+
+def _edit() -> int:
+    try:
+        read_settings(CONFIG_PATH)  # writes the default file if there's none
+    except ValueError:
+        pass  # broken, which is what the editor is for
+    editor = os.environ.get("VISUAL") or os.environ.get("EDITOR")
+    try:
+        if not editor:
+            raise OSError
+        subprocess.run([*shlex.split(editor), str(CONFIG_PATH)])
+    except OSError:
+        why = f"Couldn't run {editor}" if editor else "No editor set ($VISUAL or $EDITOR)"
+        print(f"{why}. Open this file in any text editor:\n{CONFIG_PATH}")
+        return 0
+    try:
+        cfg = load_config()
+    except ValueError as e:
+        print(f"✗ {e}\nRun `zenpilot config edit` again to fix it.")
+        return 1
+    _warn(cfg)
+    print("✓ Settings are valid. Changes apply on Claude's next action.")
+    return 0
+
+
 def report(args) -> int:
     saved = reports.reports(load_config().report_dir)
     if args.list:
@@ -373,8 +467,25 @@ def _update() -> None:
         os.execv(sys.argv[0], sys.argv)
 
 
+EPILOG = f"""\
+examples:
+  zenpilot setup                       set up Zen and Claude, step by step
+  zenpilot allow github.com            let Claude use a site
+  zenpilot config set read_only true   let Claude look but not act
+
+settings: {CONFIG_PATH}
+docs: https://github.com/beSaif/zenpilot#readme
+"""
+
+
 def main() -> None:
-    parser = argparse.ArgumentParser(prog=NAME, description="With no command, runs the MCP server that Claude starts.")
+    parser = argparse.ArgumentParser(
+        prog=NAME,
+        description="With no command, runs the MCP server that Claude starts.",
+        epilog=EPILOG,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument("--version", action="version", version=f"%(prog)s {importlib.metadata.version(NAME)}")
     parser.add_argument("--check", action="store_true", help=argparse.SUPPRESS)  # old name for doctor
     sub = parser.add_subparsers(dest="command", metavar="command")
     p = sub.add_parser("setup", help="create the Zen profile, register with Claude, start Zen")
@@ -394,6 +505,15 @@ def main() -> None:
     p = sub.add_parser("log", help="print the audit log as a timeline")
     p.add_argument("-n", type=int, default=50, help="show the last N calls (default 50, 0 for all)")
     p.add_argument("--errors", action="store_true", help="only failed calls")
+    p = sub.add_parser("config", help="show or change settings", description=f"Settings live in {CONFIG_PATH}.")
+    actions = p.add_subparsers(dest="action", metavar="action", required=True)
+    actions.add_parser("path", help="print where the settings file is")
+    q = actions.add_parser("get", help="print a setting, or all of them")
+    q.add_argument("key", nargs="?", metavar="setting")
+    q = actions.add_parser("set", help="change a setting; a list takes several values, or none to empty it")
+    q.add_argument("key", metavar="setting")
+    q.add_argument("values", nargs="*", metavar="value")
+    actions.add_parser("edit", help="open the settings file in $VISUAL or $EDITOR, then check it")
     args = parser.parse_args()
 
     command = "doctor" if args.check else args.command
@@ -410,7 +530,20 @@ def main() -> None:
         anyio.run(serve)
         return
     try:
-        commands = {"setup": setup, "launch": launch, "doctor": doctor, "allow": allow, "report": report, "log": log}
+        if (command, getattr(args, "action", None)) != ("config", "edit"):  # edit checks after editing
+            try:
+                _warn(load_config())
+            except (OSError, ValueError):
+                pass  # the command itself says what's wrong
+        commands = {
+            "setup": setup,
+            "launch": launch,
+            "doctor": doctor,
+            "allow": allow,
+            "report": report,
+            "log": log,
+            "config": config,
+        }
         sys.exit(commands[command](args))
     except (zen.ZenError, ValueError, OSError, subprocess.SubprocessError) as e:
         sys.exit(f"zenpilot: {e}")

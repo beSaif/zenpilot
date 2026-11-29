@@ -211,6 +211,130 @@ def test_allow_lists_and_removes_sites_allowed_for_a_while(config, capsys):
     assert "For now: other.example.org" in capsys.readouterr().out
 
 
+def zenpilot(monkeypatch, *argv) -> int:
+    """Run the command line; returns its exit code."""
+    monkeypatch.setattr(sys, "argv", ["zenpilot", *argv])
+    with pytest.raises(SystemExit) as e:
+        cli.main()
+    if isinstance(e.value.code, str):  # Python prints it to stderr on the way out
+        print(e.value.code, file=sys.stderr)
+        return 1
+    return e.value.code or 0
+
+
+def test_config_path_and_get(config, monkeypatch, capsys, tmp_path):
+    assert zenpilot(monkeypatch, "config", "path") == 0
+    assert capsys.readouterr().out == f"{config}\n"
+    assert zenpilot(monkeypatch, "config", "get", "read_only") == 0
+    assert capsys.readouterr().out == "read_only = false\n"
+    assert zenpilot(monkeypatch, "config", "get") == 0
+    out = capsys.readouterr().out.splitlines()
+    assert out[0] == 'allowlist = ["localhost", "127.0.0.1"]' and len(out) == len(safety.SETTINGS)
+    assert "profile = (not set)" in out and f'audit_log = "{tmp_path / "state/audit.jsonl"}"' in out
+    assert zenpilot(monkeypatch, "config", "get", "reed_only") == 1
+    assert "unknown setting 'reed_only' (did you mean 'read_only'?)" in capsys.readouterr().err
+
+
+def test_config_set(config, monkeypatch, capsys):
+    for argv, out in [
+        (["read_only", "true"], "✓ read_only = true"),
+        (["read_only", "true"], "· read_only was already true"),
+        (["port", "9333"], "✓ port = 9333"),
+        (["profile", "Default (release)"], '✓ profile = "Default (release)"'),
+        (["allowlist", "localhost", "https://GitHub.com/x", "github.com"], '✓ allowlist = ["localhost", "github.com"]'),
+        (["upload_dirs"], "· upload_dirs was already []"),
+        (["upload_dirs", "~/Documents/CV"], '✓ upload_dirs = ["~/Documents/CV"]'),
+    ]:
+        assert zenpilot(monkeypatch, "config", "set", *argv) == 0, argv
+        assert capsys.readouterr().out == out + "\n"
+    cfg = load_config(config)
+    assert cfg.read_only is True and cfg.port == 9333 and cfg.profile == "Default (release)"
+    assert cfg.allowlist == ["localhost", "github.com"]
+    assert "# true lets Claude look" in config.read_text()  # comments survive
+
+
+@pytest.mark.parametrize(
+    "argv, error",
+    [
+        (["read_only", "yes"], 'read_only must be true or false (got "yes")'),
+        (["read_only"], "read_only takes one value"),
+        (["read_only", "true", "false"], "read_only takes one value"),
+        (["port", "abc"], 'port must be a number from 1 to 65535 (got "abc")'),
+        (["port", "99999"], "port must be a number from 1 to 65535 (got 99999)"),
+        (["profile", "Default", "(release)"], "profile takes one value, in quotes if it has spaces"),
+        (["allowlist", "not a domain"], '"not a domain" isn\'t a site name'),
+        (["prompt", "false"], "unknown setting 'prompt' (did you mean 'prompts'?)"),
+    ],
+)
+def test_config_set_rejects_bad_values(config, monkeypatch, capsys, argv, error):
+    load_config(config)
+    before = config.read_text()
+    assert zenpilot(monkeypatch, "config", "set", *argv) == 1
+    assert error in capsys.readouterr().err
+    assert config.read_text() == before
+
+
+def test_config_set_fixes_a_bad_setting(config, monkeypatch, capsys):
+    config.write_text('read_only = "false"\nport = "abc"\n')
+    assert zenpilot(monkeypatch, "config", "set", "read_only", "false") == 1
+    assert capsys.readouterr().out.splitlines() == [
+        "✓ read_only = false",
+        f'✗ {config}: port must be a number from 1 to 65535 (got "abc")',
+    ]
+    assert zenpilot(monkeypatch, "config", "set", "port", "9222") == 0
+    assert load_config(config).read_only is False
+
+
+def test_config_edit(config, monkeypatch, capsys, tmp_path):
+    edits = []
+
+    def editor(cmd, **kw):
+        edits.append(cmd)
+        config.write_text("reed_only = true\n")
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(cli.subprocess, "run", editor)
+    monkeypatch.setenv("VISUAL", "code --wait")
+    assert zenpilot(monkeypatch, "config", "edit") == 0
+    assert edits == [["code", "--wait", str(config)]]
+    out = capsys.readouterr()
+    assert "✓ Settings are valid" in out.out and "did you mean 'read_only'" in out.err
+    monkeypatch.setattr(cli.subprocess, "run", lambda cmd, **kw: config.write_text("port = 0\n"))
+    assert zenpilot(monkeypatch, "config", "edit") == 1
+    assert "port must be a number" in capsys.readouterr().out
+
+
+def test_config_edit_without_an_editor_prints_the_path(config, monkeypatch, capsys):
+    monkeypatch.delenv("VISUAL", raising=False)
+    monkeypatch.delenv("EDITOR", raising=False)
+    monkeypatch.setattr(cli.subprocess, "run", lambda *a, **kw: pytest.fail("ran an editor"))
+    assert zenpilot(monkeypatch, "config", "edit") == 0
+    assert capsys.readouterr().out.endswith(f"any text editor:\n{config}\n") and config.exists()
+    monkeypatch.setenv("EDITOR", "no-such-editor")
+
+    def missing(cmd, **kw):
+        raise FileNotFoundError(cmd[0])
+
+    monkeypatch.setattr(cli.subprocess, "run", missing)
+    assert zenpilot(monkeypatch, "config", "edit") == 0
+    assert "Couldn't run no-such-editor" in capsys.readouterr().out
+
+
+def test_commands_print_config_warnings(config, monkeypatch, capsys):
+    config.write_text("reed_only = true\n")
+    assert zenpilot(monkeypatch, "allow") == 0
+    err = capsys.readouterr().err
+    assert err == f"zenpilot: unknown setting 'reed_only' (did you mean 'read_only'?) in {config}\n"
+
+
+def test_version_and_help(monkeypatch, capsys):
+    assert zenpilot(monkeypatch, "--version") == 0
+    assert capsys.readouterr().out == f"zenpilot {cli.importlib.metadata.version('zenpilot')}\n"
+    assert zenpilot(monkeypatch, "--help") == 0
+    out = capsys.readouterr().out
+    assert "zenpilot allow github.com" in out and f"settings: {cli.CONFIG_PATH}" in out and "docs: https://" in out
+
+
 def test_zenpilot_in_a_terminal_prints_help(monkeypatch, capsys):
     monkeypatch.setattr(sys, "argv", ["zenpilot"])
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
