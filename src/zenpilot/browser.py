@@ -310,6 +310,28 @@ MENU_RESULT_JS = """() => {
   return s.own;
 }"""
 
+# Run in zenpilot's sandbox before a middle click, which on Linux pastes the text the user last
+# selected in any app (the primary selection) into the editable thing it lands on. Returns true when
+# the element, or what covers its center, is editable or a frame it can't see into: that click is
+# refused. Else it cancels paste events until PASTE_RESULT_JS, in case the page turns editable meanwhile.
+PASTE_GUARD_JS = """(el) => {
+  const r = el.getBoundingClientRect();
+  const at = el.getRootNode().elementFromPoint?.(r.left + r.width / 2, r.top + r.height / 2);
+  const editable = (n) => n && (n.isContentEditable || /^(input|textarea|iframe|frame|object|embed)$/i.test(n.tagName));
+  if (el.ownerDocument.designMode === "on" || editable(el) || editable(at)) return true;
+  if (globalThis.zenpilotPaste) removeEventListener("paste", globalThis.zenpilotPaste, true);
+  globalThis.zenpilotPaste = (e) => { e.preventDefault(); e.stopImmediatePropagation(); };
+  addEventListener("paste", globalThis.zenpilotPaste, true);
+  return false;
+}"""
+PASTE_RESULT_JS = """() => {
+  if (globalThis.zenpilotPaste) removeEventListener("paste", globalThis.zenpilotPaste, true);
+  globalThis.zenpilotPaste = null;
+}"""
+MIDDLE_PASTE = (
+    "Middle clicks aren't allowed on text fields: on Linux they paste the user's selected text into the page."
+)
+
 # Gets both ends of a drag on screen. Returns [status, how, source x, y, target x, y] with the
 # centers: status "ok", "stale" or "apart" (they don't fit on screen together); how "html" for an
 # element the page made draggable, whose HTML drag and drop Zen doesn't finish for a mouse drag.
@@ -1384,17 +1406,21 @@ class Browser:
         result = f"{verb} {key}{note}."
         if cover:
             result += f" Note: its center was covered by <{cover}>, which received the click."
-        if button == "right":
+        guard, unguard = {"right": (MENU_GUARD_JS, MENU_RESULT_JS), "middle": (PASTE_GUARD_JS, PASTE_RESULT_JS)}.get(
+            button, (None, None)
+        )
+        if guard:
             if self._tab_dialogs(self.top_context(ref)):  # checked here too, so the guard isn't left behind
                 raise BrowserError(DIALOG_OPEN)
-            await self.run(ref.context, MENU_GUARD_JS, sandbox="zenpilot")
+            if await self.run(ref.context, guard, {"sharedId": ref.shared_id}, sandbox="zenpilot"):
+                raise BrowserError(MIDDLE_PASTE)  # only PASTE_GUARD_JS returns something
         try:
             nav = await self._settle(ref, lambda: self._click(ref, BUTTONS[button], double))
         finally:
             own_menu = None
-            if button == "right" and not self._tab_dialogs(self.top_context(ref)):  # a dialog blocks scripts
+            if unguard and not self._tab_dialogs(self.top_context(ref)):  # a dialog blocks scripts
                 with suppress(BrowserError, BiDiError):  # the page may have navigated away
-                    own_menu = await self.run(ref.context, MENU_RESULT_JS, sandbox="zenpilot")
+                    own_menu = await self.run(ref.context, unguard, sandbox="zenpilot")
         if own_menu is False:
             result += " The page has no menu of its own there, so Zen's menu was kept closed."
         if nav:

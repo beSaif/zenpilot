@@ -15,6 +15,8 @@ from zenpilot.browser import (
     MENU_GUARD_JS,
     MENU_RESULT_JS,
     NETWORK_LIMIT,
+    PASTE_GUARD_JS,
+    PASTE_RESULT_JS,
     PREPARE_JS,
     Browser,
     BrowserError,
@@ -762,6 +764,17 @@ async def test_click_can_double_click_and_use_other_buttons():
     assert [a["type"] for a in b.actions[-1]][1:] == ["pointerDown", "pointerUp"] * 2
     assert (await b.click(pay, button="middle")).startswith(f"Middle-clicked {pay}.")
     assert {a.get("button") for a in b.actions[-1][1:]} == {1}
+    # Paste events stay canceled around it, in zenpilot's sandbox.
+    assert (PASTE_GUARD_JS, "zenpilot") in b.scripts and (PASTE_RESULT_JS, "zenpilot") in b.scripts
+
+
+async def test_a_middle_click_on_a_text_field_is_refused():
+    b = await input_browser()
+    b.answers[PASTE_GUARD_JS] = True  # the ref, or what covers it, is editable
+    with pytest.raises(BrowserError, match="paste the user's selected text"):
+        await b.click(b.ref_for(2), button="middle")
+    assert b.actions == []
+    assert all(fn != PASTE_RESULT_JS for fn, _ in b.scripts)  # nothing was set up to remove
 
 
 async def test_a_right_click_keeps_zens_own_menu_closed_when_the_page_has_none():
