@@ -323,6 +323,67 @@ async def test_wait_for_url_and_timeout(monkeypatch):
     assert await fb.wait_for(tab, text=None, key=None, url_contains="login", timeout_ms=30, allowed=lambda u: None)
 
 
+async def test_wait_for_text_to_go_away(monkeypatch):
+    from zenpilot import browser as b
+
+    monkeypatch.setattr(b, "WAIT_POLL_SECONDS", 0.01)
+    fb = FakeBrowser([ctx("a", "https://ok.com/")])
+    on_page = iter([True, True, False])  # "Saving…" shows twice, then it's gone
+    asked = []
+
+    async def run(context, fn, *args, timeout=15):
+        asked.append(args)
+        return next(on_page)
+
+    async def url_of(context):
+        return "https://ok.com/"
+
+    fb.run, fb.url_of = run, url_of
+    tab = {"id": "t1", "context": "a"}
+    kw = {"text": None, "key": None, "url_contains": None, "allowed": lambda u: None}
+    assert await fb.wait_for(tab, text_gone="Saving…", timeout_ms=1000, **kw)
+    assert asked == [("Saving…",)] * 3
+
+
+def test_network_quiet_counts_from_the_last_request_and_is_zero_while_one_is_in_flight(monkeypatch):
+    from zenpilot import browser as b
+
+    fb = network_browser()
+    tab = {"context": "a"}
+    monkeypatch.setattr(b.time, "time", lambda: 2.0)  # 2000 ms since the epoch, on BiDi's clock
+    assert fb.network_quiet_ms(tab) == 2000  # nothing recorded: quiet since forever, as far as zenpilot knows
+    fb._on_request(sent("a", "1", "https://ok.com/api", t=1000))
+    assert fb.network_quiet_ms(tab) == 0
+    fb._on_response(done("a", "1", t=1300))
+    assert fb.network_quiet_ms(tab) == 700
+    # A redirect: the first hop may never get its own response; the last one counts.
+    fb._on_request(sent("a", "2", "https://ok.com/old", t=1400))
+    fb._on_request(sent("a", "2", "https://ok.com/new", hops=1, t=1450))
+    assert fb.network_quiet_ms(tab) == 0
+    fb._on_response(done("a", "2", hops=1, t=1600))
+    assert fb.network_quiet_ms(tab) == 400
+    fb._on_request(sent("b", "3", "https://bank.example/x", t=1900))  # not recorded: not allowlisted
+    assert fb.network_quiet_ms({"context": "b"}) == 2000
+
+
+async def test_wait_for_network_idle(monkeypatch):
+    from zenpilot import browser as b
+
+    monkeypatch.setattr(b, "WAIT_POLL_SECONDS", 0.01)
+    fb = network_browser()
+    quiet = iter([0, 100, 499, 500])
+    fb.network_quiet_ms = lambda tab: next(quiet)
+
+    async def url_of(context):
+        return "https://ok.com/app"
+
+    fb.url_of = url_of
+    tab = {"id": "t1", "context": "a"}
+    kw = {"text": None, "key": None, "url_contains": None, "allowed": lambda u: None}
+    assert await fb.wait_for(tab, network_idle=True, timeout_ms=1000, **kw)
+    assert next(quiet, "used up") == "used up"
+
+
 async def test_wait_for_ends_early_when_the_user_presses_stop(monkeypatch):
     from zenpilot import browser as b
 

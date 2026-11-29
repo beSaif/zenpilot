@@ -82,8 +82,9 @@ class FakeBrowser:
     async def answer_dialog(self, tab, accept, text):
         return f"{'Accepted' if accept else 'Dismissed'} the dialog in {tab['id']}."
 
-    async def wait_for(self, tab, *, text, key, url_contains, timeout_ms, allowed):
+    async def wait_for(self, tab, *, text, key, url_contains, timeout_ms, allowed, text_gone=None, network_idle=False):
         self.waited = {"text": text, "url_contains": url_contains, "timeout_ms": timeout_ms}
+        self.waited |= {"text_gone": text_gone, "network_idle": network_idle}
         allowed(self.landing)  # a redirect during the wait is checked like any navigation
         return self.wait_result
 
@@ -297,8 +298,21 @@ async def test_wait_for_says_when_it_times_out(env):
     server.browser.wait_result = False
     with pytest.raises(server.ToolError, match='Timed out after 100 ms waiting for text "Saved"'):
         await server.wait_for(text="Saved", timeout_ms=1)
-    with pytest.raises(server.ToolError, match="Give text, ref or url_contains to wait for"):
+    with pytest.raises(server.ToolError, match="Give text, ref, url_contains, text_gone or network_idle to wait for"):
         await server.wait_for()
+    with pytest.raises(server.ToolError, match='waiting for text "Saving" to go away and the network to go idle'):
+        await server.wait_for(text_gone="Saving", network_idle=True)
+
+
+async def test_wait_for_passes_text_gone_and_network_idle_on(env):
+    assert await server.wait_for(text_gone="Loading", network_idle=True) == "Condition met in t1."
+    assert server.browser.waited == {
+        "text": None,
+        "url_contains": None,
+        "timeout_ms": 5000,
+        "text_gone": "Loading",
+        "network_idle": True,
+    }
 
 
 async def test_read_console_fences_page_messages_and_filters(env, monkeypatch):

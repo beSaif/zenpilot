@@ -799,16 +799,21 @@ async def wait_for(
     text: str | None = None,
     ref: str | None = None,
     url_contains: str | None = None,
+    text_gone: str | None = None,
+    network_idle: bool = False,
     timeout_ms: int = 5000,
     tab_id: str | None = None,
 ) -> str:
     """Wait until everything given holds: text is on the page, the ref's element is visible, the URL has url_contains.
 
+    text_gone waits until that text is no longer on the page, e.g. "Loading…". network_idle waits until
+    no request has been in flight for 500 ms; it only works on allowed sites, sees only the tab's own
+    requests (not its iframes'), and never holds on a page that keeps a request open (streaming, long polling).
     Gives up after timeout_ms (100 to 30000). Use it after an action that loads or updates the page,
     instead of guessing a pause. Each poll checks the site, so a redirect to a blocked one ends the wait.
     """
-    if text is None and ref is None and url_contains is None:
-        raise BrowserError("Give text, ref or url_contains to wait for.")
+    if text is None and ref is None and url_contains is None and text_gone is None and not network_idle:
+        raise BrowserError("Give text, ref, url_contains, text_gone or network_idle to wait for.")
     timeout = max(WAIT_MIN_MS, min(timeout_ms, WAIT_MAX_MS))
     cfg = _cfg.get()
     tab = await _tab(tab_id)
@@ -821,6 +826,8 @@ async def wait_for(
         url_contains=url_contains,
         timeout_ms=timeout,
         allowed=lambda url: check_url(url, cfg),
+        text_gone=text_gone,
+        network_idle=network_idle,
     ):
         conditions = []
         if text is not None:
@@ -829,6 +836,10 @@ async def wait_for(
             conditions.append(f"ref {ref}")
         if url_contains is not None:
             conditions.append(f"URL containing {url_contains!r}")
+        if text_gone is not None:
+            conditions.append(f'text "{text_gone}" to go away')
+        if network_idle:
+            conditions.append("the network to go idle")
         raise BrowserError(f"Timed out after {timeout} ms waiting for {' and '.join(conditions)}.")
     return f"Condition met in {tab['id']}."
 

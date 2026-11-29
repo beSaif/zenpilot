@@ -57,6 +57,7 @@ NAMED_KEYS = {
 WAIT_TEXT_JS = '(t) => (document.body?.innerText || "").includes(t)'
 WAIT_VISIBLE_JS = "(el) => el.isConnected && el.getClientRects().length > 0"
 WAIT_POLL_SECONDS = 0.25
+NETWORK_IDLE_MS = 500  # with no request in flight for this long, wait_for's network_idle holds
 # Firefox allows one BiDi session. Releasing it when idle lets Claude Desktop and
 # several Claude Code sessions take turns. Zen renames every tab and node in a new
 # session, so tabs get their old ids back by URL, and refs are found again by role and name.
@@ -762,6 +763,17 @@ class Browser:
             self._network.pop(tab["context"], None)
         return picked
 
+    def network_quiet_ms(self, tab: dict) -> float:
+        """How long since the tab's last recorded request ended, in ms: 0 while one is in flight."""
+        latest: dict[str, dict] = {}  # request id -> its last redirect hop; earlier hops may never finish
+        for e in self._network.get(tab["context"], {}).values():
+            latest[e["request"]] = e
+        if any(e["status"] is None and e["error"] is None for e in latest.values()):
+            return 0
+        # BiDi timestamps are milliseconds since the epoch, on this computer's clock.
+        ended = max((e["time"] + (e["ms"] or 0) for e in latest.values()), default=0)
+        return max(0, time.time() * 1000 - ended)
+
     def request(self, tab: dict, request_id: str) -> dict | None:
         return self._network.get(tab["context"], {}).get(request_id.strip())
 
@@ -1364,7 +1376,16 @@ class Browser:
         return f"Pressed {spec}." + await self._changes(ref)
 
     async def wait_for(
-        self, tab: dict, *, text: str | None, key: str | None, url_contains: str | None, timeout_ms: int, allowed
+        self,
+        tab: dict,
+        *,
+        text: str | None,
+        key: str | None,
+        url_contains: str | None,
+        timeout_ms: int,
+        allowed,
+        text_gone: str | None = None,
+        network_idle: bool = False,
     ) -> bool:
         """Poll until every given condition holds, checking the site on every poll. Returns False on timeout."""
         ref = self.ref(key) if key is not None else None
@@ -1375,7 +1396,11 @@ class Browser:
                 raise BrowserError(
                     "The user pressed Stop on zenpilot's badge in Zen, so the wait ended. Ask them how to go on."
                 )
-            if await self._conditions_hold(tab, text, ref, url_contains, allowed):
+            if (
+                await self._conditions_hold(tab, text, ref, url_contains, allowed)
+                and (text_gone is None or not await self.run(tab["context"], WAIT_TEXT_JS, text_gone))
+                and (not network_idle or self.network_quiet_ms(tab) >= NETWORK_IDLE_MS)
+            ):
                 return True
             left = deadline - loop.time()
             if left <= 0:
