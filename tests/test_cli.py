@@ -349,7 +349,44 @@ def test_update_offline_or_slow_runs_the_installed_version(tool_env, monkeypatch
 
 
 @pytest.fixture
-def desktop(tmp_path, monkeypatch):
+def machine(tmp_path, monkeypatch):
+    """A Linux desktop with zenity and notify-send, no Claude Code, and Zen installed but not running.
+
+    The returned set holds the commands on PATH; subprocess.run calls are faked and recorded in .calls.
+    """
+
+    class Tools(set):
+        claude = None  # the command `claude mcp get` reports, or None: not registered
+        calls = []
+
+    tools = Tools({"zenity", "notify-send"})
+    monkeypatch.setattr(cli.shutil, "which", lambda name: f"/usr/bin/{name}" if name in tools else None)
+    monkeypatch.setattr(zen, "MAC", False)
+    monkeypatch.setenv("DISPLAY", ":0")
+    monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+    monkeypatch.delenv("XDG_CURRENT_DESKTOP", raising=False)
+
+    def run(cmd, **kw):
+        tools.calls.append(cmd)
+        if cmd[1:3] == ["mcp", "get"] and tools.claude:
+            out = f"zenpilot:\n  Scope: User config (available in all your projects)\n  Command: {tools.claude}\n"
+            return subprocess.CompletedProcess(cmd, 0, out + "  Args: \n", "")
+        return subprocess.CompletedProcess(cmd, 1, "", "No MCP server found with name: zenpilot")
+
+    monkeypatch.setattr(cli.subprocess, "run", run)
+    monkeypatch.setattr(cli, "CONFIG_PATH", tmp_path / "config.toml")
+    monkeypatch.setattr(cli, "CLAUDE_CODE_CONFIG", tmp_path / "claude.json")
+    monkeypatch.setattr(cli, "DESKTOP_CONFIG", tmp_path / "Claude/claude_desktop_config.json")
+    monkeypatch.setattr(cli, "load_config", lambda: load_config(tmp_path / "config.toml"))
+    monkeypatch.setattr(zen, "command", lambda: ["zen"])
+    monkeypatch.setattr(zen, "installed_at", lambda: "/zen")
+    monkeypatch.setattr(zen, "port_open", lambda port: False)
+    monkeypatch.setattr(zen, "holder", lambda path: None)
+    return tools
+
+
+@pytest.fixture
+def desktop(tmp_path, monkeypatch, machine):
     """A Claude Desktop folder holding the extension: manifest 0.5.1, updated itself to 0.6.0."""
     base = tmp_path / "Claude"
     ext = base / "Claude Extensions/local.mcpb.besaif.zenpilot"
@@ -357,11 +394,6 @@ def desktop(tmp_path, monkeypatch):
     (ext / "manifest.json").write_text(json.dumps({"name": "zenpilot", "version": "0.5.1"}))
     (base / "Claude Extensions Settings").mkdir()
     monkeypatch.setattr(cli, "DESKTOP_CONFIG", base / "claude_desktop_config.json")
-    monkeypatch.setattr(cli, "CLAUDE_CODE_CONFIG", tmp_path / "claude.json")
-    monkeypatch.setattr(cli, "load_config", lambda: load_config(tmp_path / "config.toml"))
-    monkeypatch.setattr(zen, "command", lambda: ["zen"])
-    monkeypatch.setattr(zen, "installed_at", lambda: "/zen")
-    monkeypatch.setattr(zen, "port_open", lambda port: False)
     return base
 
 
@@ -378,7 +410,7 @@ def test_doctor_shows_the_version_the_extension_really_runs(desktop, capsys):
     assert cli.doctor(None) == 0
     out = capsys.readouterr().out
     assert "extension local.mcpb.besaif.zenpilot: zenpilot 0.6.0" in out
-    assert f"zenpilot {cli.importlib.metadata.version('zenpilot')} in {sys.prefix}" in out
+    assert f"✓ Version: {cli.importlib.metadata.version('zenpilot')} in {sys.prefix}" in out
 
 
 def test_doctor_flags_two_zenpilots_in_claude_desktop(desktop, capsys):
@@ -394,3 +426,139 @@ def test_doctor_ignores_a_disabled_extension(desktop, capsys):
     assert cli.doctor(None) == 0
     out = capsys.readouterr().out
     assert "disabled" in out and "more than one" not in out
+
+
+def doctor(*argv):
+    """Run `zenpilot doctor` with argv, returning (exit code, the checks by name)."""
+    import contextlib
+    import io
+
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        code = cli.doctor(cli.argparse.Namespace(json=True))
+    return code, {c["name"]: c for c in json.loads(out.getvalue())}
+
+
+@pytest.fixture
+def ready(tmp_path, machine, zen_dir, monkeypatch):
+    """Everything set up: the zenpilot profile with its prefs, Zen listening, Claude Code registered."""
+    set_config_value("profile", "zenpilot", tmp_path / "config.toml")
+    zen.ensure_prefs(zen_dir / "Profiles/abc.zenpilot", [zen.SAFE_PREF, zen.WELCOME_PREF])
+    monkeypatch.setattr(zen, "port_open", lambda port: True)
+
+    async def tabs(port):
+        return ["* 1  https://example.com/  Example"]
+
+    monkeypatch.setattr(cli, "_tab_lines", tabs)
+    machine.add("claude")
+    machine.claude = "/home/me/.local/bin/zenpilot"
+    return machine
+
+
+def test_doctor_groups_its_checks(ready, capsys):
+    assert cli.doctor(None) == 0
+    out = capsys.readouterr().out
+    heads = [line for line in out.splitlines() if line and not line.startswith(" ")]
+    assert heads == ["zenpilot", "Settings", "Zen", "Popups", "Claude"]
+    assert "✗" not in out and "→" not in out
+    assert "  ✓ Remote control: on port 9222. Tabs (* = active):\n      * 1  https://example.com/  Example\n" in out
+    assert "  ✓ Questions: zenity on display :0" in out
+    assert "  ✓ Claude Code: /home/me/.local/bin/zenpilot (user scope)" in out
+    assert "  – Claude Desktop: not installed" in out
+
+
+def test_doctor_json_lists_every_check(ready, monkeypatch, capsys):
+    monkeypatch.setattr(zen, "port_open", lambda port: False)
+    set_config_value("auto_launch", False, cli.CONFIG_PATH)
+    code, checks = doctor()
+    assert code == 1
+    assert set(checks["Remote control"]) == {"section", "name", "status", "detail", "fix"}
+    assert checks["Remote control"] == {
+        "section": "Zen",
+        "name": "Remote control",
+        "status": "problem",
+        "detail": "Zen isn't listening on port 9222",
+        "fix": "Run `zenpilot launch`.",
+    }
+    assert checks["Profile"]["status"] == "ok" and checks["Claude Code"]["status"] == "ok"
+    assert {c["section"] for c in checks.values()} == set(cli.SECTIONS)
+
+
+def test_doctor_says_how_to_fix_each_problem(ready, zen_dir, monkeypatch, capsys):
+    (zen_dir / "Profiles/abc.zenpilot/user.js").unlink()
+    monkeypatch.setattr(zen, "port_open", lambda port: False)
+    monkeypatch.setattr(zen, "holder", lambda path: 123)
+    assert cli.doctor(None) == 1
+    out = capsys.readouterr().out
+    assert "  ✗ Protections: remote.prefs.recommended isn't false in " in out
+    assert "  ✗ Remote control: Zen is open on 'zenpilot' without remote control\n    → Run `zenpilot launch`" in out
+    for line, after in zip(out.splitlines(), out.splitlines()[1:], strict=False):
+        if line.lstrip().startswith("✗"):
+            assert after.startswith("    → ")
+
+
+def test_doctor_checks_popup_tools_on_linux(machine, monkeypatch):
+    fix = "sudo apt install zenity (or allow sites ahead of time: zenpilot allow <site>)"
+    machine.clear()
+    code, checks = doctor()
+    assert code == 1 and checks["Questions"]["status"] == "problem" and checks["Questions"]["fix"] == fix
+    assert checks["Notifications"]["status"] == "warning"
+    machine.update({"zenity", "kdialog", "notify-send"})
+    monkeypatch.setenv("XDG_CURRENT_DESKTOP", "KDE")
+    code, checks = doctor()
+    assert checks["Questions"]["detail"] == "kdialog on display :0" and checks["Notifications"]["status"] == "ok"
+    monkeypatch.delenv("DISPLAY")
+    code, checks = doctor()
+    assert code == 1 and "no display" in checks["Questions"]["detail"]
+
+
+def test_doctor_skips_popup_tools_when_prompts_are_off_or_on_a_mac(machine, monkeypatch):
+    machine.clear()
+    monkeypatch.setattr(zen, "MAC", True)
+    assert doctor()[1]["Questions"]["status"] == "ok"
+    monkeypatch.setattr(zen, "MAC", False)
+    set_config_value("prompts", False, cli.CONFIG_PATH)
+    code, checks = doctor()
+    assert checks["Questions"]["status"] == "na" and "Notifications" not in checks
+
+
+def test_doctor_reads_claude_codes_config_without_claude(machine, monkeypatch, tmp_path):
+    entry = {"command": "/opt/zp", "args": ["x"]}
+    cli.CLAUDE_CODE_CONFIG.write_text(json.dumps({"projects": {str(tmp_path): {"mcpServers": {"zenpilot": entry}}}}))
+    monkeypatch.chdir(tmp_path)
+    assert doctor()[1]["Claude Code"]["detail"] == "/opt/zp x (local scope)"
+    cli.CLAUDE_CODE_CONFIG.write_text(json.dumps({"mcpServers": {"zenpilot": entry}}))
+    assert doctor()[1]["Claude Code"]["detail"] == "/opt/zp x (user scope)"
+    cli.CLAUDE_CODE_CONFIG.write_text("{}")
+    assert doctor()[1]["Claude Code"]["status"] == "warning"
+
+
+def test_doctor_asks_claude_when_its_on_path(machine):
+    machine.add("claude")
+    cli.CLAUDE_CODE_CONFIG.write_text(json.dumps({"mcpServers": {"zenpilot": {"command": "stale"}}}))
+    assert doctor()[1]["Claude Code"]["status"] == "warning"  # `claude mcp get` knows better than the file
+    assert ["/usr/bin/claude", "mcp", "get", "zenpilot"] in machine.calls
+
+
+def test_claude_code_config_follows_claude_config_dir(monkeypatch, tmp_path):
+    import importlib
+
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    try:
+        assert importlib.reload(cli).CLAUDE_CODE_CONFIG == tmp_path / ".claude.json"
+    finally:
+        monkeypatch.delenv("CLAUDE_CONFIG_DIR")
+        importlib.reload(cli)
+
+
+def test_doctor_shows_config_warnings_and_errors(machine, monkeypatch, tmp_path):
+    cfg = load_config(tmp_path / "config.toml")
+    cfg.warnings = ["unknown key 'alowlist'"]
+    monkeypatch.setattr(cli, "load_config", lambda: cfg)
+    code, checks = doctor()
+    assert checks["Config"]["status"] == "warning" and checks["Config"]["detail"] == "unknown key 'alowlist'"
+    (tmp_path / "config.toml").write_text("allowlist = [")
+    monkeypatch.setattr(cli, "load_config", lambda: load_config(tmp_path / "config.toml"))
+    code, checks = doctor()
+    assert code == 1 and checks["Config"]["status"] == "problem"
+    assert checks["Installed"]["status"] == "ok" and "Claude Code" in checks  # the rest is still checked
