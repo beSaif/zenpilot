@@ -1,4 +1,4 @@
-"""Command line: with no command, the MCP server; otherwise setup, launch, doctor, allow and log."""
+"""Command line: with no command, the MCP server; otherwise setup, launch, doctor, allow, log and uninstall."""
 
 import argparse
 import asyncio
@@ -23,7 +23,14 @@ DESKTOP_CONFIG = Path(
     if zen.MAC
     else "~/.config/Claude/claude_desktop_config.json"  # no official Linux app; community builds use this
 ).expanduser()
-CLAUDE_CODE_CONFIG = Path(os.environ.get("CLAUDE_CONFIG_DIR") or "~", ".claude.json").expanduser()
+
+
+def _claude_code_config() -> Path:
+    """Where Claude Code keeps its settings: CLAUDE_CONFIG_DIR moves them."""
+    return Path(os.environ.get("CLAUDE_CONFIG_DIR") or "~", ".claude.json").expanduser()
+
+
+CLAUDE_CODE_CONFIG = _claude_code_config()
 
 
 def server_command() -> list[str]:
@@ -365,7 +372,9 @@ def _checks() -> list[Check]:
     if cmd:
         add("Claude", "Claude Code", "ok", f"{cmd} ({scope} scope)")
     elif installed:
-        add("Claude", "Claude Code", "warning", "zenpilot isn't registered", setup)
+        # setup skips Claude Code without `claude` on PATH
+        fix = setup if shutil.which("claude") else "Put `claude` on your PATH, then run `zenpilot setup`."
+        add("Claude", "Claude Code", "warning", "zenpilot isn't registered", fix)
     else:
         add("Claude", "Claude Code", "na", "not installed")
     desktop = _registered(DESKTOP_CONFIG)
@@ -379,9 +388,21 @@ def _checks() -> list[Check]:
             *(("ok", f"zenpilot {version}") if enabled else ("na", "disabled")),
         )
     if not desktop and not any(enabled for *_, enabled in extensions):
-        if DESKTOP_CONFIG.parent.exists():
+        if extensions:
             add(
-                "Claude", "Claude Desktop", "warning", "zenpilot isn't registered", "Install the extension, or " + setup
+                "Claude",
+                "Claude Desktop",
+                "warning",
+                "the zenpilot extension is off",
+                "Turn it on in Claude Desktop → Settings → Extensions.",
+            )
+        elif DESKTOP_CONFIG.parent.exists():
+            add(
+                "Claude",
+                "Claude Desktop",
+                "warning",
+                "zenpilot isn't registered",
+                "Install the extension, or run `zenpilot setup`.",
             )
         else:
             add("Claude", "Claude Desktop", "na", "not installed")
@@ -468,13 +489,22 @@ def uninstall(args) -> int:
         later.append(f"Claude Code: run `claude mcp remove --scope {scope} zenpilot`.")
     if _registered(DESKTOP_CONFIG):
         steps.append((f"the zenpilot entry in {DESKTOP_CONFIG}", lambda: unregister_desktop(DESKTOP_CONFIG)))
+        later.append("Claude Desktop: restart it, so it stops starting zenpilot.")
     if _desktop_extensions(DESKTOP_CONFIG.parent):
         later.append("The Claude Desktop extension: remove it in Claude Desktop → Settings → Extensions.")
 
     dedicated = zen.profile_path(zen.DEFAULT_PROFILE)
     deleting = bool(dedicated and args.delete_profile)
+    if args.delete_profile and not dedicated:
+        print(f"There's no '{zen.DEFAULT_PROFILE}' Zen profile to delete.")
     if deleting:
-        zen.delete_profile(zen.DEFAULT_PROFILE, dry_run=True)  # refuses now, before anything changes
+        try:
+            zen.delete_profile(zen.DEFAULT_PROFILE, dry_run=True)  # refuses now, before anything changes
+        except zen.ZenRunning:
+            raise
+        except zen.ZenError as e:  # Zen's default, or outside its folder: the user removes it in Zen
+            deleting = False
+            later.append(str(e))
     path = zen.profile_path(cfg.profile) if cfg and cfg.profile else None
     if path and zen.own_prefs(path) and not (deleting and path == dedicated):
         steps.append(
@@ -488,7 +518,8 @@ def uninstall(args) -> int:
         what = f"the '{zen.DEFAULT_PROFILE}' Zen profile, with its history and logins, at {dedicated}"
         steps.append((what, lambda: zen.delete_profile(zen.DEFAULT_PROFILE)))
     elif dedicated:
-        keeps.append(f"the '{zen.DEFAULT_PROFILE}' Zen profile (--delete-profile deletes it)")
+        hint = "" if args.delete_profile else " (--delete-profile deletes it)"
+        keeps.append(f"the '{zen.DEFAULT_PROFILE}' Zen profile{hint}")
 
     gone, kept = _settings_and_logs(cfg)
     if args.purge:
@@ -502,12 +533,15 @@ def uninstall(args) -> int:
     if steps:
         print("This removes:")
         print("".join(f"  - {what}\n" for what, _ in steps), end="")
+    else:
+        print("Nothing to remove.")
     if keeps:
         print("It keeps:")
         print("".join(f"  - {what}\n" for what in keeps), end="")
-    if not steps:
-        print("Nothing to remove.")
-    else:
+    if later:  # in the plan too, so it's all there before the question
+        print("Left for you:")
+        print("".join(f"  - {what}\n" for what in later), end="")
+    if steps:
         if not args.yes and not _interactive():
             print("Run `zenpilot uninstall --yes` to go ahead.")
             return 1
@@ -522,9 +556,6 @@ def uninstall(args) -> int:
         except (zen.ZenError, OSError, ValueError, subprocess.SubprocessError) as e:
             failed = True
             print(f"✗ Couldn't remove {what}: {e}")
-    if later:
-        print("Left for you:")
-        print("".join(f"  - {what}\n" for what in later), end="")
     if _uv_tool():
         print("Finally: uv tool uninstall zenpilot")
     return 1 if failed else 0

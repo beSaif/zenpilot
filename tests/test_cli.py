@@ -441,6 +441,8 @@ def test_doctor_ignores_a_disabled_extension(desktop, capsys):
     assert cli.doctor(None) == 0
     out = capsys.readouterr().out
     assert "disabled" in out and "more than one" not in out
+    (desktop / "claude_desktop_config.json").unlink()
+    assert doctor()[1]["Claude Desktop"]["fix"] == "Turn it on in Claude Desktop → Settings → Extensions."
 
 
 def doctor(*argv):
@@ -545,7 +547,9 @@ def test_doctor_reads_claude_codes_config_without_claude(machine, monkeypatch, t
     cli.CLAUDE_CODE_CONFIG.write_text(json.dumps({"mcpServers": {"zenpilot": entry}}))
     assert doctor()[1]["Claude Code"]["detail"] == "/opt/zp x (user scope)"
     cli.CLAUDE_CODE_CONFIG.write_text("{}")
-    assert doctor()[1]["Claude Code"]["status"] == "warning"
+    check = doctor()[1]["Claude Code"]
+    assert check["status"] == "warning"
+    assert check["fix"] == "Put `claude` on your PATH, then run `zenpilot setup`."  # setup needs it
 
 
 @pytest.mark.parametrize(
@@ -578,14 +582,10 @@ def test_doctor_reads_the_file_when_claude_fails(machine, monkeypatch):
 
 
 def test_claude_code_config_follows_claude_config_dir(monkeypatch, tmp_path):
-    import importlib
-
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
-    try:
-        assert importlib.reload(cli).CLAUDE_CODE_CONFIG == tmp_path / ".claude.json"
-    finally:
-        monkeypatch.delenv("CLAUDE_CONFIG_DIR")
-        importlib.reload(cli)
+    assert cli._claude_code_config() == tmp_path / ".claude.json"
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR")
+    assert cli._claude_code_config() == cli.Path.home() / ".claude.json"
 
 
 def test_doctor_shows_config_warnings_and_errors(machine, monkeypatch, tmp_path):
@@ -633,7 +633,12 @@ def test_uninstall_without_a_terminal_only_prints_the_plan(installed, machine, c
         "It keeps:\n"
         "  - the 'zenpilot' Zen profile (--delete-profile deletes it)\n"
     )
-    assert "Run `zenpilot uninstall --yes` to go ahead." in out
+    assert out.endswith(
+        "Left for you:\n"
+        "  - Claude Desktop: restart it, so it stops starting zenpilot.\n"
+        "  - Zen keeps the values zenpilot set: reset dom.successive_dialog_time_limit in about:config.\n"
+        "Run `zenpilot uninstall --yes` to go ahead.\n"
+    )
     assert ((installed / "user.js").read_text(), cli.DESKTOP_CONFIG.read_text()) == before
     assert not any("remove" in cmd for cmd in machine.calls)
 
@@ -643,7 +648,9 @@ def test_uninstall_asks_first(installed, monkeypatch, capsys):
     questions = []
     monkeypatch.setattr("builtins.input", lambda q: questions.append(q) or "")
     assert uninstall() == 1
-    assert questions == ["Continue? [y/N] "] and "Nothing changed." in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert questions == ["Continue? [y/N] "] and "Nothing changed." in out
+    assert out.index("Left for you:") < out.index("Nothing changed.")  # shown before the question
     assert "zenpilot" in json.loads(cli.DESKTOP_CONFIG.read_text())["mcpServers"]
     monkeypatch.setattr("builtins.input", lambda q: "y")
     assert uninstall() == 0
@@ -714,6 +721,21 @@ def test_uninstall_delete_profile(installed, zen_dir, capsys):
     assert uninstall(yes=True, delete_profile=True) == 0
     assert "✓ Removed the 'zenpilot' Zen profile" in capsys.readouterr().out
     assert zen.profile_names() == ["Default (release)"] and not (zen_dir / "Profiles/abc.zenpilot").exists()
+
+
+def test_uninstall_delete_profile_leaves_zens_default_profile_to_zen(installed, zen_dir, capsys):
+    assert uninstall(yes=True, delete_profile=True) == 0  # the rest still goes
+    out = capsys.readouterr().out
+    assert "The 'zenpilot' profile is Zen's default. Remove it in Zen instead: open about:profiles" in out
+    assert "  - the 'zenpilot' Zen profile\n" in out and "✓ Removed zenpilot from Claude Code" in out
+    assert zen.profile_path("zenpilot") and "zenpilot" not in json.loads(cli.DESKTOP_CONFIG.read_text())["mcpServers"]
+
+
+def test_uninstall_delete_profile_without_one(installed, zen_dir, capsys):
+    ini = zen_dir / "profiles.ini"
+    ini.write_text(ini.read_text().replace("Name=zenpilot", "Name=other"))
+    assert uninstall(yes=True, delete_profile=True) == 0
+    assert "There's no 'zenpilot' Zen profile to delete." in capsys.readouterr().out
 
 
 def test_uninstall_delete_profile_refuses_while_zen_runs(installed, zen_dir, monkeypatch):

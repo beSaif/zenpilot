@@ -68,6 +68,10 @@ class ZenError(Exception):
     """A setup or launch failure with a message for the user (or the model)."""
 
 
+class ZenRunning(ZenError):
+    """Zen is open, so it can't be changed now."""
+
+
 def command() -> list[str] | None:
     """The command that runs Zen, or None if it isn't installed.
 
@@ -176,7 +180,7 @@ def delete_profile(name: str, dry_run: bool = False) -> Path:
     if not path:
         raise ZenError(f"There is no Zen profile named '{name}'.")
     if any(holder(p) for p in profiles.values()):
-        raise ZenError(f"Zen is open. Quit it ({quit_keys()}) and retry.")
+        raise ZenRunning(f"Zen is open. Quit it ({quit_keys()}) and retry.")
     if not path.resolve().is_relative_to(ZEN_DIR.resolve()) or path.resolve() == ZEN_DIR.resolve():
         raise ZenError(f"The '{name}' profile is at {path}, outside Zen's folder, so zenpilot leaves it. {manual}")
     ini = ZEN_DIR / "profiles.ini"
