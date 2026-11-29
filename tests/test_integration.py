@@ -684,3 +684,31 @@ async def test_a_call_waiting_out_a_pause_changes_no_tab(site, monkeypatch, tmp_
             if tab:
                 await server.close_tab(tab_id=tab)
         await b.close()
+
+
+async def test_stop_still_works_after_the_page_calls_document_open(site):
+    """document.open() drops the listeners of every node in the page, the badge's included."""
+    from zenpilot.browser import Browser
+
+    b = Browser()
+    try:
+        async with b.session(PORT):
+            tab = await b.tab(await b.new_tab())
+            ctx = tab["context"]
+            await b.navigate(tab, f"{site}/index.html")
+            await b.mark(ctx, "Reading the page")
+            await b.run(ctx, "() => { document.open(); document.write('<p>Rewritten</p>'); document.close(); }")
+            await b.mark(ctx, "Read the page")
+        await asyncio.sleep(1)  # a press where zenpilot just acted could count as its own
+        left, top, width, height = await b._sandboxed(ctx, BADGE_BUTTON_JS, "stop")
+        move = {"type": "pointerMove", "x": int(left + width / 2), "y": int(top + height / 2)}
+        down, up = {"type": "pointerDown", "button": 0}, {"type": "pointerUp", "button": 0}
+        mouse = {"type": "pointer", "id": "user", "parameters": {"pointerType": "mouse"}, "actions": [move, down, up]}
+        await b.call("input.performActions", {"context": ctx, "actions": [mouse]})
+        await asyncio.sleep(0.3)
+        assert b.stopped
+        b.stopped = False
+        async with b.session(PORT):
+            await b.close_tab(tab)
+    finally:
+        await b.close()

@@ -92,6 +92,8 @@ CAPABILITIES = {
 BADGE_JS = """(state, send, text, steps) => {
   let b = globalThis.zenpilotBadge;
   if (state === "off") { b?.host.remove(); globalThis.zenpilotBadge = null; return; }
+  // Taken out of the page, say by document.open(), which also drops its listeners: build a new one.
+  if (b && !b.host.isConnected) b = null;
   if (!b) {
     const host = document.createElement("zenpilot-badge");
     const root = host.attachShadow({mode: "closed"});
@@ -150,7 +152,7 @@ BADGE_JS = """(state, send, text, steps) => {
     </style><div class="pill" role="region" aria-label="zenpilot">
       <ol class="steps" hidden></ol>
       <div class="row"><div class="info"><div class="head">LOGO<b>zenpilot</b><span class="word"></span></div>
-        <button type="button" class="text" aria-expanded="false"></button></div>
+        <button type="button" class="text"></button></div>
         <button type="button" data-send="pause" aria-label="Pause Claude">Pause</button>
         <button type="button" data-send="resume" aria-label="Resume Claude">Resume</button>
         <button type="button" data-send="stop" class="stop" aria-label="Stop Claude">Stop</button>
@@ -170,7 +172,8 @@ BADGE_JS = """(state, send, text, steps) => {
         b.text.setAttribute("aria-expanded", String(!b.steps.hidden));
         return;
       }
-      if (button.dataset.send === "dismiss") { host.remove(); globalThis.zenpilotBadge = null; }
+      // At once for a click; for a key, zenpilot decides whether it was the user's and then hides it.
+      if (button.dataset.send === "dismiss" && e.detail) { host.remove(); globalThis.zenpilotBadge = null; }
       b.send([button.dataset.send, e.detail ? [e.clientX, e.clientY, e.screenX, e.screenY] : null]);
     });
   }
@@ -191,7 +194,9 @@ BADGE_JS = """(state, send, text, steps) => {
   steps = (steps || []).filter((s, i, all) => i < all.length - 1 || s !== text);
   b.steps.replaceChildren(...steps.map(li));
   b.text.classList.toggle("more", b.steps.children.length > 0);
-  if (!b.steps.children.length) { b.steps.hidden = true; b.text.setAttribute("aria-expanded", "false"); }
+  // It only expands with steps to show.
+  if (!b.steps.children.length) { b.steps.hidden = true; b.text.removeAttribute("aria-expanded"); }
+  else b.text.setAttribute("aria-expanded", String(!b.steps.hidden));
   // Announce changes of state, not every action.
   if (state !== b.state) b.live.textContent = state === "on" ? "zenpilot is working" : words[state] + ". " + text;
   b.state = state;
