@@ -80,7 +80,7 @@ def fake_launch(zen_dir, monkeypatch):
 
 def test_launch_reopens_an_open_profile_only_when_confirmed(zen_dir, fake_launch):
     profile = zen_dir / "Profiles/abc.zenpilot"
-    with pytest.raises(zen.ZenError, match="open without remote debugging"):
+    with pytest.raises(zen.ZenError, match="open without remote control"):
         zen.launch("zenpilot", 9222, lambda question: False)
     assert fake_launch == [] and zen.is_safe(profile)  # the safety pref is written before anything else
     questions = []
@@ -130,6 +130,17 @@ def test_command_finds_zen_on_linux(tmp_path, monkeypatch):
 def test_launch_skips_when_port_is_taken(monkeypatch):
     monkeypatch.setattr(zen, "port_open", lambda port: True)
     assert zen.launch("anything", 9222) is False
+
+
+def test_launch_command_says_what_it_is_doing(config, fake_launch, monkeypatch, capsys):
+    monkeypatch.setattr(zen, "holder", lambda path: None)  # Zen isn't open
+    assert cli.launch(argparse.Namespace(profile=None)) == 0
+    assert capsys.readouterr().out == (
+        "Starting Zen on profile “zenpilot”…\n✓ Started Zen on profile “zenpilot” with remote control on port 9222.\n"
+    )
+    assert cli.launch(argparse.Namespace(profile=None)) == 0  # Zen is listening now
+    assert "Something is already listening on port 9222" in capsys.readouterr().out
+    assert fake_launch[-1] == ("open", "zenpilot") and fake_launch.count(("open", "zenpilot")) == 1
 
 
 def test_set_config_value_keeps_comments(tmp_path):

@@ -179,13 +179,21 @@ def _prefs(cfg) -> list[tuple[str, str]]:
     return [zen.UPLOAD_PREF] if cfg.upload_dirs else []
 
 
+def _launch(name: str, cfg, confirm) -> bool:
+    """zen.launch, saying so first: waiting for Zen can take 20s."""
+    if zen.port_open(cfg.port):
+        return False
+    print(f"Starting Zen on profile “{name}”…", flush=True)
+    return zen.launch(name, cfg.port, confirm, prefs=_prefs(cfg))
+
+
 def launch(args) -> int:
     cfg = load_config()
     name = args.profile or cfg.profile or zen.DEFAULT_PROFILE
-    if zen.launch(name, cfg.port, _yes if _interactive() else None, prefs=_prefs(cfg)):
-        print(f"Started Zen on profile '{name}' with remote debugging on port {cfg.port}.")
+    if _launch(name, cfg, _yes if _interactive() else None):
+        print(f"✓ Started Zen on profile “{name}” with remote control on port {cfg.port}.")
     else:
-        print(f"Something is already listening on port {cfg.port}, probably Zen with remote debugging.")
+        print(f"· Something is already listening on port {cfg.port}, probably Zen with remote control. Nothing to do.")
     return 0
 
 
@@ -492,7 +500,7 @@ def main() -> None:
     p.add_argument("--profile", help="Zen profile to set up (default: the config's, 'zenpilot')")
     p.add_argument("--no-register", action="store_true", help="don't register with Claude Code or Claude Desktop")
     p.add_argument("--no-launch", action="store_true", help="don't start Zen at the end")
-    p = sub.add_parser("launch", help="start Zen with remote debugging")
+    p = sub.add_parser("launch", help="start Zen with remote control on")
     p.add_argument("profile", nargs="?", help="Zen profile (default: the config's)")
     sub.add_parser("doctor", help="check each part of the setup")
     p = sub.add_parser("allow", help="add sites to the allowlist; with no sites, show it")
