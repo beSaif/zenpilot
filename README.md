@@ -65,8 +65,10 @@ The first time, a few popups may show up. Only you see them, not Claude:
 Pressing Enter always picks the safe answer.
 
 While Claude works in a tab, an orange glow goes around the page and a zenpilot badge in the
-bottom-left corner says so. Press **Stop** on it and Claude stops and asks you what to do. If
-it tries again anyway, a popup asks whether to let it continue.
+bottom-left corner says what it's doing. Click its text to see the last few steps. Press
+**Pause** and Claude waits until you press **Resume**; it can still read pages meanwhile. Press
+**Stop** and Claude stops and asks you what to do. If it tries again anyway, a popup asks
+whether to let it continue.
 
 Claude can open, switch and close tabs, go to a URL, read the page, its console errors and its
 network requests with their responses, find a control by name, click, type, pick from dropdowns,
