@@ -1,6 +1,7 @@
 #!/bin/sh
 # Integration tests on a throwaway Zen: the `zenpilot` profile on port 9333, never the browser you use.
 # Usage: scripts/live-test.sh [checkout] [pytest args]
+# ZENPILOT_TEST_PROFILE and ZENPILOT_TEST_PORT pick another profile and port, so checkouts can run side by side.
 set -eu
 
 checkout=$(dirname "$0")/..
@@ -17,15 +18,21 @@ import sys
 
 from zenpilot import zen
 
-PORT = 9333
-profile = zen.resolve(zen.DEFAULT_PROFILE)
+PORT = int(os.environ.get("ZENPILOT_TEST_PORT", "9333"))
+NAME = os.environ.get("ZENPILOT_TEST_PROFILE", zen.DEFAULT_PROFILE)
+# Made and prepared the way `zenpilot setup` does it, the first time a profile is used for tests.
+profile = zen.profile_path(NAME) or zen.create_profile(NAME)
+zen.ensure_prefs(profile, [zen.SAFE_PREF, zen.WELCOME_PREF, zen.DIALOG_PREF, zen.UPLOAD_PREF])
 if zen.port_open(PORT) and not zen.holder(profile):
-    sys.exit(f"Something other than the {zen.DEFAULT_PROFILE} profile is listening on port {PORT}. Stop it and retry.")
+    sys.exit(
+        f"Something other than the {NAME} profile is listening on port {PORT}. "
+        "Stop it and retry, or pick another ZENPILOT_TEST_PORT."
+    )
 
 # A Zen that was already up stays up; only the one started here is closed.
-started = zen.launch(zen.DEFAULT_PROFILE, PORT, prefs=[zen.UPLOAD_PREF])
+started = zen.launch(NAME, PORT, prefs=[zen.UPLOAD_PREF])
 try:
-    env = {**os.environ, "ZENPILOT_TEST_PORT": str(PORT)}
+    env = {**os.environ, "ZENPILOT_TEST_PORT": str(PORT), "ZENPILOT_TEST_PROFILE": NAME}
     code = subprocess.call([sys.executable, "-m", "pytest", "-m", "integration", *sys.argv[1:]], env=env)
 finally:
     if started and (pid := zen.holder(profile)):
