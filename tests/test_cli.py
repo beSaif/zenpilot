@@ -256,6 +256,7 @@ def zenpilot(monkeypatch, *argv) -> int:
 def test_config_path_and_get(config, monkeypatch, capsys, tmp_path):
     assert zenpilot(monkeypatch, "config", "path") == 0
     assert capsys.readouterr().out == f"{config}\n"
+    assert not config.exists()  # a query doesn't write the default file
     assert zenpilot(monkeypatch, "config", "get", "read_only") == 0
     assert capsys.readouterr().out == "read_only = false\n"
     assert zenpilot(monkeypatch, "config", "get") == 0
@@ -264,6 +265,9 @@ def test_config_path_and_get(config, monkeypatch, capsys, tmp_path):
     assert "profile = (not set)" in out and f'audit_log = "{tmp_path / "state/audit.jsonl"}"' in out
     assert zenpilot(monkeypatch, "config", "get", "reed_only") == 1
     assert "unknown setting 'reed_only' (did you mean 'read_only'?)" in capsys.readouterr().err
+    config.write_text("read_only = false\n")  # no allowlist in the file means no sites
+    assert zenpilot(monkeypatch, "config", "get", "allowlist") == 0
+    assert capsys.readouterr().out == "allowlist = []\n"
 
 
 def test_config_says_an_unknown_setting_once(config, monkeypatch, capsys):

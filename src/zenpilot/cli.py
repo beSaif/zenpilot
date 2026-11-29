@@ -598,21 +598,16 @@ def main() -> None:
         anyio.run(serve)
         return
     try:
-        if (command, getattr(args, "action", None)) != ("config", "edit"):  # edit checks after editing
+        # A missing file has no warnings, and a query like `config path` shouldn't write one.
+        # `config edit` checks after editing.
+        if CONFIG_PATH.exists() and (command, getattr(args, "action", None)) != ("config", "edit"):
             try:
                 key = getattr(args, "key", None)  # `config get|set` says itself when it's unknown
                 _warn(load_config(), skip=key and unknown_setting(key))
             except (OSError, ValueError):
                 pass  # the command itself says what's wrong
-        commands = {
-            "setup": setup,
-            "launch": launch,
-            "doctor": doctor,
-            "allow": allow,
-            "report": report,
-            "log": log,
-            "config": config,
-        }
+        commands = {"setup": setup, "launch": launch, "doctor": doctor, "allow": allow, "report": report, "log": log}
+        commands["config"] = config
         sys.exit(commands[command](args))
     except (zen.ZenError, ValueError, OSError, subprocess.SubprocessError) as e:
         sys.exit(f"zenpilot: {e}")
