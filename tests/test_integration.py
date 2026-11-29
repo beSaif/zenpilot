@@ -642,3 +642,45 @@ async def test_badge_buttons_and_states(site):
         await b.close_tab(tab)
     finally:
         await b.close()
+
+
+async def test_a_call_waiting_out_a_pause_changes_no_tab(site, monkeypatch, tmp_path):
+    """While paused, new_tab opens nothing and an action in another tab leaves Paused where the user sees it."""
+    from zenpilot import safety, server
+    from zenpilot.browser import Browser
+    from zenpilot.safety import Config
+
+    cfg = Config(["localhost"], False, False, PORT, tmp_path / "audit.jsonl", auto_launch=False, prompts=False)
+    cfg.report_dir = tmp_path / "reports"
+    monkeypatch.setattr(safety, "STATE_DIR", tmp_path / "state")
+    monkeypatch.setattr(server, "load_config", lambda: cfg)
+    monkeypatch.setattr(server, "PAUSE_WAIT_SECONDS", 1)
+    b = Browser()
+    monkeypatch.setattr(server, "browser", b)
+
+    async def badge(context):
+        return await b._sandboxed(context, "() => globalThis.zenpilotBadge?.state ?? null")
+
+    first = second = None
+    try:
+        first = re.search(r"t\d+", await server.new_tab(url=f"{site}/index.html")).group(0)
+        second = re.search(r"t\d+", await server.new_tab(url=f"{site}/index.html")).group(0)
+        await server.switch_tab(tab_id=first)
+        await server.get_text(tab_id=first)  # reading still works, and puts the badge here
+        b.paused = True
+        tabs = await b.tabs()
+        with pytest.raises(server.ToolError, match="paused"):
+            await server.new_tab(url=f"{site}/index.html")
+        assert len(await b.tabs()) == len(tabs)  # no tab was opened, or opened and closed again
+        with pytest.raises(server.ToolError, match="paused"):
+            await server.navigate(url=f"{site}/index.html", tab_id=second)
+        async with b.session(PORT):
+            assert (await b.tab(None))["id"] == first
+            assert await badge((await b.tab(first))["context"]) == "paused"  # Resume is still in sight
+            assert await badge((await b.tab(second))["context"]) is None
+    finally:
+        b.paused = False
+        for tab in (first, second):
+            if tab:
+                await server.close_tab(tab_id=tab)
+        await b.close()

@@ -607,6 +607,11 @@ class Browser:
     def connected(self) -> bool:
         return bool(self._bidi and self._bidi.connected)
 
+    @property
+    def badge_tab(self) -> str | None:
+        """The tab context showing the badge, if any."""
+        return self._badge_tab
+
     async def close(self) -> None:
         if self._bidi:
             if self._bidi.connected:

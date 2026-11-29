@@ -1,5 +1,6 @@
 """Tool wrappers: audit records, allowlist hints and redirects, with the browser faked."""
 
+import asyncio
 import json
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -15,6 +16,7 @@ class FakeBrowser:
     connected = True
     stopped = False
     paused = False
+    badge_tab = None
 
     def __init__(self):
         self.tabs_list = [
@@ -59,7 +61,7 @@ class FakeBrowser:
         return "c1"
 
     async def mark(self, context, action=None):
-        self.marked = context
+        self.marked = self.badge_tab = context
         self.actions = [*getattr(self, "actions", []), action]
 
     async def hold_while_paused(self, seconds):
@@ -189,9 +191,9 @@ async def test_stop_refuses_once_then_asks_to_continue(env):
 async def test_pause_holds_actions_but_not_reading(env):
     config, _ = env
     server.browser.paused = True
-    with pytest.raises(server.ToolError, match="paused zenpilot in Zen and didn't press Resume within 40s"):
+    with pytest.raises(server.ToolError, match="paused zenpilot in Zen and didn't press Resume in time"):
         await server.click(ref="r1")
-    assert server.browser.held == server.PAUSE_WAIT_SECONDS
+    assert server.PAUSE_WAIT_SECONDS - 1 < server.browser.held <= server.PAUSE_WAIT_SECONDS
     assert records(config)[-1]["ok"] is False
     assert server.browser.actions == [None]  # the badge's steps don't list a click that never happened
     with pytest.raises(server.ToolError, match="paused"):
@@ -202,13 +204,74 @@ async def test_pause_holds_actions_but_not_reading(env):
 
 
 async def test_a_blank_new_tab_doesnt_wait_out_a_pause_but_loading_a_url_does(env):
-    server.browser.paused = True
+    b = server.browser
+    b.paused = True
     assert await server.new_tab() == "Opened tab t1."
-    assert not hasattr(server.browser, "held")
-    assert not hasattr(server.browser, "closed")
+    assert not hasattr(b, "held")
+    opened = []
+
+    async def new_tab():
+        opened.append("t3")
+        return "t1"
+
+    b.new_tab, b.badge_tab = new_tab, None
     with pytest.raises(server.ToolError, match="paused"):
         await server.new_tab(url="https://ok.com/done")
-    assert server.browser.closed == "t1"  # nothing was done, so the blank tab doesn't stay open
+    assert opened == []  # no tab opens and takes the user's focus while paused
+    assert b.held and b.badge_tab == "c1"  # with no badge yet, Paused shows on the active tab
+
+    async def resumed(seconds):
+        assert opened == []
+        b.paused = False
+        return True
+
+    b.hold_while_paused, b.badge_tab = resumed, "c2"
+    assert await server.new_tab(url="https://ok.com/done") == "Opened tab t1. Now at https://ok.com/done."
+    assert opened == ["t3"] and b.marked == "c1"
+
+
+async def test_a_held_action_in_another_tab_leaves_the_paused_badge_where_it_is(env):
+    b = server.browser
+    b.paused, b.badge_tab = True, "c2"  # the user sees Paused, and its Resume button, in another tab
+    seen = []
+
+    async def resumed(seconds):
+        seen.append((b.badge_tab, getattr(b, "actions", None)))
+        b.paused = False
+        return True
+
+    b.hold_while_paused = resumed
+    assert await server.click(ref="r1") == "Clicked r1."
+    assert seen == [("c2", None)]  # nothing was moved off it before Resume
+    assert b.marked == "c1"  # then the badge goes to the tab Claude acts in
+
+    b.paused, b.badge_tab, b.actions = True, "c9", []  # the user closed the tab with the badge
+    assert await server.click(ref="r1") == "Clicked r1."
+    assert seen[-1] == ("c1", [None])  # so Paused showed on the tab Claude would act in
+
+
+async def test_every_call_waiting_out_a_pause_is_refused_when_the_user_stops(env):
+    _, answers = env
+    b = server.browser
+    b.paused, waiting, pressed = True, [], asyncio.Event()
+
+    async def hold(seconds):
+        waiting.append(seconds)
+        await pressed.wait()
+        return True
+
+    b.hold_while_paused = hold
+    calls = [asyncio.ensure_future(server.click(ref="r1")) for _ in range(2)]
+    while len(waiting) < 2:
+        await asyncio.sleep(0)
+    b.stopped, b.paused = True, False  # Stop also ends the pause
+    pressed.set()
+    for call in calls:  # neither asks to go on yet: Claude hasn't been told about this Stop
+        with pytest.raises(server.ToolError, match="pressed Stop"):
+            await call
+    assert answers == []
+    answers.append("Let It Continue")  # the next call asks
+    assert await server.click(ref="r1") == "Clicked r1."
 
 
 async def test_an_action_goes_on_once_the_user_resumes(env):
