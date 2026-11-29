@@ -820,8 +820,22 @@ class Browser:
 
     def _on_download(self, params: dict) -> None:
         """downloadWillBegin or downloadEnd. Older Zens send no download id, so the URL stands in."""
-        key = params.get("download") or f"{params.get('context')} {params.get('url')}"
-        entry = self._downloads.setdefault(key, {"context": params.get("context"), "status": None, "told": None})
+        context = params.get("context")
+        key = params.get("download") or f"{context} {params.get('url')}"
+        if "status" in params:  # downloadEnd: only for a download that was recorded when it began
+            if (entry := self._downloads.get(key)) is None:
+                return
+        else:
+            # Decided now, while the tab is still on the site that started it: a download from a
+            # site that isn't allowed is never reported, even once the tab is back on an allowed one.
+            # A frame counts only if read_page checked its site and it hasn't navigated since.
+            top = context if context in self._pages else self._frame_tops.get(context)
+            if not top or not self.allowed(self._pages.get(top, "")):
+                return
+            # A new start, also for the same URL again on Zens without download ids; newest last,
+            # so the limit drops the oldest.
+            self._downloads.pop(key, None)
+            entry = self._downloads[key] = {"context": context, "status": None, "told": None}
         if "suggestedFilename" in params or "name" not in entry:
             entry["name"] = _download_name(params.get("suggestedFilename"), params.get("url") or "")
         if path := params.get("filepath"):  # the name it was saved under, e.g. "report(1).csv"; never the folder
@@ -850,7 +864,10 @@ class Browser:
             else:
                 notes.append(f"Download started: {d['name']} (still downloading)")
             d["told"] = d["status"] or "started"
-        return ". ".join(notes)
+        if not notes:
+            return ""
+        # The site chooses the names. Callers end the sentence with a period, so drop the fence's own.
+        return "Downloads:\n" + untrusted("\n".join(notes), self._pages.get(top, "")).removesuffix(".")
 
     def requests(self, tab: dict, url_pattern: str | None = None, limit: int = 50, clear: bool = False) -> list[dict]:
         """The tab's latest requests, oldest first, optionally only those whose URL contains url_pattern."""
