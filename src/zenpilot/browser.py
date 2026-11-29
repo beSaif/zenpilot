@@ -66,6 +66,8 @@ HISTORY_STEPS = {"back": -1, "forward": 1}
 # at the same time: each MCP request runs in its own task, with its own copy.
 landed: ContextVar[dict | None] = ContextVar("landed", default=None)
 NETWORK_IDLE_MS = 500  # with no request in flight for this long, wait_for's network_idle holds
+SETTLE_MS = 400  # a page whose URL and requests stayed still this long is done going somewhere
+SETTLE_SECONDS = 3  # the longest a history step or a move within the page waits for that
 # Firefox allows one BiDi session. Releasing it when idle lets Claude Desktop and
 # several Claude Code sessions take turns. Zen renames every tab and node in a new
 # session, so tabs get their old ids back by URL, and refs are found again by role and name.
@@ -89,6 +91,8 @@ DOWNLOAD_WAIT = 3  # seconds an action waits for a download it started to finish
 BLOCKED_DOWNLOAD = "a file from a site that isn't allowed"  # in place of the name that site chose
 # Firefox 144 added downloadWillBegin and 145 downloadEnd; subscribing to an unknown event fails.
 DOWNLOAD_EVENTS = ["browsingContext.downloadWillBegin", "browsingContext.downloadEnd"]
+# A page that changes its URL in place (history.pushState, a #fragment) fires one of these, not a navigation.
+MOVE_EVENTS = ["browsingContext.historyUpdated", "browsingContext.fragmentNavigated"]
 # No middle button: on Linux it pastes the text the user last selected, and the page can read it.
 BUTTONS = {"left": 0, "right": 2}
 DRAG_STEPS = 4  # pointer moves between a drag's two ends
@@ -702,10 +706,11 @@ def _without_paths(nav: str) -> str:
     A GET form that submits on a change puts the values typed so far in the URL's query,
     and typed text stays out of errors.
     """
-    prefix = "Page navigated to "
     notes = []
     for note in nav.split(". "):  # how _settle joins them; URLs have no spaces
-        if note.startswith(prefix):
+        # A page that moves in place can put them in its URL too, with history.replaceState.
+        prefix = next((p for p in ("Page navigated to ", "Page moved to ") if note.startswith(p)), "")
+        if prefix:
             u = urlsplit(note.removeprefix(prefix))
             host = u.netloc.rpartition("@")[2]  # never a user:password@ part
             if host:
@@ -802,6 +807,7 @@ class Browser:
         self._pages: dict[str, str] = {}  # tab context -> the URL of the page it shows
         self._network: dict[str, dict[str, dict]] = {}  # tab context -> its page's requests by id, oldest first
         self._collector: str | None = None  # Zen's store of response bodies for this session, if it has one
+        self._move_events = False  # this Zen reports URL changes in place (MOVE_EVENTS)
         self.mocking = False  # allow_request_mocking; set per call
         self._routes: dict[str, tuple[str, str, dict]] = {}  # intercept id -> (tab context, BiDi reply, its params)
         # download id -> {"context", "name", "status": None/"complete"/"canceled", "told": what was reported}.
@@ -858,6 +864,12 @@ class Browser:
                     )["collector"]
                 except BiDiError:  # an older Zen: requests are listed, without bodies
                     self._collector = None
+                subscribed = 0
+                for event in MOVE_EVENTS:
+                    with suppress(BiDiError):  # an older Zen: _settle compares the URL before and after instead
+                        await bidi.send("session.subscribe", {"events": [event]})
+                        subscribed += 1
+                self._move_events = subscribed == len(MOVE_EVENTS)
                 for event in DOWNLOAD_EVENTS:
                     with suppress(BiDiError):  # an older Zen: downloads go unreported
                         await bidi.send("session.subscribe", {"events": [event]})
@@ -1545,13 +1557,16 @@ class Browser:
         return await self.url_of(tab["context"]), loading
 
     async def go(self, tab: dict, where: str) -> tuple[str, bool]:
-        """Go "back" or "forward" in the tab's history, or "reload" it, and wait for load. Like navigate."""
+        """Go "back" or "forward" in the tab's history, or "reload" it, and wait until the page settles.
+
+        Returns (url, still_loading), like navigate.
+        """
         self.refs.drop_tab(tab["id"])
         self.use(tab["id"])
         context = tab["context"]
         try:
             if where == "reload":
-                await self.call("browsingContext.reload", {"context": context, "wait": "complete"})
+                await self._reload(tab)
                 loading = False
             else:
                 deadline = time.monotonic() + 30  # for the step and the load together, like navigate's
@@ -1562,8 +1577,47 @@ class Browser:
         except BiDiError as e:
             if e.error == "no such history entry":
                 raise BrowserError(f"There's no page to go {where} to in {tab['id']}.") from None
-            raise BrowserError(f"Couldn't go {where}: {e.message or e.error}") from None
-        return await self.url_of(context), loading
+            what = "reload" if where == "reload" else f"go {where}"
+            raise BrowserError(f"Couldn't {what}: {e.message or e.error}") from None
+        if loading:
+            return await self.url_of(context), True
+        # The page the outline describes, and the one a reload right after this reloads.
+        return await self._still(tab), False
+
+    async def _reload(self, tab: dict) -> None:
+        """Reload the tab and wait for the load. Once more if another load in the tab cut it short."""
+        params = {"context": tab["context"], "wait": "complete"}
+        before = await self.url_of(tab["context"])
+        try:
+            await self.call("browsingContext.reload", params)
+        except BiDiError as e:
+            # A single-page site still fetching the page it went to, say, or its script loading another page.
+            if "NS_BINDING_ABORTED" not in f"{e.error} {e.message}":
+                raise
+            # Only the page Claude asked to reload: if the site took the tab elsewhere, it stays there.
+            if await self._still(tab) == before:
+                await self.call("browsingContext.reload", params)
+
+    async def _still(self, tab: dict, timeout: float = SETTLE_SECONDS) -> str:
+        """Wait until the tab's URL hasn't changed and no request was in flight for SETTLE_MS. Returns its URL.
+
+        A single-page site (GitHub, say) goes back, forward or to another page without a new document:
+        readyState stays "complete" while it fetches and renders the page, and may set the URL as it goes.
+        Gives up after timeout, as a page can keep a request open, and at a dialog, which holds the page.
+        """
+        context = tab["context"]
+        start = time.monotonic()
+        url, since = await self.url_of(context), start
+        while not self._tab_dialogs(context):
+            now = time.monotonic()
+            if now - since >= SETTLE_MS / 1000 and self.network_quiet_ms(tab) >= SETTLE_MS:
+                break
+            if now - start >= timeout:
+                break
+            await asyncio.sleep(0.1)
+            if (later := await self.url_of(context)) != url:
+                url, since = later, time.monotonic()
+        return url
 
     async def _loaded(self, context: str, timeout: float = 30) -> bool:
         """Wait for the tab's page to finish loading, since traverseHistory returns once the step is taken."""
@@ -1970,14 +2024,20 @@ class Browser:
                 chunk += [{"type": "keyUp", "value": c} for c in reversed(k)]
             await self._actions(ref, [{"type": "key", "id": "keyboard", "actions": chunk}])
 
-    async def _settle(self, ref: Ref, action) -> str:
-        """Run an input action; if it starts a navigation or opens a tab, wait and report it."""
+    async def _settle(self, ref: Ref, action, moves: bool = True) -> str:
+        """Run an input action; if it starts a navigation or opens a tab, wait and report it.
+
+        With moves, a page that changes its URL in place counts as a navigation too: a single-page
+        site's link (GitHub's Issues tab, say) goes to the new page in the same document.
+        """
         top = self.top_context(ref)
+        before = await self.url_of(top) if moves else ""
         started = self._bidi.expect("browsingContext.navigationStarted", lambda p: p["context"] == top)
         loaded = self._bidi.expect("browsingContext.load", lambda p: p["context"] == top)
         created = self._bidi.expect("browsingContext.contextCreated", lambda p: p.get("parent") is None)
         # A download link starts a navigation that never loads, so a download ends the wait too.
         began = self._bidi.expect("browsingContext.downloadWillBegin", lambda p: self._in_tab(p.get("context"), top))
+        moved = [self._bidi.expect(m, lambda p: p.get("context") == top) for m in MOVE_EVENTS]
         try:
             await action()
             await asyncio.wait({started, created, began}, timeout=0.4)
@@ -1989,6 +2049,11 @@ class Browser:
                     landed.set({"id": ref.tab, "context": top})
                 elif not began.done():
                     notes.append("A navigation started and is still loading")
+            elif moves and not began.done() and await self._moved(top, before, moved):
+                # Like a load: the outline then shows the page it went to, not the old one's changes.
+                tab = {"id": ref.tab, "context": top}
+                notes.append(f"Page moved to {await self._still(tab)}")
+                landed.set(tab)
             if created.done() and not created.exception():
                 # The page opened it from zenpilot's action, so it's where the task goes on.
                 tab = self._tab_id(created.result()["context"])
@@ -2000,8 +2065,15 @@ class Browser:
                 notes.append(downloads)
             return ". ".join(notes)
         finally:
-            for fut in (started, loaded, created, began):
+            for fut in (started, loaded, created, began, *moved):
                 fut.cancel()
+
+    async def _moved(self, top: str, before: str, events: list[asyncio.Future]) -> bool:
+        """Whether the tab's URL changed in place since before, by MOVE_EVENTS or else by comparing it."""
+        if self._move_events and not any(f.done() and not f.exception() for f in events):
+            return False
+        # A pushState that keeps the URL (a page saving its state, say) isn't a move.
+        return await self.url_of(top) != before
 
     async def _wait_downloads(self, top: str) -> None:
         """Give the tab's new downloads a moment to finish, so a small file is reported done."""
@@ -2546,16 +2618,19 @@ class Browser:
     ) -> str:
         """scroll's work, with started resolving if the tab navigates meanwhile."""
         scroller = None
+        # moves=False: an endless list's pushState isn't a new page, and its new items are the news.
         if direction is None and key is not None:
             done = f"Scrolled {key}{note} into view"
-            nav = await self._settle(ref, lambda: self._prepare(key, ref))
+            nav = await self._settle(ref, lambda: self._prepare(key, ref), moves=False)
         else:
             direction = direction or "down"
             dx, dy = {"down": (0, 1), "up": (0, -1), "right": (1, 0), "left": (-1, 0)}[direction]
             if key is not None:
                 scroller = await self.run(ref.context, SCROLLER_JS, {"sharedId": ref.shared_id}, dx, dy)
             done = f"Scrolled {direction}{f' in {key}{note}' if scroller else ''}"
-            nav = await self._settle(ref, lambda: self._wheel(ref.context, scroller, dx * amount, dy * amount))
+            nav = await self._settle(
+                ref, lambda: self._wheel(ref.context, scroller, dx * amount, dy * amount), moves=False
+            )
         if nav:
             return f"{done}. {nav}."
         if direction is None:
