@@ -601,6 +601,20 @@ async def test_badge_buttons_and_states(site):
             assert "covered" not in await b.click(under)
             assert "under-badge:true" in (await b.get_text(tab, 20_000))[1]
             assert not b.stopped and await badge_state() == "on"
+
+            # With the badge left in place, the click lands on Stop itself: matched by its point, it isn't
+            # the user's Stop. This checks the clientX/screenX zenpilot compares against real Firefox events.
+            async def keep_badge(ref, point):
+                return False
+
+            b._clear_badge = keep_badge
+            try:
+                assert "zenpilot-badge" in await b.click(under)
+                await asyncio.sleep(0.3)  # the badge's message comes after the click
+            finally:
+                del b._clear_badge
+            assert (await b.get_text(tab, 20_000))[1].count("under-badge:true") == 1  # the page didn't get it
+            assert not b.stopped and await badge_state() == "on"
             await b.close_tab(other)
         await asyncio.sleep(1)  # a press where zenpilot just clicked would count as its own click
 
