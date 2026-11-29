@@ -36,6 +36,7 @@ DESKTOP_CONFIG = Path(
     else "~/.config/Claude/claude_desktop_config.json"  # no official Linux app; community builds use this
 ).expanduser()
 CLAUDE_CODE_CONFIG = Path("~/.claude.json").expanduser()
+DESKTOP_REGISTERED = "✓ Claude Desktop: registered; restart Claude Desktop to load it"
 
 
 def server_command() -> list[str]:
@@ -73,7 +74,7 @@ def register_desktop(cmd: list[str], path: Path = DESKTOP_CONFIG) -> str:
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_text(json.dumps(data, indent=2) + "\n")
     tmp.replace(path)
-    return "✓ Claude Desktop: registered; restart Claude Desktop to load it"
+    return DESKTOP_REGISTERED
 
 
 def _registered(path: Path) -> str | None:
@@ -182,7 +183,7 @@ def setup(args) -> int:
         cmd = server_command()
         print(register_claude_code(cmd))
         print(desktop := register_desktop(cmd, DESKTOP_CONFIG))
-        restart_desktop = "restart" in desktop
+        restart_desktop = desktop == DESKTOP_REGISTERED
     if not args.no_launch:
         if _launch(name, cfg, _yes if interactive else None):
             print(f"✓ Started Zen on profile “{name}”")
