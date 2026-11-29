@@ -289,7 +289,7 @@ def allow(args) -> int:
         site = site_name(text)
         parent = site and next((d for d in new if site.endswith("." + d)), None)
         if site is None:
-            print(f'✗ "{text}" isn\'t a site name. Try a hostname like example.com')
+            print(f"✗ {_not_a_site(text)}")
             bad = True
         elif args.remove and (site in new or site in granted):
             new = [d for d in new if d != site]
@@ -310,6 +310,13 @@ def allow(args) -> int:
     if gone := [d for d in grants() if d not in granted]:
         revoke(gone)
     return 1 if bad else 0
+
+
+def _not_a_site(text: str) -> str:
+    why = f'"{text}" isn\'t a site name. Try a hostname like example.com'
+    if text.isascii() and text.replace("-", "").replace("_", "").isalnum():  # one word: a typo, or a home server
+        why += " (to allow a name without a dot, add it with `zenpilot config edit`)"
+    return why
 
 
 def _grants() -> str:
@@ -353,7 +360,7 @@ def _set(key: str, values: list[str]) -> int:
         value = values
         if key == "allowlist":
             if bad := [v for v in values if site_name(v) is None]:
-                raise ValueError(f'"{bad[0]}" isn\'t a site name. Try a hostname like example.com')
+                raise ValueError(_not_a_site(bad[0]))
             value = list(dict.fromkeys(site_name(v) for v in values))
     elif len(values) != 1:
         raise ValueError(f"{key} takes one value" + (", in quotes if it has spaces" if kind == "text" else ""))

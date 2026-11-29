@@ -205,7 +205,8 @@ def test_allow_saves_the_valid_sites_and_fails_on_the_rest(config, capsys):
     assert capsys.readouterr().out.splitlines() == [
         '✗ "not a domain" isn\'t a site name. Try a hostname like example.com',
         "✓ Added github.com (and its subdomains)",
-        '✗ "github" isn\'t a site name. Try a hostname like example.com',
+        '✗ "github" isn\'t a site name. Try a hostname like example.com'
+        " (to allow a name without a dot, add it with `zenpilot config edit`)",
     ]
     assert allow("", remove=True) == 1
 
