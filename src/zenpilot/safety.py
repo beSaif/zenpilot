@@ -115,7 +115,8 @@ def defaults() -> dict:
     """The value of each setting the file leaves out. profile has none until it's chosen."""
     # Under STATE_DIR rather than in DEFAULT_CONFIG, so ZENPILOT_STATE moves them too.
     paths = {"audit_log": str(STATE_DIR / "audit.jsonl"), "report_dir": str(STATE_DIR / "reports")}
-    return tomllib.loads(DEFAULT_CONFIG) | paths
+    # A file without allowlist allows no sites, as before; only the default file lists localhost.
+    return tomllib.loads(DEFAULT_CONFIG) | paths | {"allowlist": []}
 
 
 def check_value(key: str, value) -> None:

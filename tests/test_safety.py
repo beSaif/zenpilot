@@ -194,6 +194,12 @@ def test_load_config_writes_default(tmp_path):
     assert c.allow_all_sites is False
 
 
+def test_load_config_without_allowlist_allows_no_sites(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_text("read_only = false\n")
+    assert load_config(path).allowlist == []
+
+
 def test_load_config_normalizes(tmp_path):
     path = tmp_path / "config.toml"
     path.write_text('allowlist = ["*.Example.COM", " github.com ", ""]\nread_only = true\n')
