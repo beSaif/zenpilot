@@ -639,7 +639,9 @@ async def switch_tab(tab_id: str) -> str:
 @tool(mutates=True)
 async def close_tab(tab_id: str) -> str:
     """Close a tab."""
-    tab = await _tab(tab_id, use=False)  # closing a tab doesn't make it the default
+    # Closing reads nothing of the page, so a tab on a site that isn't allowed can still be closed.
+    tab = await _tab(tab_id, use=False, site=False)  # closing a tab doesn't make it the default
+    _domain.set(domain_of(tab["url"]))
     moved = await browser.close_tab(tab)
     _marked.set(None)
     return f"Closed {tab['id']}." + (f" {moved}" if moved else "")

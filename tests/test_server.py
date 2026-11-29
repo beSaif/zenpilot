@@ -501,6 +501,20 @@ async def test_closing_a_tab_doesnt_make_it_the_default(env, monkeypatch):
     assert server.browser._used == "t2"
 
 
+async def test_a_tab_on_a_site_that_isnt_allowed_can_be_closed_without_asking(env, monkeypatch):
+    config, answers = env
+    closed = []
+
+    async def close_tab(tab):
+        closed.append(tab["id"])
+        return ""
+
+    monkeypatch.setattr(server.browser, "close_tab", close_tab, raising=False)
+    assert await server.close_tab(tab_id="t2") == "Closed t2."
+    assert closed == ["t2"] and answers == []  # no popup asked
+    assert records(config)[-1]["domain"] == "mail.example.com"
+
+
 async def test_list_tabs_marks_the_users_tab_and_the_default(env):
     out = await server.list_tabs()
     assert out.startswith("* is the tab the user is on; (default) is where calls without tab_id go.\n<untrusted")
