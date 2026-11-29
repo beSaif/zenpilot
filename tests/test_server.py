@@ -36,6 +36,14 @@ class FakeBrowser:
     async def tab(self, tab_id):
         return next(t for t in self.tabs_list if t["id"] == (tab_id or "t1"))
 
+    _used = None  # the one tab used, not a list
+
+    def use(self, tab_id):
+        self._used = tab_id
+
+    def default(self, open_ids):
+        return self._used if self._used in set(open_ids) else None
+
     def console(self, tab, level=None, limit=50, clear=False):
         self.console_args = (tab["id"], level, limit, clear)
         rows = [r for r in getattr(self, "console_rows", []) if level is None or r["level"] == level]
@@ -325,6 +333,36 @@ async def test_press_key_asks_before_acting_on_a_blocked_tab(env):
     with pytest.raises(server.ToolError, match="didn't allow zenpilot to use 'mail.example.com'"):
         await server.press_key(keys="Enter", tab_id="t2")
     assert records(config)[-1]["domain"] == "mail.example.com"
+
+
+async def test_a_tab_becomes_the_default_only_once_its_site_is_allowed(env):
+    _, answers = env
+    await server.read_page(tab_id="t1")
+    assert server.browser._used == "t1"
+    answers.append("Don't Allow")
+    with pytest.raises(server.ToolError, match="didn't allow"):
+        await server.read_page(tab_id="t2")
+    assert server.browser._used == "t1"  # calls without tab_id still go to the tab that worked
+
+
+async def test_closing_a_tab_doesnt_make_it_the_default(env, monkeypatch):
+    server.browser.use("t2")
+
+    async def close_tab(tab):
+        return "Calls without tab_id now go to t2."
+
+    monkeypatch.setattr(server.browser, "close_tab", close_tab, raising=False)
+    assert await server.close_tab(tab_id="t1") == "Closed t1. Calls without tab_id now go to t2."
+    assert server.browser._used == "t2"
+
+
+async def test_list_tabs_marks_the_users_tab_and_the_default(env):
+    out = await server.list_tabs()
+    assert out.startswith("* is the tab the user is on; (default) is where calls without tab_id go.\n<untrusted")
+    assert "*t1 (default) https://ok.com/form | Form" in out  # nothing used yet: the user's tab
+    server.browser.use("t2")
+    out = await server.list_tabs()
+    assert "*t1 https://ok.com/form | Form" in out and " t2 (default) [not allowlisted: mail.example.com" in out
 
 
 async def test_press_key_is_audited_with_its_keys_redacted(env):

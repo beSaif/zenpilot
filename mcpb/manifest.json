@@ -64,15 +64,15 @@
   "tools": [
     {
       "name": "list_tabs",
-      "description": "List open tabs with ids. The active tab is marked with *. A tab keeps its id while it's open."
+      "description": "List open tabs with ids, marking the user's tab and the one calls without tab_id go to."
     },
     {
       "name": "new_tab",
-      "description": "Open a new tab (it becomes active), optionally loading url."
+      "description": "Open a new tab, optionally loading url. It becomes active and the default for calls without tab_id."
     },
     {
       "name": "switch_tab",
-      "description": "Make a tab the active one."
+      "description": "Make a tab the active one and the default for calls without tab_id."
     },
     {
       "name": "close_tab",
