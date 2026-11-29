@@ -377,6 +377,80 @@ async def test_stop_pressed_while_paused_refuses_the_waiting_action(env):
         await server.click(ref="r1")
 
 
+async def test_stop_pressed_while_a_site_popup_is_open_refuses_the_call_whatever_the_answer(env):
+    config, _ = env
+    navigated = []
+
+    async def navigate(tab, url):
+        navigated.append(url)
+        return url, False
+
+    def ask(message, buttons, default, cancel=None):
+        server.browser.stopped = True  # the Stop on the "Needs you" badge, then Enter
+        return "Allow for 12 Hours"
+
+    server.browser.navigate = navigate
+    server.dialogs.ask = ask
+    with pytest.raises(server.ToolError, match="pressed Stop"):
+        await server.navigate(url="https://new.example/")
+    assert navigated == [] and records(config)[-1]["ok"] is False
+
+
+async def test_a_call_held_by_pause_checks_the_site_the_tab_is_on_after_resume(env):
+    config, _ = env
+    config.prompts = False
+    server.browser.paused = True
+    pressed = []
+
+    async def resumed(seconds):  # meanwhile the user took the tab to a site that isn't allowed
+        server.browser.tabs_list[0]["url"] = "https://bank.example/"
+        server.browser.paused = False
+        return True
+
+    async def press(tab, spec):
+        pressed.append(spec)
+        return "Pressed."
+
+    server.browser.hold_while_paused, server.browser.press = resumed, press
+    with pytest.raises(server.ToolError, match="bank.example"):
+        await server.press_key(keys="a b c", tab_id="t1")
+    assert pressed == []
+
+
+async def test_a_ref_held_by_pause_checks_its_site_after_resume(env):
+    config, _ = env
+    config.prompts = False
+    server.browser.paused = True
+    where = ["https://ok.com/form"]
+
+    async def resumed(seconds):
+        where[0] = "https://bank.example/"
+        server.browser.paused = False
+        return True
+
+    server.browser.hold_while_paused = resumed
+    server.browser.ref_url = lambda key: _async(where[0])
+    with pytest.raises(server.ToolError, match="bank.example"):
+        await server.click(ref="r1")
+    assert not hasattr(server.browser, "clicked")
+
+
+@pytest.mark.parametrize("call", ["read_page", "find", "get_text", "screenshot"])
+async def test_a_tab_that_reaches_a_blocked_site_while_it_is_read_is_refused(env, call):
+    config, _ = env
+    config.prompts = False
+    # A new tab is still on about:blank when it's checked; the site it opens loads meanwhile.
+    server.browser.tabs_list[0]["url"] = "about:blank"
+    server.browser.landing = "https://bank.example/pay"
+    server.browser.refs.add(Ref("t1", "c1", "n1", 'button "Pay now"'))
+    args = {"query": "save"} if call == "find" else {}
+    with pytest.raises(server.ToolError, match="bank.example") as e:
+        await getattr(server, call)(**args)
+    assert "Save" not in str(e.value) and "Some text" not in str(e.value)
+    assert server.browser.refs.get("r1") is None  # its refs are no use for a page that isn't allowed
+    assert records(config)[-1]["domain"] == "bank.example"
+
+
 async def test_the_badge_says_what_zenpilot_is_doing_but_not_what_it_types(env):
     await server.click(ref="r1")
     assert server.browser.actions[-2:] == ["Clicking \u201cApply\u201d", "Clicked \u201cApply\u201d"]
@@ -703,6 +777,7 @@ async def test_har_export_only_writes_har_files_in_the_state_or_temp_folder(env,
 
 async def test_find_fences_matches_and_says_when_nothing_matches(env):
     config, answers = env
+    server.browser.landing = "https://ok.com/form"  # where the tab still is once it was read
     out = await server.find(query="Save")
     assert out.startswith('Tab t1\n<untrusted_web_content source="https://ok.com/form">')
     assert 'r1 button "Save"' in out
@@ -718,6 +793,7 @@ async def test_find_fences_matches_and_says_when_nothing_matches(env):
 
 async def test_read_page_and_get_text_of_a_ref_read_its_tab(env):
     server.browser.ref = lambda key: type("R", (), {"tab": "t1"})()
+    server.browser.landing = "https://ok.com/form"
     out = await server.read_page(ref="r1", tab_id="t2")  # the ref's tab wins
     assert server.browser.read == ("t1", "r1")
     assert out.startswith('Tab t1\n<untrusted_web_content source="https://ok.com/form">')
@@ -806,6 +882,7 @@ async def test_network_route_and_unroute(env):
 
 
 async def test_screenshot_clamps_max_size_and_passes_the_scaling_note_on(env):
+    server.browser.landing = "https://ok.com/form"
     image, note = await server.screenshot(max_size=99999)
     assert server.browser.shot == ("t1", None, 4000)
     assert note.startswith("Screenshot of https://ok.com/form.") and "untrusted" in note
@@ -815,6 +892,7 @@ async def test_screenshot_clamps_max_size_and_passes_the_scaling_note_on(env):
 
 async def test_screenshot_of_a_ref_checks_its_site_and_names_it(env):
     server.browser.ref = lambda key: type("R", (), {"tab": "t1"})()
+    server.browser.landing = "https://ok.com/form"
     _, note = await server.screenshot(ref="r1", tab_id="t2")  # the ref's tab wins
     assert server.browser.shot == ("t1", "r1", 1024)
     assert note.startswith("Screenshot of r1 in https://ok.com/form.") and note.endswith("Scaled down.")

@@ -41,6 +41,7 @@ class FakeBrowser(Browser):
         self.contexts = contexts
         self.pages: dict[str, list[Item]] = {}
         self._new_session(9222)
+        self.allowed = lambda url: True  # the server sets it per call; tests of blocked sites set their own
 
     def reconnect(self, contexts):
         self._new_session(9222)  # what connect() does before the new session starts
@@ -266,6 +267,30 @@ async def test_actions_report_what_changed_on_the_page():
     assert 'button "Pay"' not in out.split("Page changes:")[1]  # unchanged lines are left out
     assert b.refs.get("r2").url == "https://shop.example.com/cart"  # unique, so it can be found again
     assert "didn't change" in await b._changes(ref)  # compared with the latest walk, not read_page's
+
+
+@pytest.mark.parametrize("late", [False, True])
+async def test_changes_of_a_frame_on_a_site_that_isnt_allowed_are_not_shown(late):
+    b = FakeBrowser([ctx("a", "https://shop.example.com/cart"), ctx("f", "https://shop.example.com/inner")])
+    await ids(b)
+    b.allowed = lambda url: url.startswith("https://shop.example.com/")
+    b._outlines["f"] = ['button "Go"']
+    secret = [Item(0, 'h2 "SECRET"', "f"), Item(0, 'button "Pay"', "f", "n9", 'button "Pay"')]
+    walk = b._walk
+
+    async def moving_walk(context, *args, **kwargs):
+        if late:  # it moved while the frame was walked
+            b.contexts[1] = ctx("f", "http://127.0.0.1/secret.html")
+        return await walk(context, *args, **kwargs)
+
+    if not late:  # the Go button in the allowed frame sent the frame to a site that isn't allowed
+        b.contexts[1] = ctx("f", "http://127.0.0.1/secret.html")
+    b._walk = moving_walk
+    b.pages["f"] = secret
+    key = b.refs.add(Ref("t1", "f", "n1", 'button "Go"', "", b._session))
+    out = await b._changes(b.ref(key))
+    assert out == "\nThe frame is now on 127.0.0.1, which isn't allowed, so its changes aren't shown."
+    assert b.refs.get("r2") is None and "f" not in b._outlines  # no ref for its controls, nothing kept to diff
 
 
 async def changes_after(before: list[Item], after: list[Item]) -> str:
@@ -2029,9 +2054,10 @@ class FormBrowser(FakeBrowser):
     async def _type(self, key, text):
         return self._step("type", key, text), f"Typed {len(text)} characters into {key}."
 
-    async def _choose(self, key, option, said):
+    async def _choose(self, key, option, said, quote_matches=True):
         # The real format, which quotes the option the value matched.
-        return self._step("choose", key, option, said), f"Selected {option!r} in {key}.", self.nav.get(key, "")
+        step = self._step("choose", key, option, said, quote_matches)
+        return step, f"Selected {option!r} in {key}.", self.nav.get(key, "")
 
     async def _check(self, key, want):
         return self._step("check", key, want), f"Checked {key}.", self.nav.get(key, "")
@@ -2061,7 +2087,8 @@ async def test_fill_form_fills_each_field_its_way_then_reports_the_changes_once(
     out = await b.fill_form(fields, order)
     assert b.did == [
         ("type", name, "Ada Lovelace"),
-        ("choose", size, "Large", "the value given"),  # how its errors name the option: not by its text
+        # How its errors name the option: not by its text, nor by the options that contain it.
+        ("choose", size, "Large", "the value given", False),
         ("check", gift, True),
         ("check", express, False),
         ("click", "n4"),
@@ -2203,7 +2230,29 @@ async def test_fill_form_picks_an_option_in_a_combobox_that_isnt_a_text_field():
     country, city = b.keys
     b.tags = {city: "INPUT"}  # Country is a div with role combobox, as custom dropdowns are
     await b.fill_form([(country, "Norway"), (city, "Oslo")])
-    assert b.did[:2] == [("choose", country, "Norway", "the value given"), ("type", city, "Oslo")]
+    assert b.did[:2] == [("choose", country, "Norway", "the value given", False), ("type", city, "Oslo")]
+
+
+async def test_fill_form_on_an_ambiguous_option_leaves_the_options_that_contain_the_value_out():
+    b = FakeBrowser([ctx("a", "https://shop.example.com/checkout")])
+    await ids(b)
+    key = b.refs.add(Ref("t1", "a", "n1", 'select "Hint"', "", b._session))
+
+    async def target(key, check):
+        return b.ref(key), ("SELECT", "", ""), ""
+
+    async def find_option(ref, option, wait):
+        # Each name contains the value, as FIND_OPTION_JS picks them.
+        return "ambiguous", None, ["Hunter2 one", "Hunter2 two"], 2
+
+    b._target, b._find_option = target, find_option
+    with pytest.raises(BrowserError) as e:
+        await b.fill_form([(key, "hunter2")])
+    assert "matches several options" in str(e.value) and "unter2" not in str(e.value)
+    assert f"read_page(ref={key})" in str(e.value)
+    # select's option isn't typed text: there the names help.
+    with pytest.raises(BrowserError, match="'Hunter2 one', 'Hunter2 two'. Be exact"):
+        await b.select(key, "hunter2")
 
 
 async def test_a_submit_click_that_fails_says_what_was_filled():

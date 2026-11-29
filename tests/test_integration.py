@@ -18,6 +18,7 @@ import shutil
 import socket
 import subprocess
 import threading
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -44,6 +45,12 @@ pytestmark = [
 class Quiet(http.server.SimpleHTTPRequestHandler):
     def log_message(self, *args):
         pass
+
+    def do_GET(self):
+        if self.path.startswith("/slow/"):  # the page, a while later
+            time.sleep(1.2)
+            self.path = self.path.removeprefix("/slow")
+        super().do_GET()
 
 
 @pytest.fixture(scope="module")
@@ -1119,3 +1126,39 @@ async def test_a_download_a_declined_site_started_isnt_reported_later(site, conf
         page = await s.ok("read_page")
         out = await s.ok("click", ref=ref(page, "button", "Double me"))
         assert "DECLINED" not in out and "Download" not in out, out
+
+
+async def test_a_frame_sent_to_a_declined_site_shows_none_of_its_changes(site, config):
+    async with zenpilot(config) as s, fixture_tab(s, f"{site}/frame-go.html"):
+        page = await s.ok("read_page")
+        out = await s.ok("click", ref=ref(page, "button", "Go"))  # the frame goes to 127.0.0.1 after 50 ms
+        assert "SECRET" not in out and "Secret button" not in out, out
+        assert "The frame is now on 127.0.0.1, which isn't allowed, so its changes aren't shown." in out
+        assert 'frame "Inner" [skipped: 127.0.0.1 not allowlisted]' in await s.ok("read_page")
+
+
+async def test_a_new_tab_still_loading_a_declined_site_isnt_read(site, config):
+    async with zenpilot(config) as s, fixture_tab(s, f"{site}/frame-go.html"):
+        page = await s.ok("read_page")
+        opened = await s.ok("click", ref=ref(page, "link", "Open a slow declined page"))
+        new_tab = re.search(r"A new tab (t\d+) opened; calls without tab_id now go to it", opened)
+        assert new_tab, opened
+        try:
+            for tool in ("read_page", "get_text"):  # at once, while the tab may still be on about:blank
+                r = await s.call(tool)
+                text = "\n".join(b.text for b in r.content if b.type == "text")
+                assert "SECRET" not in text and "Secret button" not in text, text
+            await asyncio.sleep(1.5)
+            assert "127.0.0.1" in await s.err("read_page")  # loaded by now
+        finally:
+            config(allowlist=("localhost", "127.0.0.1"))  # so the tab can be closed
+            await s.call("close_tab", tab_id=new_tab.group(1))
+
+
+async def test_fill_form_on_an_ambiguous_option_keeps_the_value_out_of_its_error(site, config):
+    async with zenpilot(config) as s, fixture_tab(s, f"{site}/frame-go.html"):
+        page = await s.ok("read_page")
+        error = await s.err("fill_form", fields=[{"ref": ref(page, "select", "Hint"), "value": "hunter2"}])
+        assert "matches several options" in error and "unter2" not in error, error
+        last = [json.loads(line) for line in config.audit.read_text().splitlines()][-1]
+        assert last["tool"] == "fill_form" and "unter2" not in json.dumps(last), last

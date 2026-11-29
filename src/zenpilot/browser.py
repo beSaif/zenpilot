@@ -2019,10 +2019,18 @@ class Browser:
         if old is None:
             return ""
         try:
+            # The frame may be on a site that isn't allowed now: _settle doesn't see a frame navigate,
+            # nor a navigation that starts late. Checked on both sides, as the walk takes a while.
+            before = await self.url_of(ref.context)
             items = [item for item, _ in (await self._walk(ref.context))[0]]
             url = await self.url_of(ref.context)
         except (BrowserError, BiDiError):
             return ""
+        if not (self.allowed(before) and self.allowed(url)):
+            self._outlines.pop(ref.context, None)
+            what = "page" if ref.context == self.top_context(ref) else "frame"
+            site = _site(url if self.allowed(before) else before) or "a site"
+            return f"\nThe {what} is now on {site}, which isn't allowed, so its changes aren't shown."
         self._outlines[ref.context] = [it.line for it in items]
         mark_unique(items, self.top_context(ref))
         left, now = Counter(old), Counter(it.line for it in items)
@@ -2294,8 +2302,11 @@ class Browser:
         ref, result, nav = await self._choose(key, option, repr(option))
         return result + (f" {nav}." if nav else await self._changes(ref))
 
-    async def _choose(self, key: str, option: str, said: str) -> tuple[Ref, str, str]:
-        """Pick the option. Returns (ref, result, navigation note or ""). Errors name the option as said."""
+    async def _choose(self, key: str, option: str, said: str, quote_matches: bool = True) -> tuple[Ref, str, str]:
+        """Pick the option. Returns (ref, result, navigation note or ""). Errors name the option as said.
+
+        Without quote_matches, an error doesn't list the options that matched: each contains the option given.
+        """
         ref, (tag, _, _), note = await self._target(key, self._prepare)
         el = {"sharedId": ref.shared_id}
         found = await self._find_option(ref, option, 0)
@@ -2310,6 +2321,11 @@ class Browser:
         if status == "none":
             listed = f" Its options include: {', '.join(map(repr, names))}." if names else " No options showed up."
             raise BrowserError(f"No option matching {said} in {key}.{listed}")
+        if status == "ambiguous" and not quote_matches:
+            raise BrowserError(
+                f"{said} matches several options in {key}. Give the option's exact text; "
+                f"read_page(ref={key}) or find lists them."
+            )
         if status == "ambiguous":
             raise BrowserError(f"{said} matches several options in {key}: {', '.join(map(repr, names))}. Be exact.")
         nav = ""
@@ -2430,7 +2446,7 @@ class Browser:
                     ref, result, nav = await self._check(key, value.strip().lower() == "true")
                 elif role in CHOICE_ROLES or (role == "combobox" and not await self._is_text(key)):
                     # A custom dropdown (a div with role combobox) takes no typing: pick its option.
-                    ref, result, nav = await self._choose(key, value, "the value given")
+                    ref, result, nav = await self._choose(key, value, "the value given", quote_matches=False)
                 else:
                     ref, result = await self._type(key, value)
             except (BrowserError, BiDiError) as e:

@@ -1,0 +1,13 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>frame go</title></head>
+<body>
+<h1>Frame that leaves</h1>
+<!-- The page's own site, localhost; its button sends the frame to 127.0.0.1, which the tests don't allow. -->
+<iframe title="Inner" srcdoc="<button onclick=&quot;setTimeout(() => location = parent.location.href.replace('localhost', '127.0.0.1').replace('frame-go', 'declined'), 50)&quot;>Go</button>"></iframe>
+<a id="away" target="_blank">Open a slow declined page</a>
+<label>Hint <select><option>Pick one</option><option>Hunter2 one</option><option>Hunter2 two</option></select></label>
+<script>
+  document.getElementById("away").href = location.href.replace("localhost", "127.0.0.1").replace("frame-go", "slow/declined");
+</script>
+</body>
+</html>
