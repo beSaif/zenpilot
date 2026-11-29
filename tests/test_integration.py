@@ -616,3 +616,13 @@ async def test_scroll_to_a_ref_and_inside_an_endless_list(site, config):
         page = await s.ok("read_page")
         out = await s.ok("click", ref=ref(page, "button", "Open dialog"))
         assert re.search(r'\+ in dialog "Confirm": r\d+ button "OK"', out), out
+
+
+async def test_scroll_that_navigates_reports_it_instead_of_page_changes(site, config):
+    async with zenpilot(config) as s, fixture_tab(s, f"{site}/scroll-nav.html"):
+        for name, which in [("Next article", "now"), ("Later article", "later")]:  # the later one lands after
+            page = await s.ok("read_page")  # _settle stopped looking
+            out = await s.ok("scroll", ref=ref(page, "button", name))
+            assert "Page changes" not in out, out
+            assert f"page2.html?from={which}" in out, out
+            await s.ok("navigate", url=f"{site}/scroll-nav.html")

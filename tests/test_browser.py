@@ -821,6 +821,19 @@ class ScrollBrowser(FakeBrowser):
         super().__init__([ctx("a", "https://shop.example.com/")])
         self.states, self.scroller, self.box, self.calls, self.nav = iter(states), scroller, box, [], ""
         self.key = self.refs.add(Ref("t1", "a", "item", 'button "Item 1"', "", self._session))
+        self._bidi, self.watching = self, []  # scroll's own wait for a navigation event
+
+    def expect(self, method, predicate):
+        fut = asyncio.get_running_loop().create_future()
+        self.watching.append((method, predicate, fut))
+        return fut
+
+    def navigate(self, url):
+        """The tab starts navigating to url, and commits it, after _settle stopped looking."""
+        for method, predicate, fut in self.watching:
+            if method == "browsingContext.navigationStarted" and predicate({"context": "a"}):
+                fut.set_result({"context": "a", "url": url})
+        self.contexts = [ctx("a", url)]
 
     async def _settle(self, ref, action):
         await action()
@@ -897,6 +910,50 @@ async def test_a_scroll_that_navigates_reports_it_instead_of_the_new_pages_chang
     b._changes = None  # diffing the new page against the old one would fail the test
     out = await b.scroll(await b.tab("t1"), "down", 600)
     assert out == "Scrolled down. Page navigated to https://shop.example.com/page/2."
+    b = ScrollBrowser([])  # bringing a ref into view can navigate too
+    b.nav = "Page navigated to https://shop.example.com/page/2"
+    b._changes = None
+    out = await b.scroll(await b.tab("t1"), None, 600, b.key)
+    assert out == f"Scrolled {b.key} into view. Page navigated to https://shop.example.com/page/2."
+    assert b.calls == [("into view", b.key)]  # brought into view inside _settle's watch
+
+
+def navigating_while_fetching(b, url, commit=True):
+    """A network_quiet_ms whose first poll finds the tab navigating to url, after _settle stopped looking."""
+    polls = iter([True, False])
+
+    def quiet_ms(tab):
+        if not next(polls):
+            return 400
+        b.navigate(url)
+        if not commit:  # started, but the tab still shows the old page
+            b.contexts = [ctx("a", "https://shop.example.com/")]
+        return 0
+
+    return quiet_ms
+
+
+@pytest.mark.parametrize("by_ref", [False, True])
+async def test_a_navigation_while_scroll_waits_for_fetches_is_reported_too(by_ref):
+    done = "Scrolled r1 into view" if by_ref else "Scrolled down"
+    for commit, note in [
+        (True, "Page navigated to https://news.example.org/next#top."),
+        (False, "A navigation to https://news.example.org/next#top started and is still loading."),
+    ]:
+        b = ScrollBrowser(["0,0", "0,600", "0,600"])
+        b._changes = None  # the new page, maybe a declined site's, isn't diffed against the old one
+        b.network_quiet_ms = navigating_while_fetching(b, "https://news.example.org/next#top", commit)
+        out = await b.scroll(await b.tab("t1"), None if by_ref else "down", 600, b.key if by_ref else None)
+        assert out == f"{done}. {note}"
+
+
+async def test_an_endless_list_that_updates_the_url_still_reports_its_new_items():
+    b = ScrollBrowser(["0,0", "0,600", "0,600"])
+    tab = await b.tab("t1")
+    b.network_quiet_ms = lambda t: (setattr(b, "contexts", [ctx("a", "https://shop.example.com/?page=2")]), 400)[1]
+    out = await b.scroll(tab, "down", 600)  # history.pushState: no navigation event
+    assert out.endswith('+ r9 button "Item 21"')
+    assert all(fut.cancelled() for _, _, fut in b.watching)  # nothing is left listening
 
 
 async def test_scroll_waits_for_an_endless_lists_fetch_before_reporting():

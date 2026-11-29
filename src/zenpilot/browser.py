@@ -1695,24 +1695,58 @@ class Browser:
 
         Reports where it ended up and what changed, so an endless list's new items show up.
         """
-        if direction is None and key is not None:
-            ref, _, note = await self._target(key, self._prepare)  # which scrolls it into view
-            await asyncio.sleep(0.3)  # what came into view may start loading more
-            await self._fetched(tab)
-            return f"Scrolled {key}{note} into view." + await self._changes(ref)
-        direction = direction or "down"
-        dx, dy = {"down": (0, 1), "up": (0, -1), "right": (1, 0), "left": (-1, 0)}[direction]
-        scroller, note = None, ""
         if key is None:
-            ref = Ref(tab["id"], tab["context"], "")  # the tab itself, like press
+            ref, note = Ref(tab["id"], tab["context"], ""), ""  # the tab itself, like press
         else:
-            # Not _prepare: bringing an item of a list into view would scroll the list back to it.
+            # Not _prepare, which scrolls: bringing an item of a list into view would scroll the list back to it.
             ref, _, note = await self._target(key, self._box)
-            scroller = await self.run(ref.context, SCROLLER_JS, {"sharedId": ref.shared_id}, dx, dy)
-        # A page can navigate on scroll, e.g. to the next article; then the old page's changes mean nothing.
-        if nav := await self._settle(ref, lambda: self._wheel(ref.context, scroller, dx * amount, dy * amount)):
-            return f"Scrolled {direction}{f' in {key}{note}' if scroller else ''}. {nav}."
+        top = self.top_context(ref)
+        before = await self.url_of(top)
+        # A page can navigate on scroll, e.g. to the next article. Then the old page's changes mean nothing,
+        # and the new page may be on a site the user declined, so the navigation is reported instead. Watched
+        # until the changes are read, past _settle's short wait. A navigation event, not a new URL: endless
+        # lists often change the URL with history.pushState as they go.
+        started = self._bidi.expect("browsingContext.navigationStarted", lambda p: p["context"] == top)
+        try:
+            return await self._scroll(tab, ref, note, direction, amount, key, before, started)
+        finally:
+            started.cancel()
+
+    async def _scroll(
+        self,
+        tab: dict,
+        ref: Ref,
+        note: str,
+        direction: str | None,
+        amount: int,
+        key: str | None,
+        before: str,
+        started: asyncio.Future,
+    ) -> str:
+        """scroll's work, with started resolving if the tab navigates meanwhile."""
+        scroller = None
+        if direction is None and key is not None:
+            done = f"Scrolled {key}{note} into view"
+            nav = await self._settle(ref, lambda: self._prepare(key, ref))
+        else:
+            direction = direction or "down"
+            dx, dy = {"down": (0, 1), "up": (0, -1), "right": (1, 0), "left": (-1, 0)}[direction]
+            if key is not None:
+                scroller = await self.run(ref.context, SCROLLER_JS, {"sharedId": ref.shared_id}, dx, dy)
+            done = f"Scrolled {direction}{f' in {key}{note}' if scroller else ''}"
+            nav = await self._settle(ref, lambda: self._wheel(ref.context, scroller, dx * amount, dy * amount))
+        if nav:
+            return f"{done}. {nav}."
+        if direction is None:
+            await asyncio.sleep(0.3)  # what came into view may start loading more
         await self._fetched(tab)
+        if started.done() and not started.exception():
+            url = await self.url_of(self.top_context(ref))
+            if url.split("#")[0] != before.split("#")[0]:
+                return f"{done}. Page navigated to {url}."
+            return f"{done}. A navigation to {started.result()['url']} started and is still loading."
+        if direction is None:
+            return f"{done}." + await self._changes(ref)
         if scroller:
             w, h, x, y, sw, sh = await self.run(ref.context, SCROLLER_INFO_JS, scroller[0])
             result = f"Scrolled {direction} in {key}{note}: its scroll area is now at"

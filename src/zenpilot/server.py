@@ -756,8 +756,8 @@ async def scroll(
     """Scroll the page with the mouse wheel by amount pixels (down if no direction is given).
 
     With a ref and no direction, scrolls that element into view. With a ref and a direction, scrolls
-    inside it, e.g. a list or panel with its own scrollbar (tab_id is then ignored). Reports where it
-    ended up and what changed on the page, like click, so new items of an endless list show up with refs.
+    inside it, e.g. a list or panel with its own scrollbar. With a ref, tab_id is ignored. Reports where
+    it ended up and what changed on the page, like click, so new items of an endless list show up with refs.
     """
     if ref is not None:
         await _check_ref(ref)
