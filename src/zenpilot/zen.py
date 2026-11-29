@@ -162,6 +162,58 @@ def create_profile(name: str) -> Path:
     return path
 
 
+def delete_profile(name: str, dry_run: bool = False) -> Path:
+    """Delete the dedicated profile: its entry in profiles.ini, then its folder. Returns the folder.
+
+    Refuses anything but the dedicated profile, a folder outside Zen's, Zen's default profile and
+    a running Zen, whose own copy of profiles.ini would bring the entry back. dry_run only checks.
+    """
+    manual = "Remove it in Zen instead: open about:profiles and click Remove next to it."
+    if name != DEFAULT_PROFILE:
+        raise ZenError(f"zenpilot only deletes its own '{DEFAULT_PROFILE}' profile, not '{name}'.")
+    profiles = _profiles()
+    path = profiles.get(name)
+    if not path:
+        raise ZenError(f"There is no Zen profile named '{name}'.")
+    if any(holder(p) for p in profiles.values()):
+        raise ZenError(f"Zen is open. Quit it ({quit_keys()}) and retry.")
+    if not path.resolve().is_relative_to(ZEN_DIR.resolve()) or path.resolve() == ZEN_DIR.resolve():
+        raise ZenError(f"The '{name}' profile is at {path}, outside Zen's folder, so zenpilot leaves it. {manual}")
+    ini = ZEN_DIR / "profiles.ini"
+    lines = ini.read_text().splitlines(keepends=True)
+    heads = [(i, m[1]) for i, line in enumerate(lines) if (m := re.match(r"\s*\[([^\]]+)\]\s*$", line))]
+    parsed, installs = configparser.ConfigParser(interpolation=None), configparser.ConfigParser(interpolation=None)
+    try:
+        parsed.read_string("".join(lines))
+        installs.read(ZEN_DIR / "installs.ini")
+    except configparser.Error as e:
+        raise ZenError(f"Can't read Zen's profile list: {e}. {manual}") from None
+    section = next(s for _, s in heads if s.startswith("Profile") and parsed[s].get("Name") == name)
+    rel = parsed[section].get("Path", "")
+    defaults = [c.get("Default") for c in [*parsed.values(), *installs.values()] if not c.name.startswith("Profile")]
+    if parsed[section].get("Default") == "1" or rel in defaults:
+        raise ZenError(f"The '{name}' profile is Zen's default. {manual}")
+    if dry_run:
+        return path
+    # Zen reads Profile0, Profile1, ... and stops at the first gap, so the ones after it move up.
+    number = int(section.removeprefix("Profile"))
+    out, skip = [], False
+    for i, line in enumerate(lines):
+        head = next((s for n, s in heads if n == i), None)
+        if head is not None:
+            skip = head == section
+            if not skip and re.fullmatch(r"Profile\d+", head) and int(head[7:]) > number:
+                line = line.replace(f"[{head}]", f"[Profile{int(head[7:]) - 1}]")
+        if not skip:
+            out.append(line)
+    tmp = ini.with_name("profiles.ini.zenpilot-tmp")
+    tmp.write_text("".join(out))
+    tmp.replace(ini)
+    if path.exists():
+        shutil.rmtree(path)
+    return path
+
+
 def prefs(profile: Path, file: str = "user.js") -> dict[str, str]:
     try:
         return dict(_PREF_RE.findall((profile / file).read_text()))

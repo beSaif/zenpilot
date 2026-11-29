@@ -371,13 +371,17 @@ def machine(tmp_path, monkeypatch):
         if cmd[1:3] == ["mcp", "get"] and tools.claude:
             out = f"zenpilot:\n  Scope: User config (available in all your projects)\n  Command: {tools.claude}\n"
             return subprocess.CompletedProcess(cmd, 0, out + "  Args: \n", "")
+        if cmd[1:3] == ["mcp", "remove"]:
+            return subprocess.CompletedProcess(cmd, 0, "Removed MCP server zenpilot", "")
         return subprocess.CompletedProcess(cmd, 1, "", "No MCP server found with name: zenpilot")
 
     monkeypatch.setattr(cli.subprocess, "run", run)
     monkeypatch.setattr(cli, "CONFIG_PATH", tmp_path / "config.toml")
     monkeypatch.setattr(cli, "CLAUDE_CODE_CONFIG", tmp_path / "claude.json")
     monkeypatch.setattr(cli, "DESKTOP_CONFIG", tmp_path / "Claude/claude_desktop_config.json")
-    monkeypatch.setattr(cli, "load_config", lambda: load_config(tmp_path / "config.toml"))
+    monkeypatch.setattr(cli, "load_config", lambda: load_config(cli.CONFIG_PATH))
+    # The audit log and reports too, so nothing here can reach the real ones.
+    (tmp_path / "config.toml").write_text(safety.DEFAULT_CONFIG.replace("~/.local/state/zenpilot", str(tmp_path)))
     monkeypatch.setattr(zen, "command", lambda: ["zen"])
     monkeypatch.setattr(zen, "installed_at", lambda: "/zen")
     monkeypatch.setattr(zen, "port_open", lambda port: False)
@@ -562,3 +566,180 @@ def test_doctor_shows_config_warnings_and_errors(machine, monkeypatch, tmp_path)
     code, checks = doctor()
     assert code == 1 and checks["Config"]["status"] == "problem"
     assert checks["Installed"]["status"] == "ok" and "Claude Code" in checks  # the rest is still checked
+
+
+def uninstall(yes=False, purge=False, delete_profile=False):
+    return cli.uninstall(cli.argparse.Namespace(yes=yes, purge=purge, delete_profile=delete_profile))
+
+
+@pytest.fixture
+def installed(machine, zen_dir, tmp_path):
+    """Set up everywhere: Claude Code, Claude Desktop (beside another server), and the everyday profile's user.js."""
+    machine.add("claude")
+    machine.claude = "/home/me/.local/bin/zenpilot"
+    everyday = zen_dir / "Profiles/x.Default (release)"
+    everyday.mkdir()
+    (everyday / "user.js").write_text('user_pref("mine", 1);\n')
+    zen.ensure_prefs(everyday, [zen.SAFE_PREF, zen.DIALOG_PREF])
+    set_config_value("profile", "Default (release)", cli.CONFIG_PATH)
+    cli.DESKTOP_CONFIG.parent.mkdir()
+    servers = {"other": {"command": "x"}, "zenpilot": {"command": "zp"}}
+    cli.DESKTOP_CONFIG.write_text(json.dumps({"mcpServers": servers, "preferences": {"a": 1}}))
+    return everyday
+
+
+def test_uninstall_without_a_terminal_only_prints_the_plan(installed, machine, capsys):
+    before = (installed / "user.js").read_text(), cli.DESKTOP_CONFIG.read_text()
+    assert uninstall() == 1
+    out = capsys.readouterr().out
+    assert out.startswith(
+        "This removes:\n"
+        "  - zenpilot from Claude Code (`claude mcp remove --scope user zenpilot`)\n"
+        f"  - the zenpilot entry in {cli.DESKTOP_CONFIG}\n"
+        "  - zenpilot's prefs from user.js in the Zen profile 'Default (release)'\n"
+        "It keeps:\n"
+        "  - the 'zenpilot' Zen profile (--delete-profile deletes it)\n"
+    )
+    assert "Run `zenpilot uninstall --yes` to go ahead." in out
+    assert ((installed / "user.js").read_text(), cli.DESKTOP_CONFIG.read_text()) == before
+    assert not any("remove" in cmd for cmd in machine.calls)
+
+
+def test_uninstall_asks_first(installed, monkeypatch, capsys):
+    monkeypatch.setattr(cli, "_interactive", lambda: True)
+    questions = []
+    monkeypatch.setattr("builtins.input", lambda q: questions.append(q) or "")
+    assert uninstall() == 1
+    assert questions == ["Continue? [y/N] "] and "Nothing changed." in capsys.readouterr().out
+    assert "zenpilot" in json.loads(cli.DESKTOP_CONFIG.read_text())["mcpServers"]
+    monkeypatch.setattr("builtins.input", lambda q: "y")
+    assert uninstall() == 0
+    assert "zenpilot" not in json.loads(cli.DESKTOP_CONFIG.read_text())["mcpServers"]
+
+
+def test_uninstall_yes_removes_zenpilot_and_keeps_the_rest(installed, machine, zen_dir, capsys):
+    assert uninstall(yes=True) == 0
+    out = capsys.readouterr().out
+    assert "✓ Removed zenpilot from Claude Code" in out and "✗" not in out
+    assert ["/usr/bin/claude", "mcp", "remove", "--scope", "user", "zenpilot"] in machine.calls
+    data = json.loads(cli.DESKTOP_CONFIG.read_text())
+    assert data == {"mcpServers": {"other": {"command": "x"}}, "preferences": {"a": 1}}
+    assert (installed / "user.js").read_text() == 'user_pref("mine", 1);\n'
+    assert "reset dom.successive_dialog_time_limit in about:config" in out  # Zen keeps it in prefs.js
+    assert zen.profile_path("zenpilot") and cli.CONFIG_PATH.exists()  # kept without the flags
+    assert "uv tool uninstall" not in out  # this is a checkout, not a uv tool install
+
+
+def test_uninstall_points_to_claude_desktop_for_the_extension(machine, tmp_path, monkeypatch, capsys):
+    ext = cli.DESKTOP_CONFIG.parent / "Claude Extensions/local.mcpb.besaif.zenpilot"
+    ext.mkdir(parents=True)
+    (ext / "manifest.json").write_text(json.dumps({"name": "zenpilot", "version": "0.8.0"}))
+    monkeypatch.setattr(cli, "_uv_tool", lambda: True)
+    assert uninstall() == 0  # nothing to confirm
+    out = capsys.readouterr().out
+    assert "Nothing to remove." in out
+    assert "remove it in Claude Desktop → Settings → Extensions" in out
+    assert out.endswith("Finally: uv tool uninstall zenpilot\n")
+    assert ext.exists()
+
+
+def test_uninstall_purge_deletes_settings_and_logs(installed, tmp_path, monkeypatch, capsys):
+    config, state = tmp_path / "config/zenpilot/config.toml", tmp_path / "state/zenpilot"
+    config.parent.mkdir(parents=True)
+    config.write_text(cli.CONFIG_PATH.read_text())
+    (state / "reports").mkdir(parents=True)
+    (state / "grants.json").write_text("{}")
+    monkeypatch.setattr(cli, "CONFIG_PATH", config)
+    monkeypatch.setattr(safety, "STATE_DIR", state)
+    assert uninstall(yes=True) == 0
+    assert f"settings and logs in {config.parent}, {state} (--purge deletes them)" in capsys.readouterr().out
+    assert config.exists() and state.exists()
+    assert uninstall(yes=True, purge=True) == 0
+    out = capsys.readouterr().out
+    assert f"✓ Removed zenpilot's settings and logs in {config.parent}\n" in out
+    assert f"✓ Removed zenpilot's settings and logs in {state}\n" in out
+    assert not config.parent.exists() and not state.exists()
+
+
+def test_uninstall_purge_never_deletes_a_folder_that_isnt_zenpilots(machine, tmp_path, monkeypatch, capsys):
+    checkout = tmp_path / "zenpilot"  # a clone of zenpilot, holding a config for testing
+    (checkout / ".git").mkdir(parents=True)
+    (checkout / "config.toml").write_text(cli.CONFIG_PATH.read_text())
+    monkeypatch.setattr(cli, "CONFIG_PATH", checkout / "config.toml")
+    monkeypatch.setattr(safety, "STATE_DIR", tmp_path / "state")
+    (tmp_path / "state").mkdir()
+    assert uninstall(yes=True, purge=True) == 0
+    out = capsys.readouterr().out
+    assert f"✓ Removed {checkout / 'config.toml'}" in out
+    assert f"{tmp_path / 'state'}: it isn't only zenpilot's" in out
+    assert (checkout / ".git").exists() and (tmp_path / "state").exists()
+
+
+def test_uninstall_delete_profile(installed, zen_dir, capsys):
+    ini = zen_dir / "profiles.ini"
+    ini.write_text(ini.read_text().replace("Default=Profiles/abc.zenpilot", "Default=Profiles/x.Default (release)"))
+    assert uninstall(yes=True, delete_profile=True) == 0
+    assert "✓ Removed the 'zenpilot' Zen profile" in capsys.readouterr().out
+    assert zen.profile_names() == ["Default (release)"] and not (zen_dir / "Profiles/abc.zenpilot").exists()
+
+
+def test_uninstall_delete_profile_refuses_while_zen_runs(installed, zen_dir, monkeypatch):
+    monkeypatch.setattr(zen, "holder", lambda path: 123)
+    before = cli.DESKTOP_CONFIG.read_text()
+    with pytest.raises(zen.ZenError, match="Zen is open"):
+        uninstall(yes=True, delete_profile=True)
+    assert cli.DESKTOP_CONFIG.read_text() == before and zen.profile_path("zenpilot")  # nothing done
+
+
+PROFILES = """[General]
+StartWithLastProfile=1
+
+[Profile2]
+Name=Work
+IsRelative=1
+Path=Profiles/w.Work
+
+[Profile0]
+Name=Default (release)
+IsRelative=1
+Path=Profiles/x.Default (release)
+Default=1
+
+[Profile1]
+Name=zenpilot
+IsRelative=1
+Path=Profiles/abc.zenpilot
+
+[Install123]
+Default=Profiles/x.Default (release)
+Locked=1
+"""
+
+
+def test_delete_profile_renumbers_the_profiles_after_it(zen_dir, monkeypatch):
+    monkeypatch.setattr(zen, "holder", lambda path: None)
+    (zen_dir / "profiles.ini").write_text(PROFILES)
+    (zen_dir / "Profiles/abc.zenpilot/prefs.js").write_text("")
+    assert zen.delete_profile("zenpilot") == zen_dir / "Profiles/abc.zenpilot"
+    after = PROFILES.replace("[Profile2]", "[Profile1]")
+    after = after.replace("[Profile1]\nName=zenpilot\nIsRelative=1\nPath=Profiles/abc.zenpilot\n\n", "")
+    assert (zen_dir / "profiles.ini").read_text() == after
+    assert zen.profile_names() == ["Work", "Default (release)"]
+    assert not (zen_dir / "Profiles/abc.zenpilot").exists()
+
+
+def test_delete_profile_refuses_what_isnt_safe(zen_dir, monkeypatch, tmp_path):
+    monkeypatch.setattr(zen, "holder", lambda path: None)
+    with pytest.raises(zen.ZenError, match="only deletes its own"):
+        zen.delete_profile("Default (release)")
+    with pytest.raises(zen.ZenError, match="Zen's default.*about:profiles"):
+        zen.delete_profile("zenpilot")  # the zen_dir fixture makes it the install's default
+    outside = PROFILES.replace("IsRelative=1\nPath=Profiles/abc.zenpilot", f"IsRelative=0\nPath={tmp_path}")
+    (zen_dir / "profiles.ini").write_text(outside)
+    with pytest.raises(zen.ZenError, match="outside Zen's folder"):
+        zen.delete_profile("zenpilot")
+    (zen_dir / "profiles.ini").write_text(PROFILES)
+    monkeypatch.setattr(zen, "holder", lambda path: 123 if "Work" in str(path) else None)
+    with pytest.raises(zen.ZenError, match="Zen is open"):
+        zen.delete_profile("zenpilot")
+    assert (zen_dir / "profiles.ini").read_text() == PROFILES and (zen_dir / "Profiles/abc.zenpilot").exists()

@@ -5,6 +5,7 @@ import asyncio
 import importlib.metadata
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -13,7 +14,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import report as reports
-from . import zen
+from . import safety, zen
 from .safety import CONFIG_PATH, grants, load_config, normalize_domain, revoke, set_config_value
 
 NAME = "zenpilot"
@@ -409,6 +410,123 @@ def doctor(args) -> int:
     return 1 if any(c.status == "problem" for c in checks) else 0
 
 
+def unregister_desktop(path: Path = DESKTOP_CONFIG) -> None:
+    """Take zenpilot out of Claude Desktop's config, keeping its other servers and settings."""
+    data = json.loads(path.read_text())
+    data.get("mcpServers", {}).pop(NAME, None)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(data, indent=2) + "\n")
+    tmp.replace(path)
+
+
+def _uv_tool() -> bool:
+    """Whether this zenpilot was installed with `uv tool install`."""
+    data = Path(os.environ.get("XDG_DATA_HOME") or "~/.local/share").expanduser()
+    tools = Path(os.environ.get("UV_TOOL_DIR") or data / "uv/tools").expanduser().resolve()
+    return Path(sys.prefix).resolve() == tools / NAME
+
+
+def _own_folder(path: Path) -> bool:
+    """Whether a folder is zenpilot's own, to delete whole. A checkout of zenpilot has the same name."""
+    return path.name == NAME and path != Path.home() and not (path / ".git").exists() and path.is_dir()
+
+
+def _settings_and_logs(cfg) -> tuple[list[Path], list[Path]]:
+    """What --purge deletes: zenpilot's folders whole, or else only its files. And folders it leaves."""
+    folders = [CONFIG_PATH.parent, safety.STATE_DIR] + ([cfg.audit_log.parent, cfg.report_dir] if cfg else [])
+    files = [CONFIG_PATH] + ([cfg.audit_log] if cfg else [])
+    gone = list(dict.fromkeys(f for f in folders if _own_folder(f)))
+    gone = [f for f in gone if not any(f != o and f.is_relative_to(o) for o in gone)]
+    gone += [f for f in files if f.exists() and not any(f.is_relative_to(o) for o in gone)]
+    state = [safety.STATE_DIR] + ([cfg.report_dir] if cfg else [])
+    kept = [f for f in dict.fromkeys(state) if f.exists() and not any(f.is_relative_to(o) for o in gone)]
+    return gone, kept
+
+
+def uninstall(args) -> int:
+    try:
+        cfg = load_config() if CONFIG_PATH.exists() else None  # load_config would create it
+    except (OSError, ValueError):
+        cfg = None
+    steps, keeps, later = [], [], []  # (what, how) to remove; what stays; what's left to the user
+
+    _, code, scope = _claude_code()
+    claude = shutil.which("claude")
+    if code and claude and scope in ("user", "local"):
+        remove = [claude, "mcp", "remove", "--scope", scope, NAME]
+
+        def from_claude_code():
+            r = subprocess.run(remove, capture_output=True, text=True, timeout=30)
+            if r.returncode:
+                raise ValueError((r.stderr or r.stdout).strip())
+
+        steps.append((f"zenpilot from Claude Code (`claude {shlex.join(remove[1:])}`)", from_claude_code))
+    elif code:
+        later.append(f"Claude Code: run `claude mcp remove --scope {scope} zenpilot`.")
+    if _registered(DESKTOP_CONFIG):
+        steps.append((f"the zenpilot entry in {DESKTOP_CONFIG}", lambda: unregister_desktop(DESKTOP_CONFIG)))
+    if _desktop_extensions(DESKTOP_CONFIG.parent):
+        later.append("The Claude Desktop extension: remove it in Claude Desktop → Settings → Extensions.")
+
+    dedicated = zen.profile_path(zen.DEFAULT_PROFILE)
+    deleting = bool(dedicated and args.delete_profile)
+    if deleting:
+        zen.delete_profile(zen.DEFAULT_PROFILE, dry_run=True)  # refuses now, before anything changes
+    path = zen.profile_path(cfg.profile) if cfg and cfg.profile else None
+    if path and zen.own_prefs(path) and not (deleting and path == dedicated):
+        steps.append(
+            (f"zenpilot's prefs from user.js in the Zen profile '{cfg.profile}'", lambda: zen.remove_prefs(path))
+        )
+        # user.js only sets prefs at startup; Zen keeps the values in prefs.js after that.
+        reset = [k for k in (zen.DIALOG_PREF[0], zen.UPLOAD_PREF[0]) if k in zen.own_prefs(path)]
+        if reset and cfg.profile != zen.DEFAULT_PROFILE:
+            later.append(f"Zen keeps the values zenpilot set: reset {' and '.join(reset)} in about:config.")
+    if deleting:
+        what = f"the '{zen.DEFAULT_PROFILE}' Zen profile, with its history and logins, at {dedicated}"
+        steps.append((what, lambda: zen.delete_profile(zen.DEFAULT_PROFILE)))
+    elif dedicated:
+        keeps.append(f"the '{zen.DEFAULT_PROFILE}' Zen profile (--delete-profile deletes it)")
+
+    gone, kept = _settings_and_logs(cfg)
+    if args.purge:
+        for p in gone:
+            what = f"zenpilot's settings and logs in {p}" if p.is_dir() else str(p)
+            steps.append((what, lambda p=p: shutil.rmtree(p) if p.is_dir() else p.unlink()))
+        later += [f"{p}: it isn't only zenpilot's, so delete what you want from it yourself." for p in kept]
+    elif gone:
+        keeps.append(f"settings and logs in {', '.join(map(str, gone))} (--purge deletes them)")
+
+    if steps:
+        print("This removes:")
+        print("".join(f"  - {what}\n" for what, _ in steps), end="")
+    if keeps:
+        print("It keeps:")
+        print("".join(f"  - {what}\n" for what in keeps), end="")
+    if not steps:
+        print("Nothing to remove.")
+    else:
+        if not args.yes and not _interactive():
+            print("Run `zenpilot uninstall --yes` to go ahead.")
+            return 1
+        if not args.yes and input("Continue? [y/N] ").strip().lower() not in ("y", "yes"):
+            print("Nothing changed.")
+            return 1
+    failed = False
+    for what, how in steps:
+        try:
+            how()
+            print(f"✓ Removed {what}")
+        except (zen.ZenError, OSError, ValueError, subprocess.SubprocessError) as e:
+            failed = True
+            print(f"✗ Couldn't remove {what}: {e}")
+    if later:
+        print("Left for you:")
+        print("".join(f"  - {what}\n" for what in later), end="")
+    if _uv_tool():
+        print("Finally: uv tool uninstall zenpilot")
+    return 1 if failed else 0
+
+
 def allow(args) -> int:
     cfg = load_config()
     domains = [normalize_domain(d) for d in args.domains]
@@ -551,6 +669,10 @@ def main() -> None:
     p = sub.add_parser("log", help="print the audit log as a timeline")
     p.add_argument("-n", type=int, default=50, help="show the last N calls (default 50, 0 for all)")
     p.add_argument("--errors", action="store_true", help="only failed calls")
+    p = sub.add_parser("uninstall", help="undo setup: unregister from Claude, take zenpilot's prefs out of Zen")
+    p.add_argument("--yes", action="store_true", help="don't ask before removing")
+    p.add_argument("--purge", action="store_true", help="also delete settings, the audit log and reports")
+    p.add_argument("--delete-profile", action="store_true", help="also delete the 'zenpilot' Zen profile")
     args = parser.parse_args()
 
     command = "doctor" if args.check else args.command
@@ -568,6 +690,7 @@ def main() -> None:
         return
     try:
         commands = {"setup": setup, "launch": launch, "doctor": doctor, "allow": allow, "report": report, "log": log}
+        commands["uninstall"] = uninstall
         sys.exit(commands[command](args))
     except (zen.ZenError, ValueError, OSError, subprocess.SubprocessError) as e:
         sys.exit(f"zenpilot: {e}")
