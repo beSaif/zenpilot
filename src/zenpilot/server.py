@@ -17,7 +17,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 from . import dialogs, har
 from .bidi import BiDiError
-from .browser import CONSOLE_LIMIT, NETWORK_LIMIT, SHOT_MAX, Browser, BrowserError, FilesRefused
+from .browser import CONSOLE_LIMIT, NETWORK_LIMIT, SHOT_MAX, Browser, BrowserError, FilesRefused, landed
 from .report import SessionReport
 from .safety import (
     CONFIG_PATH,
@@ -165,7 +165,7 @@ def tool(mutates: bool = False, redact: tuple[str, ...] = ()):
             _domain.set(None)
             _call.set((fn.__name__, kwargs))
             _marked.set(None)
-            browser.landed = None
+            landed.set(None)
             start, ok, error, finding = time.perf_counter(), False, None, True
             try:
                 if mutates and cfg.read_only:
@@ -185,8 +185,8 @@ def tool(mutates: bool = False, redact: tuple[str, ...] = ()):
                                 raise
                             await _ask(e.domain, cfg, e.url)
                     # An action that loaded a new page shows it, so Claude needn't call read_page next.
-                    if isinstance(result, str) and browser.landed:
-                        result += await _outline(browser.landed)
+                    if isinstance(result, str) and (tab := landed.get()):
+                        result += await _outline(tab)
                     if context := _marked.get():
                         await browser.mark(context, _action(done=True))
                 ok = True

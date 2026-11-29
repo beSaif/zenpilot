@@ -6,6 +6,7 @@ import time
 from collections import Counter, deque
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager, suppress
+from contextvars import ContextVar
 from dataclasses import replace
 from http.client import responses
 from importlib.resources import files
@@ -58,6 +59,9 @@ WAIT_VISIBLE_JS = "(el) => el.isConnected && el.getClientRects().length > 0"
 WAIT_POLL_SECONDS = 0.25
 READY_JS = "() => document.readyState"
 HISTORY_STEPS = {"back": -1, "forward": 1}
+# The tab ({"id", "context"}) an input action loaded a page in. Per call, since tool calls run
+# at the same time: each MCP request runs in its own task, with its own copy.
+landed: ContextVar[dict | None] = ContextVar("landed", default=None)
 # Firefox allows one BiDi session. Releasing it when idle lets Claude Desktop and
 # several Claude Code sessions take turns. Zen renames every tab and node in a new
 # session, so tabs get their old ids back by URL, and refs are found again by role and name.
@@ -411,7 +415,6 @@ class Browser:
         self._badges: set[str] = set()  # contexts showing the badge
         self._acted = 0.0  # when the last input action ended
         self._busy_input = False  # an input action is running
-        self.landed: dict | None = None  # the tab ({"id", "context"}) an input action just loaded a page in
         self.stopped = False  # the user pressed Stop on the badge
         self._console: dict[str, deque] = {}  # context -> its latest console messages and errors
         self._dialogs: dict[str, dict] = {}  # context -> the dialog open in it (userPromptOpened's params)
@@ -1224,7 +1227,7 @@ class Browser:
                 try:
                     await asyncio.wait_for(loaded, 15)
                     notes.append(f"Page navigated to {await self.url_of(top)}")
-                    self.landed = {"id": ref.tab, "context": top}
+                    landed.set({"id": ref.tab, "context": top})
                 except TimeoutError:
                     notes.append("A navigation started and is still loading")
             if created.done() and not created.exception():

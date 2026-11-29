@@ -1,5 +1,6 @@
 """Tool wrappers: audit records, allowlist hints and redirects, with the browser faked."""
 
+import asyncio
 import json
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -7,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from zenpilot import server
-from zenpilot.browser import Browser
+from zenpilot.browser import Browser, landed
 from zenpilot.safety import Config
 from zenpilot.tree import Ref, Refs
 
@@ -24,7 +25,6 @@ class FakeBrowser:
         self.landing = "https://ok.com/done"
         self.wait_result = True
         self.outline = 'heading "Done"\nr2 button "Next"'
-        self.landed = None
         self.refs = Refs()
 
     @asynccontextmanager
@@ -70,7 +70,7 @@ class FakeBrowser:
 
     async def click(self, key):
         if getattr(self, "click_lands", False):  # like _settle after a navigation
-            self.landed = {"id": "t1", "context": "c1"}
+            landed.set({"id": "t1", "context": "c1"})
             return f"Clicked {key}. Page navigated to {self.landing}."
         return f"Clicked {key}."
 
@@ -534,9 +534,31 @@ async def test_a_click_that_loads_a_blocked_page_doesnt_show_it(env):
     assert "Next" not in out and "untrusted_web_content" not in out
     assert out.endswith("The page's outline isn't shown: mail.example.com isn't allowed (read_page asks the user).")
     assert answers == []  # the click happened; asking is read_page's job
-    assert server.browser.landed is not None
+    assert landed.get() is not None
     await server.press_key(keys="Enter")
-    assert server.browser.landed is None  # each call starts afresh
+    assert landed.get() is None  # each call starts afresh
+
+
+async def test_a_parallel_call_neither_loses_nor_gets_a_clicks_outline(env):
+    server.browser.click_lands = True
+    real_click, real_tabs = server.browser.click, server.browser.tabs
+    clicked, listing = asyncio.Event(), asyncio.Event()
+
+    async def click(key):
+        out = await real_click(key)  # the page has loaded
+        clicked.set()
+        await listing.wait()  # list_tabs starts while the click is still running...
+        return out
+
+    async def tabs(probe=True):
+        listing.set()
+        await clicked.wait()  # ...and ends after the click loaded its page
+        return await real_tabs(probe)
+
+    server.browser.click, server.browser.tabs = click, tabs
+    out, listed = await asyncio.gather(server.click(ref="r1"), server.list_tabs())
+    assert 'r2 button "Next"' in out
+    assert "Next" not in listed and "Tab t1" not in listed
 
 
 async def test_the_outline_is_dropped_if_the_page_moves_to_a_blocked_site_while_read(env):

@@ -5,7 +5,7 @@ import asyncio
 import pytest
 
 from zenpilot.bidi import BiDiError
-from zenpilot.browser import DIALOG_CHARS, NETWORK_LIMIT, Browser, BrowserError
+from zenpilot.browser import DIALOG_CHARS, NETWORK_LIMIT, Browser, BrowserError, landed
 from zenpilot.tree import Item, Ref
 
 
@@ -781,9 +781,10 @@ class SettleBrowser(FakeBrowser):
 @pytest.mark.parametrize("navigates", [True, False])
 async def test_an_input_action_that_loads_a_page_says_which_tab(navigates):
     b = SettleBrowser([ctx("a", "https://ok.com/next")], navigates)
+    landed.set(None)
     out = await b.press(await b.tab("t1"), "Enter")
     if navigates:
         assert out == "Pressed Enter. Page navigated to https://ok.com/next."
-        assert b.landed == {"id": "t1", "context": "a"}
+        assert landed.get() == {"id": "t1", "context": "a"}
     else:
-        assert b.landed is None
+        assert landed.get() is None
