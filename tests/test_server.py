@@ -969,6 +969,11 @@ async def test_click_passes_double_and_button_on(env):
     # Through MCP, as a client calls it.
     await server.mcp.call_tool("click", {"ref": "r1", "double": True, "button": "right"})
     assert server.browser.clicked == ("r1", True, "right")
+    # No middle click: on Linux it pastes the user's selected text, which the page could read.
+    del server.browser.clicked
+    with pytest.raises(server.ToolError, match="should be 'left' or 'right'"):
+        await server.mcp.call_tool("click", {"ref": "r1", "button": "middle"})
+    assert not hasattr(server.browser, "clicked")
 
 
 async def test_drag_checks_both_refs_sites_and_says_what_it_drags(env):

@@ -89,7 +89,8 @@ DOWNLOAD_WAIT = 3  # seconds an action waits for a download it started to finish
 BLOCKED_DOWNLOAD = "a file from a site that isn't allowed"  # in place of the name that site chose
 # Firefox 144 added downloadWillBegin and 145 downloadEnd; subscribing to an unknown event fails.
 DOWNLOAD_EVENTS = ["browsingContext.downloadWillBegin", "browsingContext.downloadEnd"]
-BUTTONS = {"left": 0, "middle": 1, "right": 2}
+# No middle button: on Linux it pastes the text the user last selected, and the page can read it.
+BUTTONS = {"left": 0, "right": 2}
 DRAG_STEPS = 4  # pointer moves between a drag's two ends
 DRAG_STEP_MS = 50  # per move: Firefox fires dragenter and dragover only for moves that take a while
 # Without this, Zen dismisses alert, confirm and prompt dialogs by itself, so clicking "Delete"
@@ -536,32 +537,6 @@ MENU_RESULT_JS = """() => {
   globalThis.zenpilotMenu = null;
   return s.own;
 }"""
-
-# Run in zenpilot's sandbox before a middle click, which on Linux pastes the text the user last
-# selected in any app (the primary selection) into the editable thing it lands on. Returns true when
-# the element, or what covers its center, is editable or a frame it can't see into: that click is
-# refused. Else it cancels paste events until PASTE_RESULT_JS, in case the page turns editable meanwhile.
-PASTE_GUARD_JS = """(el) => {
-  const r = el.getBoundingClientRect();
-  const at = el.getRootNode().elementFromPoint?.(r.left + r.width / 2, r.top + r.height / 2);
-  const editable = (n) => n && (n.isContentEditable || /^(input|textarea|iframe|frame|object|embed)$/i.test(n.tagName));
-  if (el.ownerDocument.designMode === "on" || editable(el) || editable(at)) return true;
-  if (globalThis.zenpilotPaste) removeEventListener("paste", globalThis.zenpilotPaste, true);
-  const h = globalThis.zenpilotPaste = (e) => { e.preventDefault(); e.stopImmediatePropagation(); };
-  addEventListener("paste", h, true);
-  // Gone soon even if a dialog keeps PASTE_RESULT_JS from running, so the user's own pastes work:
-  // page timers wait while a dialog is open, then run once it's answered.
-  setTimeout(() => {
-    removeEventListener("paste", h, true);
-    if (globalThis.zenpilotPaste === h) globalThis.zenpilotPaste = null;
-  }, 2000);
-  return false;
-}"""
-PASTE_RESULT_JS = """() => {
-  if (globalThis.zenpilotPaste) removeEventListener("paste", globalThis.zenpilotPaste, true);
-  globalThis.zenpilotPaste = null;
-}"""
-MIDDLE_PASTE = "Middle clicks aren't allowed on text fields: they can paste the user's selected text into the page."
 
 # Gets both ends of a drag on screen. Returns [status, how, source x, y, target x, y] with the
 # centers: status "ok", "stale" or "apart" (they don't fit on screen together); how "html" for an
@@ -2083,25 +2058,24 @@ class Browser:
         return "\nPage changes:\n" + untrusted("\n".join(lines), url)
 
     async def click(self, key: str, double: bool = False, button: str = "left") -> str:
+        if button not in BUTTONS:
+            raise BrowserError(f"button must be 'left' or 'right', not {button!r}.")
         ref, (_, _, cover), note = await self._target(key, self._prepare)
         verb = ("double-" if double else "") + ("" if button == "left" else f"{button}-") + "clicked"
         verb = verb.capitalize()  # "Clicked", "Double-clicked", "Right-clicked"
         result = f"{verb} {key}{note}."
-        guard, unguard = {"right": (MENU_GUARD_JS, MENU_RESULT_JS), "middle": (PASTE_GUARD_JS, PASTE_RESULT_JS)}.get(
-            button, (None, None)
-        )
-        if guard:
+        right = button == "right"
+        if right:
             if self._tab_dialogs(self.top_context(ref)):  # checked here too, so the guard isn't left behind
                 raise BrowserError(DIALOG_OPEN)
-            if await self.run(ref.context, guard, {"sharedId": ref.shared_id}, sandbox="zenpilot"):
-                raise BrowserError(MIDDLE_PASTE)  # only PASTE_GUARD_JS returns something
+            await self.run(ref.context, MENU_GUARD_JS, sandbox="zenpilot")
         try:
             nav = await self._settle(ref, lambda: self._click(ref, BUTTONS[button], double))
         finally:
             own_menu = None
-            if unguard and not self._tab_dialogs(self.top_context(ref)):  # a dialog blocks scripts
+            if right and not self._tab_dialogs(self.top_context(ref)):  # a dialog blocks scripts
                 with suppress(BrowserError, BiDiError):  # the page may have navigated away
-                    own_menu = await self.run(ref.context, unguard, sandbox="zenpilot")
+                    own_menu = await self.run(ref.context, MENU_RESULT_JS, sandbox="zenpilot")
         if cover and not (cover == "zenpilot-badge" and self._cleared):  # the badge got out of the way
             result += f" Note: its center was covered by <{cover}>, which received the click."
         if own_menu is False:

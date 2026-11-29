@@ -891,13 +891,12 @@ async def _ref_tab(key: str) -> dict:
 
 
 @tool(mutates=True)
-async def click(ref: str, double: bool = False, button: Literal["left", "middle", "right"] = "left") -> str:
+async def click(ref: str, double: bool = False, button: Literal["left", "right"] = "left") -> str:
     """Click an element by ref (from read_page) with a real mouse event.
 
     double=true double-clicks. button="right" right-clicks, for a page's own menu; Zen's menu stays closed.
-    button="middle" middle-clicks, which opens a link in a new tab. Reports what changed on the page:
-    + lines appeared (new controls get refs), - lines went away. It also says when a download starts
-    or finishes.
+    Reports what changed on the page: + lines appeared (new controls get refs), - lines went away.
+    It also says when a download starts or finishes.
     """
     await _check_ref(ref)
     return await browser.click(ref, double, button)

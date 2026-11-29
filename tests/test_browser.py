@@ -19,8 +19,6 @@ from zenpilot.browser import (
     MENU_GUARD_JS,
     MENU_RESULT_JS,
     NETWORK_LIMIT,
-    PASTE_GUARD_JS,
-    PASTE_RESULT_JS,
     PREPARE_JS,
     TAB_STATE_JS,
     Browser,
@@ -1524,19 +1522,11 @@ async def test_click_can_double_click_and_use_other_buttons():
     assert [a["type"] for a in b.actions[-1]] == ["pointerMove", "pointerDown", "pointerUp"]
     assert (await b.click(pay, double=True)).startswith(f"Double-clicked {pay}.")
     assert [a["type"] for a in b.actions[-1]][1:] == ["pointerDown", "pointerUp"] * 2
-    assert (await b.click(pay, button="middle")).startswith(f"Middle-clicked {pay}.")
-    assert {a.get("button") for a in b.actions[-1][1:]} == {1}
-    # Paste events stay canceled around it, in zenpilot's sandbox.
-    assert (PASTE_GUARD_JS, "zenpilot") in b.scripts and (PASTE_RESULT_JS, "zenpilot") in b.scripts
-
-
-async def test_a_middle_click_on_a_text_field_is_refused():
-    b = await input_browser()
-    b.answers[PASTE_GUARD_JS] = True  # the ref, or what covers it, is editable
-    with pytest.raises(BrowserError, match="paste the user's selected text"):
-        await b.click(b.ref_for(2), button="middle")
-    assert b.actions == []
-    assert all(fn != PASTE_RESULT_JS for fn, _ in b.scripts)  # nothing was set up to remove
+    actions = len(b.actions)
+    # No middle button: on Linux it pastes the user's selected text, which the page could read.
+    with pytest.raises(BrowserError, match="button must be 'left' or 'right'"):
+        await b.click(pay, button="middle")
+    assert len(b.actions) == actions
 
 
 async def test_a_right_click_keeps_zens_own_menu_closed_when_the_page_has_none():
@@ -1560,19 +1550,13 @@ async def test_click_guards_go_away_on_their_own_when_a_dialog_skips_their_remov
     b = await input_browser()
     pay = b.ref_for(2)
 
-    async def opens_dialog(ref, button, double):  # the page's auxclick or contextmenu handler
+    async def opens_dialog(ref, button, double):  # the page's contextmenu handler
         b._dialogs["a"] = confirm("a", "Sure?")
 
     b._click = opens_dialog
-    guards = [("middle", PASTE_GUARD_JS, PASTE_RESULT_JS), ("right", MENU_GUARD_JS, MENU_RESULT_JS)]
-    for button, guard, unguard in guards:
-        b.scripts.clear()
-        b._dialogs.pop("a", None)
-        assert "opened a dialog (confirm)" in await b.click(pay, button=button)
-        assert (guard, "zenpilot") in b.scripts and all(fn != unguard for fn, _ in b.scripts)
-    # So each guard removes itself: page timers wait for the dialog, then run.
-    assert 'removeEventListener("paste", h, true);\n    if (globalThis.zenpilotPaste === h)' in PASTE_GUARD_JS
-    assert "}, 2000);" in PASTE_GUARD_JS
+    assert "opened a dialog (confirm)" in await b.click(pay, button="right")
+    assert (MENU_GUARD_JS, "zenpilot") in b.scripts and all(fn != MENU_RESULT_JS for fn, _ in b.scripts)
+    # So the guard removes itself: page timers wait for the dialog, then run.
     assert "{once: true}" in MENU_GUARD_JS and 'removeEventListener("contextmenu", s.handler), 2000)' in MENU_GUARD_JS
 
 

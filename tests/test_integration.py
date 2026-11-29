@@ -1063,7 +1063,7 @@ async def test_drag_a_card_between_columns_and_a_slider(site, config):
         assert "slider:100" in await page_log(s)
 
 
-async def test_double_right_and_middle_clicks(site, config):
+async def test_double_and_right_clicks(site, config):
     async with zenpilot(config) as s, fixture_tab(s, f"{site}/extras.html"):
         page = await s.ok("read_page")
         assert "Double-clicked" in await s.ok("click", ref=ref(page, "button", "Double me"), double=True)
@@ -1071,9 +1071,11 @@ async def test_double_right_and_middle_clicks(site, config):
         assert "Zen's menu was kept closed" in right, right
         own = await s.ok("click", ref=ref(page, "button", "Own menu"), button="right")
         assert "Zen's menu" not in own
-        assert "Middle-clicked" in await s.ok("click", ref=ref(page, "button", "Middle me"), button="middle")
+        assert "should be 'left' or 'right'" in await s.err(
+            "click", ref=ref(page, "button", "Double me"), button="middle"
+        )
         log = await page_log(s)
-        for line in ["dblclick:true", "contextmenu:true:2", "own menu", "auxclick:1"]:
+        for line in ["dblclick:true", "contextmenu:true:2", "own menu"]:
             assert line in log, log
 
 
@@ -1098,27 +1100,14 @@ async def test_disabled_tools_are_hidden_from_the_list(site, config):
         config(read_only=False)
 
 
-async def test_a_middle_click_never_pastes_the_users_selection(site, config):
+async def test_the_menu_guard_doesnt_outlast_a_click_that_opens_a_dialog(site, config):
     async with zenpilot(config) as s, fixture_tab(s, f"{site}/extras.html"):
         page = await s.ok("read_page")
-        await s.ok("click", ref=ref(page, "button", "SECRETWORD"), double=True)  # selects the word, as a user might
-        refused = await s.err("click", ref=ref(page, "textbox", "Box"), button="middle")
-        assert "Middle clicks aren't allowed on text fields" in refused, refused
-        # Not editable when checked, editable by the time the click lands: the paste guard catches it.
-        await s.ok("click", ref=ref(page, "button", "Turns editable"), button="middle")
-        assert (await page_log(s)).count("SECRETWORD") == 1
-        assert "SECRETWORD" not in re.search(r".*textbox \"Box\".*", await s.ok("read_page")).group(0)
-
-
-async def test_guards_dont_outlast_a_click_that_opens_a_dialog(site, config):
-    async with zenpilot(config) as s, fixture_tab(s, f"{site}/extras.html"):
-        page = await s.ok("read_page")
-        for name, button in [("Middle alerts", "middle"), ("Right alerts", "right")]:
-            assert "opened a dialog (alert)" in await s.ok("click", ref=ref(page, "button", name), button=button)
-            await s.ok("handle_dialog")
-        await asyncio.sleep(2.5)  # the guards' own timers, which waited for the dialogs
+        assert "opened a dialog (alert)" in await s.ok("click", ref=ref(page, "button", "Right alerts"), button="right")
+        await s.ok("handle_dialog")
+        await asyncio.sleep(2.5)  # the guard's own timer, which waited for the dialog
         await s.ok("click", ref=ref(page, "button", "Check guards"))
-        assert "paste canceled:false menu canceled:false" in await page_log(s)
+        assert "menu canceled:false" in await page_log(s)
 
 
 async def test_a_download_a_declined_site_started_isnt_reported_later(site, config):
