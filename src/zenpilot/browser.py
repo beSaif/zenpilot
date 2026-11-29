@@ -960,8 +960,9 @@ class Browser:
                 await self.call("browsingContext.reload", {"context": context, "wait": "complete"})
                 loading = False
             else:
+                deadline = time.monotonic() + 30  # for the step and the load together, like navigate's
                 await self.call("browsingContext.traverseHistory", {"context": context, "delta": HISTORY_STEPS[where]})
-                loading = not await self._loaded(context)
+                loading = not await self._loaded(context, deadline - time.monotonic())
         except BrowserTimeout:
             loading = True
         except BiDiError as e:

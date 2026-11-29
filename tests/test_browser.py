@@ -1,9 +1,11 @@
 """Tab ids and refs across reconnects, with getTree and the page walker faked."""
 
 import asyncio
+from types import SimpleNamespace
 
 import pytest
 
+from zenpilot import browser as browser_module
 from zenpilot.bidi import BiDiError
 from zenpilot.browser import DIALOG_CHARS, NETWORK_LIMIT, Browser, BrowserError, landed
 from zenpilot.tree import Item, Ref
@@ -736,6 +738,26 @@ async def test_back_and_forward_step_through_history_and_wait_for_the_load():
     b.calls.clear()
     await b.go(tab, "forward")
     assert b.calls[0] == ("browsingContext.traverseHistory", {"context": "a", "delta": 1})
+
+
+async def test_the_step_and_the_load_share_one_time_limit(monkeypatch):
+    clock = [100.0]
+    monkeypatch.setattr(browser_module, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    b = HistoryBrowser([ctx("a", "https://ok.com/one")])
+    tab = await b.tab("t1")
+    step, waits = b.call, []
+
+    async def slow_step(method, params=None, timeout=30):
+        clock[0] += 25  # Zen took 25s to take the step
+        return await step(method, params, timeout)
+
+    async def loaded(context, timeout=30):
+        waits.append(timeout)
+        return True
+
+    b.call, b._loaded = slow_step, loaded
+    await b.go(tab, "back")
+    assert waits == [5]
 
 
 async def test_reload_waits_for_the_load_itself():
