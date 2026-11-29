@@ -144,12 +144,13 @@ async def _mark(context: str) -> None:
     on the tab it would act in, so its Resume button is there even after a reconnect.
     """
     _marked.set(context)
-    await browser.mark(context, _action())
     if _holds.get() and browser.paused:
+        await browser.mark(context)  # no new step yet: it may never happen
         if not await browser.hold_while_paused(PAUSE_WAIT_SECONDS):
             raise Blocked(PAUSED)
         if browser.stopped:  # pressed while paused
             await _after_stop(_cfg.get())
+    await browser.mark(context, _action())
 
 
 def tool(mutates: bool = False, redact: tuple[str, ...] = ()):
@@ -359,7 +360,14 @@ async def new_tab(url: str | None = None) -> str:
         check_url(url, _cfg.get())
     tab_id = await browser.new_tab()
     tab = await browser.tab(tab_id)
-    await _mark(tab["context"])
+    try:
+        await _mark(tab["context"])
+    except Blocked:  # paused or stopped before the page loaded: nothing was done, so no blank tab is left
+        try:
+            await browser.close_tab(tab)
+        except (BrowserError, BiDiError):
+            pass
+        raise
     arrival = ""
     if url:
         arrival = " " + await _arrival(*await browser.navigate(tab, url))

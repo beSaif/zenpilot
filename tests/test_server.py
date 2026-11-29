@@ -69,6 +69,9 @@ class FakeBrowser:
     async def new_tab(self):
         return "t1"
 
+    async def close_tab(self, tab):
+        self.closed = tab["id"]
+
     async def ref_url(self, key):
         return "https://ok.com/form"
 
@@ -190,6 +193,7 @@ async def test_pause_holds_actions_but_not_reading(env):
         await server.click(ref="r1")
     assert server.browser.held == server.PAUSE_WAIT_SECONDS
     assert records(config)[-1]["ok"] is False
+    assert server.browser.actions == [None]  # the badge's steps don't list a click that never happened
     with pytest.raises(server.ToolError, match="paused"):
         await server.navigate(url="https://ok.com/done")
     del server.browser.held
@@ -201,8 +205,10 @@ async def test_a_blank_new_tab_doesnt_wait_out_a_pause_but_loading_a_url_does(en
     server.browser.paused = True
     assert await server.new_tab() == "Opened tab t1."
     assert not hasattr(server.browser, "held")
+    assert not hasattr(server.browser, "closed")
     with pytest.raises(server.ToolError, match="paused"):
         await server.new_tab(url="https://ok.com/done")
+    assert server.browser.closed == "t1"  # nothing was done, so the blank tab doesn't stay open
 
 
 async def test_an_action_goes_on_once_the_user_resumes(env):
@@ -214,6 +220,8 @@ async def test_an_action_goes_on_once_the_user_resumes(env):
 
     server.browser.hold_while_paused = resumed
     assert await server.click(ref="r1") == "Clicked r1."
+    # The step is shown once it goes ahead.
+    assert server.browser.actions == [None, "Clicking \u201cApply\u201d", "Clicked \u201cApply\u201d"]
 
 
 async def test_stop_pressed_while_paused_refuses_the_waiting_action(env):
