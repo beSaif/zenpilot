@@ -266,8 +266,9 @@ def _without(lines: list[str], spans: list[tuple[int, int]], keep_first: bool) -
 
 def _user_js(profile: Path) -> tuple[list[str], list[tuple[int, int]], dict[str, str]]:
     """user.js as lines, the spans of zenpilot's blocks, and the prefs they set."""
-    try:
-        lines = (profile / "user.js").read_text().splitlines(keepends=True)
+    try:  # newline="" keeps a CRLF user.js as it is
+        with open(profile / "user.js", newline="") as f:
+            lines = f.read().splitlines(keepends=True)
     except FileNotFoundError:
         lines = []
     spans = _blocks(lines)
@@ -295,16 +296,17 @@ def ensure_prefs(profile: Path, wanted: list[tuple[str, str]]) -> list[str]:
     own |= dict(wanted)
     rest, at = _without(lines, spans, keep_first=True)
     later = dict(_PREF_RE.findall("".join(rest[at:])))
-    block = [f"{BLOCK_BEGIN}\n", "// Kept up to date by zenpilot. `zenpilot uninstall` removes it.\n"]
-    block += [*(f'user_pref("{k}", {v});\n' for k, v in own.items()), f"{BLOCK_END}\n"]
+    nl = "\r\n" if lines and lines[0].endswith("\r\n") else "\n"
+    block = [f"{BLOCK_BEGIN}{nl}", f"// Kept up to date by zenpilot. `zenpilot uninstall` removes it.{nl}"]
+    block += [*(f'user_pref("{k}", {v});{nl}' for k, v in own.items()), f"{BLOCK_END}{nl}"]
     if not spans or any(later.get(k, v) != v for k, v in wanted):
         # New, or a line further down would override what's wanted: it goes last, where it wins.
         if rest and not rest[-1].endswith("\n"):
-            rest[-1] += "\n"
-        block = ["\n", *block] if rest else block
+            rest[-1] += nl
+        block = [nl, *block] if rest else block
         at = len(rest)
     # Written in place rather than replaced, so a user.js that's a symlink stays one.
-    (profile / "user.js").write_text("".join(rest[:at] + block + rest[at:]))
+    (profile / "user.js").write_text("".join(rest[:at] + block + rest[at:]), newline="")
     return changed
 
 
@@ -315,7 +317,7 @@ def remove_prefs(profile: Path) -> dict[str, str]:
         return {}
     rest = "".join(_without(lines, spans, keep_first=False)[0])
     if rest.strip():
-        (profile / "user.js").write_text(rest)
+        (profile / "user.js").write_text(rest, newline="")
     else:  # only zenpilot ever wrote to it
         (profile / "user.js").unlink()
     return own

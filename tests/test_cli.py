@@ -105,6 +105,16 @@ def test_ensure_prefs_merges_old_unmarked_blocks(tmp_path):
     )
 
 
+def test_user_js_with_windows_line_endings_keeps_them(tmp_path):
+    mine = b'// mine\r\nuser_pref("a.b", 1);\r\n'
+    (tmp_path / "user.js").write_bytes(mine)
+    zen.ensure_prefs(tmp_path, [zen.SAFE_PREF, zen.WELCOME_PREF])
+    assert (tmp_path / "user.js").read_bytes() == mine + b"\r\n" + BLOCK.replace("\n", "\r\n").encode()
+    assert zen.ensure_prefs(tmp_path, [zen.SAFE_PREF]) == []
+    zen.remove_prefs(tmp_path)
+    assert (tmp_path / "user.js").read_bytes() == mine
+
+
 def test_a_stray_begin_line_never_swallows_the_users_prefs(tmp_path):
     text = '// zenpilot begin\nuser_pref("a.b", 1);\n// a note\nuser_pref("c.d", 2);\nfoo();\n'
     (tmp_path / "user.js").write_text(text)
