@@ -197,13 +197,16 @@ SET_VALUE_JS = """(el, v) => {
 }"""
 
 # The text of one element, or else of the page's main part, from offset: [title, length, text, end].
-# null if the element is gone. Offsets count UTF-16 units, as JS does, and don't split an emoji.
+# null if the element is gone, "hidden" if it isn't shown (its innerText would then be all of its
+# text, shown or not). Offsets count UTF-16 units, as JS does, and don't split an emoji.
 GET_TEXT_JS = """(max, offset, el) => {
   if (el && !el.isConnected) return null;
+  if (el && !el.checkVisibility() && getComputedStyle(el).display !== "contents") return "hidden";
   const articles = document.querySelectorAll("article");
   const root = el || document.querySelector("main, [role=main]") ||
     (articles.length === 1 ? articles[0] : document.body);
   const text = (root?.innerText || "").replace(/[ \\t]+\\n/g, "\\n").replace(/\\n{3,}/g, "\\n\\n").trim();
+  if (offset > 0 && /[\\uDC00-\\uDFFF]/.test(text[offset] || "")) offset++;  // not half an emoji
   let end = Math.min(offset + max, text.length);
   if (end > offset + 1 && end < text.length && /[\\uD800-\\uDBFF]/.test(text[end - 1])) end--;
   return [document.title, text.length, text.slice(offset, end), end];
@@ -1136,6 +1139,8 @@ class Browser:
                     raise
                 if got is None:
                     raise _stale(key)
+                if got == "hidden":
+                    raise StaleRef(f"Ref {key} is no longer visible. Call read_page again.")
                 return got
 
             _, (title, length, text, end), found = await self._target(key, read)

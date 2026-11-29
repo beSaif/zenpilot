@@ -295,6 +295,8 @@ class TextBrowser(FakeBrowser):
 
     async def run(self, context, fn, max_chars, offset, el, timeout=15):
         text = self.texts.get(el["sharedId"]) if el else self.text
+        if text == "hidden":
+            return text
         end = min(offset + max_chars, len(text or ""))
         return None if text is None else ["Shop", len(text), text[offset:end], end]
 
@@ -322,6 +324,9 @@ async def test_get_text_of_a_ref():
     assert text.endswith(f"\n[more: get_text(ref={key}, offset=200); 220 characters in all]")
     b.texts = {"rv": None}  # gone from the page
     with pytest.raises(BrowserError, match="stale"):
+        await b.get_text(tab, 100, 0, key)
+    b.texts = {"rv": "hidden"}  # its innerText would be all of its text, shown or not
+    with pytest.raises(BrowserError, match="no longer visible"):
         await b.get_text(tab, 100, 0, key)
 
 
