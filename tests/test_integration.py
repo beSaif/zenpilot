@@ -289,6 +289,26 @@ async def test_navigation_and_new_tab_reporting(site, config):
         assert "submit:Grace" in await page_log(s)
 
 
+async def test_page_loads_return_the_outline(site, config):
+    async with zenpilot(config) as s:
+        opened = await s.ok("new_tab", url=f"{site}/index.html")
+        tab = re.search(r"Opened tab (t\d+)", opened).group(1)
+        try:
+            assert f'Now at {site}/index.html.\nTab {tab}\n<untrusted_web_content source="{site}/index.html">' in opened
+            second = ref(opened, "link", "Second page")  # its refs work without read_page
+            clicked = await s.ok("click", ref=second)
+            assert f"Page navigated to {site}/page2.html.\nTab {tab}\n<untrusted_web_content" in clicked
+            assert "You navigated here." in clicked
+            back = await s.ok("click", ref=ref(clicked, "link", "Back"))
+            assert ref(back, "link", "Second page")
+
+            loaded = await s.ok("navigate", url=f"{site}/page2.html")
+            assert loaded.startswith(f"Now at {site}/page2.html.\nTab {tab}\n") and "You navigated here." in loaded
+            assert await s.ok("navigate", url=f"{site}/page2.html", outline=False) == f"Now at {site}/page2.html."
+        finally:
+            await s.call("close_tab", tab_id=tab)
+
+
 async def test_scroll(site, config):
     async with zenpilot(config) as s, fixture_tab(s, f"{site}/index.html"):
         # Smooth scrolling must have settled before the position is reported.

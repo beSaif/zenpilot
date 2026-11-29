@@ -411,6 +411,7 @@ class Browser:
         self._badges: set[str] = set()  # contexts showing the badge
         self._acted = 0.0  # when the last input action ended
         self._busy_input = False  # an input action is running
+        self.landed: dict | None = None  # the tab ({"id", "context"}) an input action just loaded a page in
         self.stopped = False  # the user pressed Stop on the badge
         self._console: dict[str, deque] = {}  # context -> its latest console messages and errors
         self._dialogs: dict[str, dict] = {}  # context -> the dialog open in it (userPromptOpened's params)
@@ -1223,6 +1224,7 @@ class Browser:
                 try:
                     await asyncio.wait_for(loaded, 15)
                     notes.append(f"Page navigated to {await self.url_of(top)}")
+                    self.landed = {"id": ref.tab, "context": top}
                 except TimeoutError:
                     notes.append("A navigation started and is still loading")
             if created.done() and not created.exception():

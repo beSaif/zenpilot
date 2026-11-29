@@ -9,6 +9,7 @@ import pytest
 from zenpilot import server
 from zenpilot.browser import Browser
 from zenpilot.safety import Config
+from zenpilot.tree import Ref, Refs
 
 
 class FakeBrowser:
@@ -22,6 +23,9 @@ class FakeBrowser:
         ]
         self.landing = "https://ok.com/done"
         self.wait_result = True
+        self.outline = 'heading "Done"\nr2 button "Next"'
+        self.landed = None
+        self.refs = Refs()
 
     @asynccontextmanager
     async def session(self, port):
@@ -65,6 +69,9 @@ class FakeBrowser:
         return "https://ok.com/form"
 
     async def click(self, key):
+        if getattr(self, "click_lands", False):  # like _settle after a navigation
+            self.landed = {"id": "t1", "context": "c1"}
+            return f"Clicked {key}. Page navigated to {self.landing}."
         return f"Clicked {key}."
 
     async def hover(self, key):
@@ -84,8 +91,18 @@ class FakeBrowser:
     async def navigate(self, tab, url):
         return self.landing, False
 
+    async def new_tab(self):
+        return "t1"
+
+    async def url_of(self, context):
+        return self.landing  # the page the tab shows now
+
     async def read_page(self, tab, frame_allowed, query=""):
-        return 'r1 button "Save"' if "save" in query.lower() else ""
+        if query:
+            return 'r1 button "Save"' if "save" in query.lower() else ""
+        if moved := getattr(self, "moves_to", None):  # the page goes elsewhere while it's read
+            self.landing = moved
+        return self.outline
 
     async def dialog_note(self, context):
         return ""
@@ -141,7 +158,9 @@ async def test_redirect_to_a_blocked_site_asks_the_user(env):
     config, answers = env
     server.browser.landing = "https://wayf.switch.ch/login"
     answers.append("Allow for 12 Hours")
-    assert await server.navigate(url="https://ok.com/login") == "Now at https://wayf.switch.ch/login."
+    out = await server.navigate(url="https://ok.com/login")
+    assert out.startswith("Now at https://wayf.switch.ch/login.\nTab t1\n")
+    assert '<untrusted_web_content source="https://wayf.switch.ch/login">' in out  # allowed now, so shown
     assert records(config)[-1]["ok"] is True
 
     server.browser.landing = "https://idp.evil.com/"
@@ -477,3 +496,67 @@ async def test_screenshot_of_a_ref_on_a_blocked_site_is_refused(env):
 
 async def _async(value):
     return value
+
+
+async def test_navigate_returns_the_fenced_outline_unless_told_not_to(env):
+    out = await server.navigate(url="https://ok.com/done")
+    assert out.startswith('Now at https://ok.com/done.\nTab t1\n<untrusted_web_content source="https://ok.com/done">')
+    assert 'heading "Done"\nr2 button "Next"' in out and "untrusted data" in out
+    assert await server.navigate(url="https://ok.com/done", outline=False) == "Now at https://ok.com/done."
+
+
+async def test_new_tab_returns_the_outline_of_its_page(env):
+    out = await server.new_tab(url="https://ok.com/done")
+    assert out.startswith("Opened tab t1. Now at https://ok.com/done.\nTab t1\n<untrusted_web_content")
+    assert (
+        await server.new_tab(url="https://ok.com/done", outline=False) == "Opened tab t1. Now at https://ok.com/done."
+    )
+
+
+async def test_a_click_that_loads_a_page_returns_its_outline(env):
+    out = await server.click(ref="r1")
+    assert out == "Clicked r1."  # no navigation: page changes are the browser's to report
+    server.browser.click_lands = True
+    out = await server.click(ref="r1")
+    assert out.startswith("Clicked r1. Page navigated to https://ok.com/done.\nTab t1\n<untrusted_web_content")
+    assert 'r2 button "Next"' in out
+
+
+async def test_a_click_that_loads_a_blocked_page_doesnt_show_it(env):
+    config, answers = env
+    server.browser.click_lands = True
+    server.browser.landing = "https://mail.example.com/inbox"
+    out = await server.click(ref="r1")
+    assert "Next" not in out and "untrusted_web_content" not in out
+    assert out.endswith("The page's outline isn't shown: mail.example.com isn't allowed (read_page asks the user).")
+    assert answers == []  # the click happened; asking is read_page's job
+    assert server.browser.landed is not None
+    await server.press_key(keys="Enter")
+    assert server.browser.landed is None  # each call starts afresh
+
+
+async def test_the_outline_is_dropped_if_the_page_moves_to_a_blocked_site_while_read(env):
+    config, _ = env
+    config.prompts = False
+    server.browser.moves_to = "https://mail.example.com/"
+    server.browser.refs.add(Ref("t1", "c1", "n1"))
+    out = await server.navigate(url="https://ok.com/done")
+    assert "Next" not in out and "isn't allowed (ask the user to allow it)." in out
+    assert server.browser.refs.get("r1") is None  # refs from that read are gone too
+
+
+async def test_a_long_outline_is_cut_with_a_note(env):
+    server.browser.outline = "\n".join(f'r{i} button "Item {i}"' for i in range(1000))
+    out = await server.navigate(url="https://ok.com/done")
+    fenced = out[out.index("<untrusted_web_content") : out.index("</untrusted_web_content>")]
+    assert server.OUTLINE_CHARS - 50 < len(fenced) < server.OUTLINE_CHARS + 200
+    assert fenced.rstrip().endswith('"\n[truncated: page has more elements than fit; read_page shows more]')
+
+
+async def test_a_page_that_cant_be_read_doesnt_fail_the_navigation(env):
+    async def fails(tab, frame_allowed, query=""):
+        raise server.BrowserError("Script error in page")
+
+    server.browser.read_page = fails
+    out = await server.navigate(url="https://ok.com/done")
+    assert out == "Now at https://ok.com/done.\nCouldn't read the new page. Call read_page to see it."

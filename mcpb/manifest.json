@@ -34,7 +34,7 @@
     },
     {
       "name": "new_tab",
-      "description": "Open a new tab (it becomes active), optionally loading url."
+      "description": "Open a new tab (it becomes active), optionally loading url. Returns the page's outline, like navigate."
     },
     {
       "name": "switch_tab",
@@ -46,7 +46,7 @@
     },
     {
       "name": "navigate",
-      "description": "Load url in a tab and wait for the page to finish loading."
+      "description": "Load url in a tab. Waits for the page and returns its outline, so you don't need read_page next."
     },
     {
       "name": "read_page",

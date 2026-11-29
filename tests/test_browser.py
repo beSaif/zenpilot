@@ -758,3 +758,32 @@ async def test_a_page_still_loading_after_the_step_is_reported():
     b.calls.clear()
     assert await b.go(tab, "back") == ("https://ok.com/one", True)
     assert [m for m, _ in b.calls] == ["browsingContext.traverseHistory"]
+
+
+class SettleBrowser(FakeBrowser):
+    """Fires navigationStarted and load (when navigates) for _settle, and takes key presses."""
+
+    def __init__(self, contexts, navigates):
+        super().__init__(contexts)
+        self.navigates = navigates
+        self._bidi = self
+
+    def expect(self, method, predicate=None):
+        fut = asyncio.get_running_loop().create_future()
+        if self.navigates and method in ("browsingContext.navigationStarted", "browsingContext.load"):
+            fut.set_result({"context": "a"})
+        return fut
+
+    async def _keys(self, ref, keys):
+        pass
+
+
+@pytest.mark.parametrize("navigates", [True, False])
+async def test_an_input_action_that_loads_a_page_says_which_tab(navigates):
+    b = SettleBrowser([ctx("a", "https://ok.com/next")], navigates)
+    out = await b.press(await b.tab("t1"), "Enter")
+    if navigates:
+        assert out == "Pressed Enter. Page navigated to https://ok.com/next."
+        assert b.landed == {"id": "t1", "context": "a"}
+    else:
+        assert b.landed is None
