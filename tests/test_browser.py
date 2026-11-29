@@ -1,6 +1,7 @@
 """Tab ids and refs across reconnects, with getTree and the page walker faked."""
 
 import asyncio
+import time
 
 import pytest
 
@@ -166,38 +167,314 @@ async def test_find_lists_only_matching_controls_with_usable_refs():
     assert await b.read_page(await b.tab("t1"), lambda url: None, "checkout") == ""
 
 
-async def test_stop_on_the_badge_is_the_users_not_zenpilots_click():
-    b = FakeBrowser([])
-    stop = {"channel": "zenpilot", "data": {"type": "string", "value": "stop"}}
-    b._busy_input = True  # zenpilot's own click landed on the badge
-    b._on_message(stop)
+class BadgeBrowser(FakeBrowser):
+    """Records what the badge shows instead of calling Zen."""
+
+    connected = True
+
+    def __init__(self):
+        super().__init__([])
+        self.shown: list[tuple] = []
+
+    async def _badge(self, context, state, action=None):
+        self.shown.append((context, state, action))
+
+    async def connect(self, port):
+        pass
+
+    def press(self, button, at=None):
+        self._on_message({"channel": "zenpilot", "data": _value([button, at])})
+
+    async def settled(self):
+        await asyncio.sleep(0)  # a press shows on the badge from a task
+        return self.shown[-1][1:]
+
+    def end_timers(self):
+        self._waiting_timer.cancel()
+        self._idle_timer.cancel()
+
+
+def _value(v):
+    """A BiDi RemoteValue, as script.message sends it."""
+    if v is None:
+        return {"type": "null"}
+    if isinstance(v, list):
+        return {"type": "array", "value": [_value(x) for x in v]}
+    if isinstance(v, str):
+        return {"type": "string", "value": v}
+    return {"type": "number", "value": v}
+
+
+async def test_stop_and_pause_buttons_change_the_badge():
+    b = BadgeBrowser()
+    await b.mark("c1", "Clicking “Pay”")
+    assert b.shown[-1] == ("c1", "on", "Clicking “Pay”")
+    b.press("pause", [10, 700, 110, 900])
+    assert b.paused and await b.settled() == ("paused", "Claude waits until you resume.")
+    b.press("resume", [10, 700, 110, 900])
+    assert not b.paused and (await b.settled())[0] == "on"
+    b.press("pause", None)  # from the keyboard
+    b.press("stop", None)
+    assert b.stopped and not b.paused
+    assert await b.settled() == ("stopped", "Tell Claude what to do next in the Claude app.")
+    b.press("resume")  # no Resume button once stopped
+    assert b.stopped and not b.paused
+    b.press("dismiss")
+    assert (await b.settled())[0] == "off"
+    count = len(b.shown)
+    b._on_message({"channel": "zenpilot", "data": _value("stop")})  # not a button message
+    b._on_message({"channel": "other", "data": _value(["stop", None])})
+    b.press("explode")
+    b.press("stop", ["x"])  # malformed: still the user's press
+    await asyncio.sleep(0)
+    assert len(b.shown) == count + 1 and b.shown[-1][1] == "stopped"  # a new Stop shows it again
+
+
+async def test_zenpilots_own_click_on_the_badge_isnt_the_users():
+    b = BadgeBrowser()
+    b._input = (False, [40, 760, 140, 960], True)  # a click in the top frame at 40,760
+    b._busy_input = True
+    b.press("stop", [41, 760, 141, 960])
     assert not b.stopped
-    b._busy_input = False
-    b._on_message({"channel": "other", "data": {"type": "string", "value": "stop"}})
+    b._busy_input, b._acted = False, time.monotonic()  # it just ended
+    b.press("stop", [40, 761, 140, 961])
     assert not b.stopped
-    b._on_message(stop)
+    b.press("stop", [300, 760, 400, 960])  # the user's, somewhere else on the badge, even right after
     assert b.stopped
 
 
-async def test_the_badge_says_claude_may_be_waiting_between_calls(monkeypatch):
-    b = FakeBrowser([])
-    shown = []
+async def test_a_click_in_a_frame_is_matched_on_the_screen():
+    b = BadgeBrowser()
+    b._input, b._busy_input = (False, [20, 30, 140, 960], False), True  # frame viewport point, screen point
+    b.press("pause", [140, 760, 140, 960])
+    assert not b.paused
+    b.press("pause", [20, 30, 500, 500])  # same viewport numbers, but elsewhere on the screen
+    assert b.paused
 
-    async def badge(context, state, action=None):
-        shown.append(state)
 
-    monkeypatch.setattr(b, "_badge", badge)
-    monkeypatch.setattr(Browser, "connected", True)
-    b._badges.add("c1")
+async def test_a_click_point_zenpilot_couldnt_tell_never_hides_a_press():
+    b = BadgeBrowser()
+    b._input, b._busy_input = (False, [20, 30, None, None], False), True  # in a frame, no screen point
+    b.press("stop", [20, 30, None, None])
+    assert b.stopped
+
+
+async def test_enter_on_a_focused_badge_button_is_the_users_unless_zenpilot_was_pressing_keys():
+    b = BadgeBrowser()
+    b._input, b._busy_input = (True, None, True), True  # zenpilot is pressing keys
+    b.press("stop", None)
+    assert not b.stopped
+    b._input = (False, [40, 760, None, None], True)  # zenpilot is clicking
+    b.press("stop", None)
+    assert b.stopped
+
+
+async def test_no_press_is_dropped_long_after_zenpilots_click():
+    b = BadgeBrowser()
+    b._input, b._acted = (False, [40, 760, 140, 960], True), time.monotonic() - 2
+    b.press("stop", [40, 760, 140, 960])
+    assert b.stopped
+
+
+async def test_stop_during_a_call_says_stopping_until_the_call_ends():
+    b = BadgeBrowser()
+    async with b.session(9222):
+        await b.mark("c1", "Clicking “Pay”")
+        b.press("stop", [1, 2, 3, 4])
+        assert await b.settled() == ("stopping", "Stopping after this step…")
+        await b.mark("c1", "Clicked “Pay”")
+        assert b.shown[-1][1] == "stopping"
+    assert b.shown[-1][1:] == ("stopped", "Tell Claude what to do next in the Claude app.")
+    b.end_timers()
+
+
+async def test_pause_during_a_call_says_pausing_then_paused():
+    b = BadgeBrowser()
+    async with b.session(9222):
+        await b.mark("c1", "Typing in “Email”")
+        b.press("pause", [1, 2, 3, 4])
+        assert (await b.settled())[0] == "pausing"
+    assert b.shown[-1][1] == "paused"
+    b.end_timers()
+
+
+async def test_a_call_waiting_out_the_pause_shows_paused_and_goes_on_after_resume():
+    b = BadgeBrowser()
+    b._badge_tab, b.paused = "c1", True
+    async with b.session(9222):
+        hold = asyncio.ensure_future(b.hold_while_paused(5))
+        await asyncio.sleep(0.01)
+        b.press("pause", [1, 2, 3, 4])  # again, while waiting: still Paused, not Pausing
+        assert (await b.settled())[0] == "paused"
+        b.press("resume", [1, 2, 3, 4])
+        assert await hold
+        assert b._holding == 0
+    b.end_timers()
+
+
+async def test_hold_while_paused_gives_up_or_ends_on_stop(monkeypatch):
+    monkeypatch.setattr("zenpilot.browser.WAIT_POLL_SECONDS", 0.01)
+    b = BadgeBrowser()
+    assert await b.hold_while_paused(0.05)  # not paused
+    b.paused = True
+    assert not await b.hold_while_paused(0.05)
+    b.stopped = True
+    assert await b.hold_while_paused(0.05)
+
+
+async def test_only_the_tab_claude_works_in_has_the_badge():
+    b = BadgeBrowser()
+    await b.mark("c1", "Reading the page")
+    await b.mark("c2", "Clicking “Next”")
+    assert b.shown[-2:] == [("c1", "off", None), ("c2", "on", "Clicking “Next”")]
+    await b.mark("c2", "Clicked “Next”")
+    assert b.shown[-1][0] == "c2" and len(b.shown) == 4  # no "off" for the same tab
+    b.call = lambda method, params=None, timeout=30: asyncio.sleep(0)
+    await b.close_tab({"id": "t2", "context": "c2"})
+    assert b._badge_tab is None
+
+
+async def test_closing_removes_the_badge_and_saves_the_tabs():
+    from zenpilot.safety import load_state
+
+    class Bidi:
+        connected = True
+
+        async def close(self):
+            pass
+
+    for badge in (None, "a"):
+        b = BadgeBrowser()
+        b.contexts = [ctx("a", f"https://x.com/{badge}")]
+        b._bidi, b._badge_tab = Bidi(), badge
+        await b.close()
+        assert b.shown == ([("a", "off", None)] if badge else [])
+        assert load_state("tabs-9222")["tabs"] == [["t1", f"https://x.com/{badge}"]]
+
+
+async def test_the_badge_lists_the_last_five_steps():
+    b = BadgeBrowser()
+    for n in range(7):
+        b._new_step = True  # what each tool call's session does
+        await b.mark("c1", f"Clicking {n}")
+        await b.mark("c1", None)  # a screenshot puts the badge back without new words
+        await b.mark("c1", f"Clicked {n}")
+    assert list(b._steps) == [f"Clicked {n}" for n in range(2, 7)]
+    b._new_step = True
+    await b.mark("c1", "")  # a tool with no words for the badge isn't a step
+    assert list(b._steps)[-1] == "Clicked 6" and b.shown[-1][2] == "Using this tab"
+
+
+async def test_needs_you_shows_over_any_state_and_goes_back():
+    b = BadgeBrowser()
+    await b.mark("c1", "Opening example.com")
+    await b.show_needs("Allow example.com? Answer the zenpilot popup.")
+    assert b.shown[-1] == ("c1", "needs", "Allow example.com? Answer the zenpilot popup.")
+    await b.show_needs(None)
+    assert b.shown[-1] == ("c1", "on", "Opening example.com")
+    b.stopped = True
+    await b.show_needs("Let zenpilot continue? Answer the zenpilot popup.")
+    assert b.shown[-1][1] == "needs"
+    await b.show_needs(None)
+    assert b.shown[-1][1] == "stopped"
+
+
+async def test_needs_you_is_a_no_op_without_a_badge_or_connection(monkeypatch):
+    b = BadgeBrowser()
+    await b.show_needs("Allow example.com?")
+    assert b.shown == []
+    b._badge_tab = "c1"
+    monkeypatch.setattr(BadgeBrowser, "connected", False)
+    await b.show_needs("Allow example.com?")
+    assert b.shown == []
+
+
+async def test_the_badge_says_claude_is_idle_between_calls():
+    b = BadgeBrowser()
+    await b.mark("c1", "Read the page")
     b._busy = 1  # a tool call is running
     await b._show_waiting()
-    assert shown == []
+    assert b.shown[-1][1] == "on"
     b._busy = 0
     await b._show_waiting()
-    assert shown == ["waiting"]
-    b.stopped = True  # Stopped stays on the badge
+    assert b.shown[-1][1:] == ("waiting", "If Claude asked you something, answer in the Claude app.")
+    b.paused = True  # Paused stays on the badge
     await b._show_waiting()
-    assert shown == ["waiting"]
+    assert b.shown[-1][1] == "paused"
+    b.paused, b.stopped = False, True  # so does Stopped
+    await b._show_waiting()
+    assert b.shown[-1][1] == "stopped"
+    async with b.session(9222):  # the next call isn't idle
+        b.stopped = False
+        await b.mark("c1", "Reading the page")
+        assert b.shown[-1][1] == "on"
+    b.end_timers()
+
+
+async def test_a_page_loading_in_claudes_tab_gets_the_badge_back():
+    b = BadgeBrowser()
+    await b.mark("c1", "Opened example.com")
+    b.paused = True
+    b._on_load({"context": "c2"})
+    b._on_load({"context": "c1"})
+    await asyncio.sleep(0)
+    assert b.shown[-1][:2] == ("c1", "paused") and len(b.shown) == 2
+
+
+async def test_a_click_under_the_badge_hides_it_for_the_click(monkeypatch):
+    b = BadgeBrowser()
+    b._badge_tab = "a"
+    calls = []
+
+    async def sandboxed(context, fn, *args):
+        calls.append((context, args))
+        return [40, 760, 140, 960] if args[0] == {"sharedId": "n1"} else True
+
+    async def actions(ref, actions, point=None):
+        b.acted_at = point
+
+    monkeypatch.setattr(b, "_sandboxed", sandboxed)
+    monkeypatch.setattr(b, "_actions", actions)
+    await b._click(Ref("t1", "a", "n1", 'button "Accept"'))
+    assert calls[1] == ("a", (40, 760, False))  # the top frame compares viewport points
+    assert b.acted_at == [40, 760, 140, 960]
+    assert b.shown[-1][:2] == ("a", "on")  # shown again after the click
+    calls.clear()
+    b._contexts["t1"] = "a"  # the ref is in a frame of tab t1
+    await b._click(Ref("t1", "f", "n1", 'button "Accept"'))
+    assert calls[1] == ("a", (140, 960, True))  # a frame's click is placed on the screen
+
+
+@pytest.mark.parametrize(("cleared", "noted"), [(True, False), (False, True)])
+async def test_a_click_the_badge_moved_out_of_the_way_for_isnt_noted_as_covered(monkeypatch, cleared, noted):
+    b = BadgeBrowser()
+    ref = Ref("t1", "a", "n1", 'button "Accept"')
+
+    async def target(key, check):
+        return ref, ("BUTTON", "", "zenpilot-badge"), ""
+
+    async def settle(ref, action):
+        await action()
+        return ""
+
+    async def click(ref):
+        b._cleared = cleared
+
+    async def changes(ref):
+        return ""
+
+    for name, fn in {"_target": target, "_settle": settle, "_click": click, "_changes": changes}.items():
+        monkeypatch.setattr(b, name, fn)
+    assert ("covered by <zenpilot-badge>" in await b.click("r1")) is noted
+
+
+def test_arg_passes_lists_as_arrays():
+    from zenpilot.browser import _arg
+
+    assert _arg(["a", 1]) == {
+        "type": "array",
+        "value": [{"type": "string", "value": "a"}, {"type": "number", "value": 1}],
+    }
 
 
 def test_parse_keys_names_chords_and_plus():

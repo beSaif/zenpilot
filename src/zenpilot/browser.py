@@ -60,7 +60,8 @@ WAIT_POLL_SECONDS = 0.25
 # several Claude Code sessions take turns. Zen renames every tab and node in a new
 # session, so tabs get their old ids back by URL, and refs are found again by role and name.
 IDLE_RELEASE_SECONDS = 120
-WAITING_SECONDS = 8  # with no tool call for this long, the badge says Claude may be waiting for the user
+WAITING_SECONDS = 8  # with no tool call for this long, the badge says Claude is idle
+STEPS = 5  # recent actions the badge lists when its text is clicked
 READ_RETRIES = 3  # extra read_page attempts, 0.5s apart, while the page is near-empty
 CONSOLE_LIMIT = 200  # console entries kept per tab
 CONSOLE_CHARS = 2000  # of one entry's text or URL; pages can log strings of any size
@@ -77,13 +78,17 @@ CAPABILITIES = {
 }
 
 # The badge (zenpilot's logo and name, so it isn't taken for Claude's own browser extension,
-# and a Stop button) and a glow around the page in the logo's orange.
-# It runs in a sandbox, so the page's scripts can't reach it or fake its button, and sits in
+# with Pause and Stop buttons) and a glow and ring around the page in the logo's orange.
+# It runs in a sandbox, so the page's scripts can't reach it or fake its buttons, and sits in
 # a closed shadow root outside <body>, so read_page and get_text don't see it.
 # The host gets the top z-index itself: as a fixed element it's a stacking context, so the
 # z-indexes inside only order its own children, and a page's sticky header would cover the glow.
-# state: "on", "waiting" (no tool call for a while), "stopped", "hidden" (for screenshots) or "off".
-BADGE_JS = """(state, send, action) => {
+# state: "on", "waiting" (no tool call for a while), "paused", "pausing" and "stopping" (the user
+# pressed the button during an action), "stopped", "needs" (an OS popup waits for the user),
+# "hidden" (for screenshots) or "off". text is the second line; steps the recent actions.
+# A button sends [name, where it was clicked] (null from the keyboard), so zenpilot can tell
+# the user's click from its own synthetic one landing on the badge.
+BADGE_JS = """(state, send, text, steps) => {
   let b = globalThis.zenpilotBadge;
   if (state === "off") { b?.host.remove(); globalThis.zenpilotBadge = null; return; }
   if (!b) {
@@ -91,47 +96,125 @@ BADGE_JS = """(state, send, action) => {
     const root = host.attachShadow({mode: "closed"});
     root.innerHTML = `<style>
       :host { all: initial !important; display: block !important; position: fixed !important;
-        z-index: 2147483647 !important; width: 0; height: 0; }
+        z-index: 2147483647 !important; width: 0; height: 0; --accent: 232, 96, 60; }
       :host([hidden]) { display: none !important; }
-      .edge { position: fixed; inset: 0; pointer-events: none; z-index: 2147483646;
-        box-shadow: inset 0 0 4px 1px rgba(232, 96, 60, .9), inset 0 0 16px 3px rgba(232, 96, 60, .5),
-          inset 0 0 44px 8px rgba(232, 96, 60, .22);
-        animation: breathe 3s ease-in-out infinite; }
-      .pill { position: fixed; left: 12px; bottom: 12px; z-index: 2147483647; display: flex;
-        align-items: center; gap: 8px; padding: 5px 5px 5px 11px; border-radius: 999px;
-        background: rgba(30, 30, 32, .94); color: #fff; box-shadow: 0 2px 12px rgba(0, 0, 0, .3);
-        font: 500 12px/1.2 -apple-system, BlinkMacSystemFont, system-ui, sans-serif; }
-      svg { width: 16px; height: 16px; flex: none; margin-left: -3px; }
+      .pill { --word: #ffa585; position: fixed; left: 12px; bottom: 12px;
+        z-index: 2147483647; box-sizing: border-box; max-width: min(380px, calc(100vw - 24px));
+        padding: 6px 6px 6px 12px; border-radius: 18px; background: rgba(24, 24, 27, .96); color: #fff;
+        box-shadow: 0 0 0 1px rgba(255, 255, 255, .14), 0 4px 16px rgba(0, 0, 0, .35);
+        font: 400 12px/16px -apple-system, BlinkMacSystemFont, system-ui, sans-serif; }
+      .row { display: flex; align-items: center; gap: 6px; }
+      .info { flex: 1; min-width: 0; }
+      .head { display: flex; align-items: center; gap: 5px; white-space: nowrap; }
+      svg { width: 14px; height: 14px; flex: none; }
       b { font-weight: 700; }
-      .text { opacity: .8; max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-      .text:empty { display: none; }
-      .stopped { padding-right: 12px; }
-      .stopped svg { filter: grayscale(1); opacity: .7; }
-      .stopped ~ .edge, .stopped button { display: none; }
-      .waiting ~ .edge { animation: none; opacity: .45; }
-      button { all: unset; cursor: pointer; padding: 4px 10px; border-radius: 999px;
-        background: rgba(255, 255, 255, .14); font-weight: 600; }
-      button:hover { background: rgba(255, 255, 255, .24); }
-      button:focus-visible { outline: 2px solid #e8603c; }
-      @keyframes breathe { 50% { opacity: .8; } }
-      @media (prefers-reduced-motion: reduce) { .edge { animation: none; } }
-    </style><div class="pill" role="status">LOGO<b>zenpilot</b><span class="text" aria-live="polite"></span>
-      <button type="button">Stop</button></div><div class="edge"></div>`;
-    b = globalThis.zenpilotBadge = {host, pill: root.querySelector(".pill"), text: root.querySelector(".text")};
-    root.querySelector("button").addEventListener("click", (e) => {
-      if (e.isTrusted) b.send("stop");
+      .word { color: var(--word); font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
+      .word::before { content: "\u00b7"; margin-right: 5px; color: rgba(255, 255, 255, .5); }
+      button { all: unset; box-sizing: border-box; flex: none; height: 28px; padding: 0 11px;
+        border-radius: 14px; cursor: pointer; font: 600 13px/28px -apple-system, BlinkMacSystemFont,
+        system-ui, sans-serif; background: rgba(255, 255, 255, .16); color: #fff; }
+      button:hover { background: rgba(255, 255, 255, .26); }
+      button[hidden] { display: none; }
+      button:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+      .stop { background: #c8461f; }
+      .stop:hover { background: #a93a19; }
+      button.text { display: block; max-width: 100%; height: auto; padding: 0; border-radius: 3px;
+        background: none; font: inherit; color: rgba(255, 255, 255, .85); cursor: default;
+        overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      button.text.more { cursor: pointer; }
+      button.text.more:hover { text-decoration: underline; }
+      [data-state=paused] .text, [data-state=stopped] .text, [data-state=needs] .text,
+        [data-state=waiting] .text { white-space: normal; }
+      .steps { margin: 2px 0 6px; padding: 0 0 6px; list-style: none; border-bottom: 1px solid rgba(255, 255, 255, .14);
+        color: rgba(255, 255, 255, .75); font-size: 11px; line-height: 15px; }
+      .steps li { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .steps[hidden] { display: none; }
+      .live { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+      .glow, .ring { position: fixed; inset: 0; pointer-events: none; z-index: 2147483646; }
+      .glow { box-shadow: inset 0 0 6px 2px rgba(var(--accent), .8), inset 0 0 22px 5px rgba(var(--accent), .45),
+          inset 0 0 56px 10px rgba(var(--accent), .2);
+        animation: breathe 3s ease-in-out infinite; }
+      /* Solid, between a dark and a light line, so it shows on white, dark and orange pages alike. */
+      .ring { box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .55), inset 0 0 0 4px rgb(var(--accent)),
+          inset 0 0 0 5px rgba(255, 255, 255, .8); }
+      [data-state=waiting] ~ .glow, [data-state=paused] ~ .glow { animation: none; opacity: .4; }
+      [data-state=needs], [data-state=needs] ~ * { --accent: 245, 165, 36; --word: #fcd34d; }
+      [data-state=needs] { box-shadow: 0 0 0 2px rgb(var(--accent)), 0 4px 16px rgba(0, 0, 0, .35); }
+      [data-state=paused], [data-state=pausing], [data-state=stopping] { --word: #e4e4e7; }
+      [data-state=stopped] { --word: #d4d4d8; }
+      [data-state=stopped] svg { filter: grayscale(1); opacity: .7; }
+      [data-state=stopped] ~ .glow, [data-state=stopped] ~ .ring { display: none; }
+      @keyframes breathe { 50% { opacity: .7; } }
+      @media (prefers-reduced-motion: reduce) { .glow { animation: none; } }
+    </style><div class="pill" role="region" aria-label="zenpilot">
+      <ol class="steps" hidden></ol>
+      <div class="row"><div class="info"><div class="head">LOGO<b>zenpilot</b><span class="word"></span></div>
+        <button type="button" class="text" aria-expanded="false"></button></div>
+        <button type="button" data-send="pause" aria-label="Pause Claude">Pause</button>
+        <button type="button" data-send="resume" aria-label="Resume Claude">Resume</button>
+        <button type="button" data-send="stop" class="stop" aria-label="Stop Claude">Stop</button>
+        <button type="button" data-send="dismiss" aria-label="Dismiss zenpilot">Dismiss</button></div>
+      <span class="live" aria-live="polite"></span></div><div class="glow"></div><div class="ring"></div>`;
+    const $ = (s) => root.querySelector(s);
+    b = globalThis.zenpilotBadge = {host, pill: $(".pill"), word: $(".word"), text: $(".text"),
+      steps: $(".steps"), live: $(".live"), buttons: root.querySelectorAll("[data-send]"), state: ""};
+    root.addEventListener("click", (e) => {
+      const button = e.target.closest?.("button");
+      if (!e.isTrusted || !button) return;
+      if (button === b.text) {
+        if (!b.steps.children.length) return;
+        b.steps.hidden = !b.steps.hidden;
+        b.text.setAttribute("aria-expanded", String(!b.steps.hidden));
+        return;
+      }
+      if (button.dataset.send === "dismiss") { host.remove(); globalThis.zenpilotBadge = null; }
+      b.send([button.dataset.send, e.detail ? [e.clientX, e.clientY, e.screenX, e.screenY] : null]);
     });
   }
   b.send = send;
   if (!b.host.isConnected) document.documentElement.append(b.host);
   b.host.hidden = state === "hidden";
   if (state === "hidden") return;
-  b.pill.classList.toggle("stopped", state === "stopped");
-  b.pill.classList.toggle("waiting", state === "waiting");
-  if (state === "stopped") b.text.textContent = "Stopped";
-  else if (state === "waiting") b.text.textContent = "Claude may be waiting for you";
-  else if (action != null) b.text.textContent = action;
-}""".replace("LOGO", (files("zenpilot") / "logo.svg").read_text().strip())
+  const words = {on: "Working", waiting: "Idle", paused: "Paused", pausing: "Pausing", stopping: "Stopping",
+    stopped: "Stopped", needs: "Needs you"};
+  const shown = {on: "pause stop", waiting: "pause stop", paused: "resume stop", pausing: "resume stop",
+    needs: "stop", stopped: "dismiss"}[state]?.split(" ") || [];
+  b.pill.dataset.state = state;
+  b.word.textContent = words[state] || "";
+  b.text.textContent = b.text.title = text || "";
+  for (const button of b.buttons) button.hidden = !shown.includes(button.dataset.send);
+  const li = (s) => Object.assign(document.createElement("li"), {textContent: s});
+  b.steps.replaceChildren(...(steps || []).map(li));
+  b.text.classList.toggle("more", b.steps.children.length > 0);
+  if (!b.steps.children.length) { b.steps.hidden = true; b.text.setAttribute("aria-expanded", "false"); }
+  // Announce changes of state, not every action.
+  if (state !== b.state) b.live.textContent = state === "on" ? "zenpilot is working" : words[state] + ". " + text;
+  b.state = state;
+}""".replace(
+    "LOGO", (files("zenpilot") / "logo.svg").read_text().strip().replace("<svg ", '<svg aria-hidden="true" ', 1)
+)
+
+# Where a click on the element lands, as WebDriver aims it: the middle of the visible part of its
+# first box. [x, y] in its frame's viewport, then on the screen (null if Zen doesn't say).
+CLICK_POINT_JS = """(el) => {
+  const r = el.getClientRects()[0];
+  if (!r) return null;
+  const x = Math.floor((Math.max(r.left, 0) + Math.min(r.right, innerWidth)) / 2);
+  const y = Math.floor((Math.max(r.top, 0) + Math.min(r.bottom, innerHeight)) / 2);
+  const sx = globalThis.mozInnerScreenX, sy = globalThis.mozInnerScreenY;
+  return [x, y, typeof sx === "number" ? sx + x : null, typeof sy === "number" ? sy + y : null];
+}"""
+# Hides the badge while zenpilot clicks at a point under it, so the click reaches the page.
+# screen: the point is on the screen, not in the viewport. The badge's next render shows it again.
+CLEAR_BADGE_JS = """(x, y, screen) => {
+  const b = globalThis.zenpilotBadge;
+  if (!b || b.host.hidden || !b.host.isConnected) return false;
+  if (screen) { x -= mozInnerScreenX; y -= mozInnerScreenY; }
+  const r = b.pill.getBoundingClientRect();
+  if (x < r.left - 2 || x > r.right + 2 || y < r.top - 2 || y > r.bottom + 2) return false;
+  b.host.hidden = true;
+  return true;
+}"""
 
 SHOT_MAX = 1024  # default longer side of a screenshot, in pixels: about 870 tokens for a 16:10 viewport
 # An element's size, or the viewport's without one, in CSS pixels, with the device pixel ratio. null if detached.
@@ -360,6 +443,8 @@ def _arg(v) -> dict:
         return {"type": "boolean", "value": v}
     if isinstance(v, (int, float)):
         return {"type": "number", "value": v}
+    if isinstance(v, list):
+        return {"type": "array", "value": [_arg(x) for x in v]}
     return {"type": "string", "value": str(v)}
 
 
@@ -406,10 +491,22 @@ class Browser:
         self._waiting_timer: asyncio.TimerHandle | None = None
         self.refs = Refs()
         self._outlines: dict[str, list[str]] = {}  # context -> its lines at the latest read, to report changes
-        self._badges: set[str] = set()  # contexts showing the badge
+        self._badge_tab: str | None = None  # the tab context with the badge: the one Claude last worked in
+        self._action = ""  # what the badge says Claude is doing
+        self._steps: deque[str] = deque(maxlen=STEPS)  # recent actions, newest last
+        self._new_step = False  # the next action words start a step, rather than finish the current one
+        self._needs: str | None = None  # the badge asks the user to answer an OS popup
+        self._waiting = False  # no tool call for WAITING_SECONDS
+        self._dismissed = False  # the user hid the Stopped badge
+        self._settling = False  # the badge says Stopping or Pausing until the call ends
+        self._holding = 0  # calls waiting for Resume, which aren't steps being done
         self._acted = 0.0  # when the last input action ended
         self._busy_input = False  # an input action is running
+        self._cleared = False  # the badge was hidden for the last click, which it covered
+        self._input: tuple[bool, list | None, bool] = (False, None, True)  # keys?, click point, in the top frame?
+        self._tasks: set[asyncio.Task] = set()  # badge renders started by events
         self.stopped = False  # the user pressed Stop on the badge
+        self.paused = False  # the user pressed Pause on the badge
         self._console: dict[str, deque] = {}  # context -> its latest console messages and errors
         self._dialogs: dict[str, dict] = {}  # context -> the dialog open in it (userPromptOpened's params)
         self._frame_tops: dict[str, str] = {}  # frame context -> its tab's, for the frames read_page read
@@ -476,6 +573,7 @@ class Browser:
             bidi.on("script.message", self._on_message)
             bidi.on("log.entryAdded", self._on_log)
             bidi.on("browsingContext.navigationCommitted", self._on_navigation)
+            bidi.on("browsingContext.load", self._on_load)
             bidi.on("browsingContext.userPromptOpened", lambda p: self._dialogs.update({p["context"]: p}))
             bidi.on("browsingContext.userPromptClosed", lambda p: self._dialogs.pop(p.get("context"), None))
             bidi.on("browsingContext.contextCreated", self._on_created)
@@ -494,7 +592,7 @@ class Browser:
         self._tab_ids.clear()
         self._contexts.clear()
         self._outlines.clear()
-        self._badges.clear()
+        self._badge_tab = None
         self._dialogs.clear()
         self._frame_tops.clear()
         self._routes.clear()  # Zen drops a session's intercepts when it ends
@@ -507,8 +605,8 @@ class Browser:
     async def close(self) -> None:
         if self._bidi:
             if self._bidi.connected:
-                for context in list(self._badges):
-                    await self._badge(context, "off")
+                if self._badge_tab:
+                    await self._badge(self._badge_tab, "off")
                 try:
                     await self.tabs(probe=False)  # save the tabs' latest URLs, to match them by next time
                 except (BrowserError, BiDiError):
@@ -525,20 +623,38 @@ class Browser:
             if timer:
                 timer.cancel()
         self._busy += 1
+        self._waiting, self._new_step = False, True
         try:
             await self.connect(port)
             yield
         finally:
             self._busy -= 1
+            if self._settling and self._busy == 0:  # "Stopping after this step" becomes Stopped
+                self._settling = False
+                await self._show()
             loop = asyncio.get_running_loop()
             self._idle_timer = loop.call_later(IDLE_RELEASE_SECONDS, lambda: loop.create_task(self._release_if_idle()))
             self._waiting_timer = loop.call_later(WAITING_SECONDS, lambda: loop.create_task(self._show_waiting()))
 
     async def _show_waiting(self) -> None:
         """Between calls, Claude may be asking the user something in its own app; say so on the badge."""
-        if self._busy == 0 and not self.stopped and self.connected:
-            for context in list(self._badges):
-                await self._badge(context, "waiting")
+        if self._busy == 0 and self.connected:
+            self._waiting = True
+            await self._show()
+
+    async def hold_while_paused(self, seconds: float) -> bool:
+        """Wait while the user has zenpilot paused. False if they didn't resume (or stop) in time."""
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + seconds
+        self._holding += 1
+        try:
+            while self.paused and not self.stopped:
+                if loop.time() >= deadline:
+                    return False
+                await asyncio.sleep(WAIT_POLL_SECONDS)
+            return True
+        finally:
+            self._holding -= 1
 
     async def _release_if_idle(self) -> None:
         async with self._lock:
@@ -583,7 +699,12 @@ class Browser:
                 {
                     "functionDeclaration": BADGE_JS,
                     "target": {"context": context, "sandbox": "zenpilot"},
-                    "arguments": [_arg(state), {"type": "channel", "value": {"channel": "zenpilot"}}, _arg(action)],
+                    "arguments": [
+                        _arg(state),
+                        {"type": "channel", "value": {"channel": "zenpilot"}},
+                        _arg(action),
+                        _arg(list(self._steps)),
+                    ],
                     "awaitPromise": False,
                     "resultOwnership": "none",
                 },
@@ -591,24 +712,95 @@ class Browser:
             )
         except (BrowserError, BiDiError):
             pass
-        if state == "off":
-            self._badges.discard(context)
-        else:
-            self._badges.add(context)
+
+    def _look(self) -> tuple[str, str]:
+        """The badge's state and second line, from what the user pressed and what Claude is doing."""
+        running = self._busy > self._holding  # a step is being done, not waiting for Resume
+        if self._needs is not None:
+            return "needs", self._needs
+        if self.stopped:
+            if running:
+                self._settling = True
+                return "stopping", "Stopping after this step\u2026"
+            return ("off" if self._dismissed else "stopped"), "Tell Claude what to do next in the Claude app."
+        if self.paused:
+            if running:
+                self._settling = True
+                return "pausing", "Pausing after this step\u2026"
+            return "paused", "Claude waits until you resume."
+        if self._waiting:
+            return "waiting", "If Claude asked you something, answer in the Claude app."
+        return "on", self._action or "Using this tab"
+
+    async def _show(self) -> None:
+        """Bring the badge up to date in the tab that has it."""
+        if self._badge_tab and self.connected:
+            await self._badge(self._badge_tab, *self._look())
+
+    def _show_soon(self) -> None:
+        task = asyncio.get_running_loop().create_task(self._show())
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
 
     async def mark(self, context: str, action: str | None = None) -> None:
-        """Show the badge on a tab zenpilot uses, saying what it's doing (None keeps the last words)."""
-        await self._badge(context, "stopped" if self.stopped else "on", action)
+        """Show the badge on the tab zenpilot uses, saying what it's doing (None keeps the last words).
+
+        Only that tab has the badge, so tabs Claude left show no stale words.
+        """
+        if action is not None:
+            self._action = action
+        if action:
+            if self._new_step or not self._steps:
+                self._steps.append(action)
+            else:  # the same call: "Clicking" becomes "Clicked"
+                self._steps[-1] = action
+            self._new_step = False
+        if self._badge_tab not in (None, context):
+            await self._badge(self._badge_tab, "off")
+        self._badge_tab = context
+        await self._badge(context, *self._look())
+
+    async def show_needs(self, text: str | None) -> None:
+        """Ask the user, on the badge, to answer an OS popup; None goes back to the state before."""
+        self._needs = text
+        await self._show()
+
+    def _own(self, at: list | None) -> bool:
+        """Whether a badge click came from zenpilot's own input action landing on it, not the user."""
+        if not (self._busy_input or time.monotonic() - self._acted < 1):
+            return False
+        keys, point, top = self._input
+        if at is None:  # Enter or Space on a focused button: zenpilot's if it was pressing keys
+            return keys
+        if not (point and isinstance(at, list) and len(at) == 4):
+            return False
+        # The badge is in the top frame: compare viewport points there, screen points from a frame.
+        pairs = zip(at[:2], point[:2], strict=True) if top else zip(at[2:], point[2:], strict=True)
+        return all(isinstance(a, int | float) and p is not None and abs(a - p) <= 2 for a, p in pairs)
 
     def _on_message(self, params: dict) -> None:
-        if params.get("channel") != "zenpilot" or unwrap(params["data"]) != "stop":
+        if params.get("channel") != "zenpilot":
             return
-        # zenpilot's own click can land on the badge when it covers the target; that's not the user.
-        if self._busy_input or time.monotonic() - self._acted < 1:
+        data = unwrap(params["data"])
+        if not (isinstance(data, list) and len(data) == 2) or self._own(data[1]):
             return
-        self.stopped = True
-        for context in list(self._badges):
-            asyncio.get_running_loop().create_task(self._badge(context, "stopped"))
+        button = data[0]
+        if button == "stop":
+            self.stopped, self.paused, self._dismissed = True, False, False
+        elif button == "pause" and not self.stopped:
+            self.paused = True
+        elif button == "resume":
+            self.paused = False
+        elif button == "dismiss" and self.stopped:
+            self._dismissed = True
+        else:
+            return
+        self._show_soon()
+
+    def _on_load(self, params: dict) -> None:
+        """A page that loads in Claude's tab, say after the user clicked a link, gets the badge back."""
+        if params.get("context") == self._badge_tab:
+            self._show_soon()
 
     def _on_log(self, params: dict) -> None:
         context = (params.get("source") or {}).get("context")
@@ -928,6 +1120,8 @@ class Browser:
 
     async def close_tab(self, tab: dict) -> None:
         await self.call("browsingContext.close", {"context": tab["context"]})
+        if tab["context"] == self._badge_tab:
+            self._badge_tab = None
         self.refs.drop_tab(tab["id"])
         self._forget_dialogs(tab["context"])
 
@@ -1124,10 +1318,12 @@ class Browser:
             raise StaleRef(f"Ref {key} is no longer visible. Call read_page again.")
         return tag, kind, cover
 
-    async def _actions(self, ref: Ref, actions: list[dict]) -> None:
+    async def _actions(self, ref: Ref, actions: list[dict], point: list | None = None) -> None:
+        """Perform input actions; point is where a click lands (CLICK_POINT_JS), to know it on the badge."""
         top = self.top_context(ref)
         if self._tab_dialogs(top):
             raise BrowserError(DIALOG_OPEN)
+        self._input = (any(a["type"] == "key" for a in actions), point, ref.context == top)
         self._busy_input = True
         # A dialog holds the actions' reply until it's answered, so stop waiting when one opens.
         opened = self._bidi.expect("browsingContext.userPromptOpened", lambda p: p["context"] in (top, ref.context))
@@ -1147,21 +1343,63 @@ class Browser:
 
     async def _click(self, ref: Ref) -> None:
         origin = {"type": "element", "element": {"sharedId": ref.shared_id}}
-        await self._actions(
-            ref,
-            [
-                {
-                    "type": "pointer",
-                    "id": "mouse",
-                    "parameters": {"pointerType": "mouse"},
-                    "actions": [
-                        {"type": "pointerMove", "x": 0, "y": 0, "origin": origin},
-                        {"type": "pointerDown", "button": 0},
-                        {"type": "pointerUp", "button": 0},
-                    ],
-                }
-            ],
+        point = await self._click_point(ref)
+        self._cleared = cleared = await self._clear_badge(ref, point)
+        try:
+            await self._actions(
+                ref,
+                [
+                    {
+                        "type": "pointer",
+                        "id": "mouse",
+                        "parameters": {"pointerType": "mouse"},
+                        "actions": [
+                            {"type": "pointerMove", "x": 0, "y": 0, "origin": origin},
+                            {"type": "pointerDown", "button": 0},
+                            {"type": "pointerUp", "button": 0},
+                        ],
+                    }
+                ],
+                point,
+            )
+        finally:
+            if cleared:
+                await self._show()
+
+    async def _sandboxed(self, context: str, fn: str, *args):
+        """Call a JS function in zenpilot's sandbox, where the page's scripts can't change what it sees."""
+        r = await self.call(
+            "script.callFunction",
+            {
+                "functionDeclaration": fn,
+                "target": {"context": context, "sandbox": "zenpilot"},
+                "arguments": [_arg(a) for a in args],
+                "awaitPromise": False,
+                "resultOwnership": "none",
+            },
+            timeout=3,
         )
+        return unwrap(r["result"]) if r.get("type") == "success" else None
+
+    async def _click_point(self, ref: Ref) -> list | None:
+        """Where a click on the ref lands, or None if that can't be told."""
+        try:
+            return await self._sandboxed(ref.context, CLICK_POINT_JS, {"sharedId": ref.shared_id})
+        except (BrowserError, BiDiError):
+            return None
+
+    async def _clear_badge(self, ref: Ref, point: list | None) -> bool:
+        """Hide the badge if the click would land on it, so it reaches the page. True if it was hidden."""
+        top = self.top_context(ref)
+        if not point or top != self._badge_tab:
+            return False
+        x, y, screen = (point[0], point[1], False) if ref.context == top else (point[2], point[3], True)
+        if x is None or y is None:
+            return False
+        try:
+            return bool(await self._sandboxed(top, CLEAR_BADGE_JS, x, y, screen))
+        except (BrowserError, BiDiError):
+            return False
 
     async def _keys(self, ref: Ref, keys: list[str | tuple[str, ...]]) -> None:
         """Press keys in order; a tuple is a chord, e.g. (SHIFT, ENTER)."""
@@ -1241,9 +1479,10 @@ class Browser:
     async def click(self, key: str) -> str:
         ref, (_, _, cover), note = await self._target(key, self._prepare)
         result = f"Clicked {key}{note}."
-        if cover:
+        nav = await self._settle(ref, lambda: self._click(ref))
+        if cover and not (cover == "zenpilot-badge" and self._cleared):  # the badge got out of the way
             result += f" Note: its center was covered by <{cover}>, which received the click."
-        if nav := await self._settle(ref, lambda: self._click(ref)):
+        if nav:
             return result + f" {nav}."
         return result + await self._changes(ref)
 
