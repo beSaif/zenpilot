@@ -47,6 +47,12 @@ class Quiet(http.server.SimpleHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        if self.path.startswith("/to-127/"):  # a redirect to the same page on 127.0.0.1, another site
+            self.send_response(302)
+            port = self.server.server_address[1]
+            self.send_header("Location", f"http://127.0.0.1:{port}/{self.path.removeprefix('/to-127/')}")
+            self.end_headers()
+            return
         if self.path.startswith("/slow/"):  # the page, a while later
             time.sleep(1.2)
             self.path = self.path.removeprefix("/slow")
@@ -465,6 +471,58 @@ async def test_going_back_to_a_site_no_longer_allowed_shows_nothing_of_it(site, 
         assert "not on the zenpilot allowlist" in await s.err("navigate", url="back")  # the tab is off limits now
         config(allowlist=("localhost", "127.0.0.1"))  # so the tab can go back and be closed
         assert ref(await s.ok("navigate", url="back"), "link", "Second page")
+
+
+async def test_a_single_page_sites_moves_and_history_steps_wait_for_its_page(site, config):
+    async with zenpilot(config) as s, fixture_tab(s, f"{site}/spa.html") as tab:
+        await s.ok("wait_for", text="Repo home")
+        page = await s.ok("read_page")
+        # pushState at once, the page a slow fetch later: reported like a load, with the new page's outline.
+        moved = await s.ok("click", ref=ref(page, "link", "Issues"))
+        assert moved.startswith(f"Clicked {ref(page, 'link', 'Issues')}. Page moved to {site}/spa.html?page=issues.\n")
+        assert f"\nTab {tab}\n" in moved and "Issues list" in moved and "Repo home" not in moved, moved
+
+        # The site renders the page it steps to a slow fetch later, and the outline is of that page.
+        back = await s.ok("navigate", url="back")
+        assert back.startswith(f"Now at {site}/spa.html.\n"), back
+        assert "Repo home" in back and "Issues list" not in back, back
+        forward = await s.ok("navigate", url="forward")
+        assert forward.startswith(f"Now at {site}/spa.html?page=issues.\n"), forward
+        assert "Issues list" in forward and "Repo home" not in forward, forward
+        # Right after forward: nothing of the site is still loading to cut the reload short.
+        reloaded = await s.ok("navigate", url="reload")
+        assert reloaded.startswith(f"Now at {site}/spa.html?page=issues.\n"), reloaded
+        assert "Issues list" in reloaded and "Loading" not in reloaded, reloaded
+
+        notes = await s.ok("click", ref=ref(reloaded, "link", "Notes"))
+        assert f"Page moved to {site}/spa.html?page=issues#notes." in notes
+
+
+async def test_a_tab_on_a_declined_site_can_be_taken_elsewhere_but_not_reloaded(site, config):
+    config(allowlist=("localhost", "127.0.0.1"))
+    other = site.replace("localhost", "127.0.0.1")
+    async with zenpilot(config) as s, fixture_tab(s, f"{site}/index.html") as tab:
+        await s.ok("navigate", url=f"{other}/declined.html")
+        config(allowlist=("localhost",))  # declined from now on
+        assert "not on the zenpilot allowlist" in await s.err("navigate", url="reload")
+        away = await s.ok("navigate", url=f"{site}/page2.html")
+        assert away.startswith(f"Now at {site}/page2.html.\nTab {tab}\n") and "You navigated here." in away
+        assert "SECRET" not in away
+
+        audit = [json.loads(line) for line in config.audit.read_text().splitlines()]
+        assert audit[-1]["tool"] == "navigate" and audit[-1]["domain"] == "localhost"
+
+
+async def test_a_new_tab_whose_site_is_refused_is_closed_again(site, config):
+    async with zenpilot(config) as s:
+        before = await s.ok("list_tabs")
+        refused = await s.err("new_tab", url=f"{site}/to-127/declined.html")  # redirected to a site not allowed
+        assert "ended up on a site that isn't allowed. Now on 127.0.0.1." in refused
+        closed = re.search(r"Closed the new tab (t\d+) again\.", refused)
+        assert closed, refused
+        assert "SECRET" not in refused and "declined.html" not in refused
+        tabs = await s.ok("list_tabs")
+        assert not re.search(rf"[ *]{closed.group(1)}[ (]", tabs) and tabs.count("\n") == before.count("\n")
 
 
 async def test_scroll(site, config):

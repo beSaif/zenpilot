@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>zenpilot single-page fixture</title></head>
+<body>
+<!-- Like GitHub's Turbo: links and history steps stay in this document, set the URL with
+     pushState at once, and show the new page only once its data came back (a slow fetch). -->
+<nav>
+  <a href="spa.html" data-page="home">Home</a>
+  <a href="spa.html?page=issues" data-page="issues">Issues</a>
+  <a href="#notes">Notes</a>
+</nav>
+<main id="main"><h1>Loading</h1></main>
+<p id="notes">Notes section</p>
+<script>
+  const pages = { home: "Repo home", issues: "Issues list" };
+  const pageOf = () => new URLSearchParams(location.search).get("page") || "home";
+  async function show(page) {
+    await fetch("/slow/data.json", { cache: "no-store" });
+    document.getElementById("main").innerHTML = `<h1>${pages[page]}</h1><button>${pages[page]} button</button>`;
+  }
+  document.querySelectorAll("a[data-page]").forEach((a) =>
+    a.addEventListener("click", (e) => {
+      e.preventDefault();
+      history.pushState({}, "", a.getAttribute("href"));
+      show(a.dataset.page);
+    })
+  );
+  addEventListener("popstate", () => show(pageOf()));
+  show(pageOf());
+</script>
+</body>
+</html>

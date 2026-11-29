@@ -531,18 +531,20 @@ def _grant(domain: str, cfg: Config, url: str = "") -> bool | None:
     return True
 
 
-async def _tab(tab_id: str | None, use: bool = True) -> dict:
+async def _tab(tab_id: str | None, use: bool = True, site: bool = True) -> dict:
     """Resolve a tab (default: the one last used) and enforce the allowlist on its current page.
 
     With use, it becomes the default for calls without tab_id, once the allowlist lets it through
-    and any pause is over: a call refused meanwhile changes nothing.
+    and any pause is over: a call refused meanwhile changes nothing. site=False skips the allowlist,
+    for a call that reads nothing of the page, only takes the tab elsewhere.
     """
     if _holds.get() and (browser.paused or browser.stopped):
         # Before the allowlist check: while paused, the user may take the tab to another site.
         await _hold((await browser.tab(tab_id))["context"])
     tab = await browser.tab(tab_id)
-    _domain.set(domain_of(tab["url"]))
-    check_url(tab["url"], _cfg.get())
+    if site:
+        _domain.set(domain_of(tab["url"]))
+        check_url(tab["url"], _cfg.get())
     await _mark(tab["context"])
     if use:
         browser.use(tab["id"])
@@ -598,12 +600,21 @@ async def new_tab(url: str | None = None, outline: bool = True) -> str:
     await _hold()  # before the tab opens and takes the user's focus
     tab_id = await browser.new_tab()
     tab = await browser.tab(tab_id)
-    await _mark(tab["context"])
-    arrival = ""
-    if url:
-        arrival = " " + await _arrival(*await browser.navigate(tab, url))
-        if outline:
-            arrival += await _outline(tab)
+    try:
+        await _mark(tab["context"])
+        arrival = ""
+        if url:
+            arrival = " " + await _arrival(*await browser.navigate(tab, url))
+    except Blocked as e:
+        # Refused or unanswered: the tab would only show nothing, or a site the user didn't allow.
+        try:
+            default = await browser.close_tab(tab)
+        except (BrowserError, BiDiError):
+            raise e from None
+        closed = f"Closed the new tab {tab_id} again." + (f" {default}" if default else "")
+        raise Blocked(f"{e} {closed}", e.domain, e.url) from None
+    if url and outline:
+        arrival += await _outline(tab)
     return f"Opened tab {tab_id}.{arrival}"
 
 
@@ -627,19 +638,22 @@ async def close_tab(tab_id: str) -> str:
 
 async def _arrival(final: str, loading: bool) -> str:
     """Report where a navigation ended. A redirect to a blocked site (a login page, say) asks the user."""
-    msg = f"Now at {final}" + (" (still loading)." if loading else ".")
+    still = " (still loading)." if loading else "."
+    msg = f"Now at {final}{still}"
     cfg = _cfg.get()
     try:
         check_url(final, cfg)
         return msg
     except Blocked as e:
+        # Only the site: a tab that hasn't left a declined site yet still shows that site's page.
+        refused = f"The page loaded but ended up on a site that isn't allowed. Now on {domain_of(final)}{still}"
         if not (e.domain and cfg.prompts):
-            raise Blocked(f"The page loaded but ended up on a site that isn't allowed. {msg} {e}") from None
+            raise Blocked(f"{refused} {e}") from None
         _domain.set(e.domain)
         try:
             await _ask(e.domain, cfg, final)
         except Blocked as declined:
-            raise Blocked(f"The page loaded but ended up on a site that isn't allowed. {msg} {declined}") from None
+            raise Blocked(f"{refused} {declined}") from None
         return msg
 
 
@@ -675,13 +689,17 @@ async def navigate(url: str, tab_id: str | None = None, outline: bool = True) ->
     like a half-filled form, where loading its URL again would lose it. outline=false leaves
     the outline out.
     """
-    tab = await _tab(tab_id)
     if (where := url.strip().lower()) in HISTORY:
+        # Going back or forward within a site, or reloading it, is using it: its site must be allowed.
+        tab = await _tab(tab_id)
         final, loading = await browser.go(tab, where)
         _domain.set(domain_of(final))
     else:
+        # Leaving a site reads nothing of it, so only where the tab goes must be allowed:
+        # a tab left on a site the user declined can still be taken elsewhere.
         _domain.set(domain_of(url))
         check_url(url, _cfg.get())
+        tab = await _tab(tab_id, site=False)
         final, loading = await browser.navigate(tab, url)
     arrival = await _arrival(final, loading)
     return arrival + (await _outline(tab) if outline else "")

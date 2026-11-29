@@ -1048,6 +1048,51 @@ async def test_navigate_back_from_a_blocked_tab_asks_first(env):
     assert not hasattr(server.browser, "went")
 
 
+async def test_a_tab_on_a_declined_site_can_still_be_taken_elsewhere(env):
+    config, answers = env
+    server._declined["mail.example.com"] = time.time()  # t2's site
+    for where in ("reload", "back"):  # that's using the declined site
+        with pytest.raises(server.ToolError, match="didn't allow zenpilot to use 'mail.example.com'"):
+            await server.navigate(url=where, tab_id="t2")
+    out = await server.navigate(url="https://ok.com/done", tab_id="t2")  # leaving it reads nothing of it
+    assert out.startswith("Now at https://ok.com/done.\nTab t2\n") and answers == []
+    assert records(config)[-1]["domain"] == "ok.com" and records(config)[-1]["ok"] is True
+    answers.append("Don't Allow")  # where it goes must still be allowed
+    with pytest.raises(server.ToolError, match="didn't allow zenpilot to use 'evil.example.net'") as e:
+        await server.navigate(url="https://evil.example.net/", tab_id="t2")
+    assert "mail.example.com" not in str(e.value) and records(config)[-1]["domain"] == "evil.example.net"
+
+
+async def test_a_refusal_after_a_redirect_names_only_the_site(env):
+    _, answers = env
+    server.browser.landing = "https://idp.example.net/login?user=ada"
+    answers.append("Don't Allow")
+    with pytest.raises(server.ToolError) as e:
+        await server.navigate(url="https://ok.com/login")
+    assert "isn't allowed. Now on idp.example.net. The user didn't allow" in str(e.value)
+    assert "ada" not in str(e.value)
+
+
+@pytest.mark.parametrize("answer, why", [(None, "Nobody answered"), ("Don't Allow", "didn't allow")])
+async def test_a_new_tab_whose_site_is_refused_is_closed_again(env, answer, why):
+    _, answers = env
+    server.browser.landing = "https://idp.example.net/"  # ok.com sends the new tab there
+    answers.append(answer)
+    with pytest.raises(server.ToolError, match=why) as e:
+        await server.new_tab(url="https://ok.com/login")
+    assert str(e.value).endswith("Closed the new tab t1 again.") and server.browser.closed == "t1"
+
+
+async def test_a_new_tab_that_loads_is_kept(env):
+    _, answers = env
+    server.browser.landing = "https://idp.example.net/"
+    answers.append("Allow for 12 Hours")
+    assert (await server.new_tab(url="https://ok.com/login")).startswith(
+        "Opened tab t1. Now at https://idp.example.net/."
+    )
+    assert not hasattr(server.browser, "closed")
+
+
 async def test_press_key_points_browser_shortcuts_to_navigate():
     tools = {t.name: t for t in await server.mcp.all_tools()}  # list_tools would read the config
     assert "navigate('back')" in tools["press_key"].description

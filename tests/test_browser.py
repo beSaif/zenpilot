@@ -1827,7 +1827,10 @@ async def test_the_step_and_the_load_share_one_time_limit(monkeypatch):
         waits.append(timeout)
         return True
 
-    b.call, b._loaded = slow_step, loaded
+    async def still(tab, timeout=3):
+        return "https://ok.com/one"
+
+    b.call, b._loaded, b._still = slow_step, loaded, still
     await b.go(tab, "back")
     assert waits == [5]
 
@@ -1852,6 +1855,83 @@ async def test_a_page_still_loading_after_the_step_is_reported():
     b.calls.clear()
     assert await b.go(tab, "back") == ("https://ok.com/one", True)
     assert [m for m, _ in b.calls] == ["browsingContext.traverseHistory"]
+
+
+async def test_a_history_step_on_a_single_page_site_waits_for_its_page(monkeypatch):
+    monkeypatch.setattr(browser_module, "SETTLE_MS", 50)
+    b = HistoryBrowser([ctx("a", "https://github.com/o/r")])  # readyState stays "complete" throughout
+    tab = await b.tab("t1")
+    urls = iter(["https://github.com/o/r"] * 2)  # the site sets the URL a moment after the step
+
+    async def url_of(context):
+        return next(urls, "https://github.com/o/r/issues")
+
+    quiet = iter([0] * 4)  # then fetches the page, which takes a while
+
+    b.url_of, b.network_quiet_ms = url_of, lambda t: next(quiet, 1000)
+    assert await b.go(tab, "forward") == ("https://github.com/o/r/issues", False)
+    assert next(quiet, "fetched") == "fetched"
+
+
+async def test_settling_gives_up_on_a_request_held_open_or_at_a_dialog(monkeypatch):
+    b = HistoryBrowser([ctx("a", "https://ok.com/live")])
+    tab = await b.tab("t1")
+    b.network_quiet_ms = lambda t: 0  # long polling
+    start = time.monotonic()
+    assert await b._still(tab, timeout=0.3) == "https://ok.com/live"
+    assert 0.3 <= time.monotonic() - start < 1
+    b._dialogs["a"] = confirm("a", "Sure?")
+    start = time.monotonic()
+    await b._still(tab)
+    assert time.monotonic() - start < 0.1
+
+
+@pytest.mark.parametrize(
+    "errors, out",
+    [
+        ([("unknown error", "Error: NS_BINDING_ABORTED")], None),  # the site was still loading: once more
+        ([("unknown error", "Error: NS_BINDING_ABORTED")] * 2, "Couldn't reload: Error: NS_BINDING_ABORTED"),
+        ([("unknown error", "boom")], "Couldn't reload: boom"),  # not tried again
+    ],
+)
+async def test_a_reload_another_load_cut_short_is_tried_once_more(monkeypatch, errors, out):
+    monkeypatch.setattr(browser_module, "SETTLE_MS", 10)
+    b = HistoryBrowser([ctx("a", "https://ok.com/one")])
+    step = b.call
+
+    async def call(method, params=None, timeout=30):
+        if method == "browsingContext.reload" and errors:
+            b.calls.append((method, params))
+            raise BiDiError(*errors.pop(0))
+        return await step(method, params, timeout)
+
+    b.call = call
+    tab = await b.tab("t1")
+    if out is None:
+        assert await b.go(tab, "reload") == ("https://ok.com/one", False)
+        assert [m for m, _ in b.calls] == ["browsingContext.reload"] * 2
+    else:
+        with pytest.raises(BrowserError, match=out):
+            await b.go(tab, "reload")
+        assert len(b.calls) == (2 if "NS_BINDING" in out else 1)
+
+
+async def test_a_reload_cut_short_by_the_site_going_elsewhere_isnt_tried_again(monkeypatch):
+    monkeypatch.setattr(browser_module, "SETTLE_MS", 10)
+    b = HistoryBrowser(
+        [ctx("a", "https://github.com/o/r/issues")], error=("unknown error", "Error: NS_BINDING_ABORTED")
+    )
+    tab = await b.tab("t1")
+    step = b.call
+
+    async def call(method, params=None, timeout=30):
+        if method == "browsingContext.reload":
+            b.contexts = [ctx("a", "https://github.com/o/r")]  # the site's own load, which cut the reload short
+        return await step(method, params, timeout)
+
+    b.call = call
+    assert await b.go(tab, "reload") == ("https://github.com/o/r", False)  # where it is, not reloaded there
+    assert [m for m, _ in b.calls] == ["browsingContext.reload"]
 
 
 class SettleBrowser(FakeBrowser):
@@ -1884,6 +1964,50 @@ async def test_an_input_action_that_loads_a_page_says_which_tab(navigates):
         assert landed.get() is None
 
 
+class MoveBrowser(FakeBrowser):
+    """A single-page site: keys set the tab's URL to self.to in place, firing MOVE_EVENTS if this Zen has them."""
+
+    def __init__(self, to, events=False):
+        super().__init__([ctx("a", "https://github.com/o/r")])
+        self.to, self._move_events, self.watching = to, events, []
+        self._bidi = self
+
+    def expect(self, method, predicate=None):
+        fut = asyncio.get_running_loop().create_future()
+        self.watching.append((method, predicate, fut))
+        return fut
+
+    async def _keys(self, ref, keys):
+        self.contexts = [ctx("a", self.to)]
+        for method, predicate, fut in self.watching:
+            if self._move_events and method == "browsingContext.historyUpdated" and predicate({"context": "a"}):
+                fut.set_result({"context": "a", "url": self.to})
+
+    async def _changes(self, ref):
+        return "\nThe page outline didn't change (yet)."
+
+
+@pytest.mark.parametrize("events", [True, False])
+async def test_a_page_that_moves_in_place_is_reported_like_a_navigation(monkeypatch, events):
+    monkeypatch.setattr(browser_module, "SETTLE_MS", 10)
+    b = MoveBrowser("https://github.com/o/r/issues", events)
+    landed.set(None)
+    out = await b.press(await b.tab("t1"), "Enter")
+    assert out == "Pressed Enter. Page moved to https://github.com/o/r/issues."
+    assert landed.get() == {"id": "t1", "context": "a"}  # so the result gets the new page's outline
+    assert all(fut.cancelled() or fut.done() for _, _, fut in b.watching)
+
+    b = MoveBrowser("https://github.com/o/r", events)  # a pushState that keeps the URL
+    landed.set(None)
+    assert await b.press(await b.tab("t1"), "Enter") == "Pressed Enter.\nThe page outline didn't change (yet)."
+    assert landed.get() is None
+
+
+def test_a_move_that_stops_fill_form_keeps_the_typed_values_in_its_url_out_of_the_error():
+    nav = "Page moved to https://shop.example.com/s?q=Ada+Lovelace#Ada"
+    assert browser_module._without_paths(nav) == "Page moved to https://shop.example.com"
+
+
 class ScrollBrowser(FakeBrowser):
     """A page 3000px tall in an 800px viewport; states are what SCROLL_STATE_JS reads, poll by poll.
 
@@ -1908,7 +2032,8 @@ class ScrollBrowser(FakeBrowser):
                 fut.set_result({"context": "a", "url": url})
         self.contexts = [ctx("a", url)]
 
-    async def _settle(self, ref, action):
+    async def _settle(self, ref, action, moves=True):
+        assert not moves  # an endless list's pushState isn't a new page
         await action()
         return self.nav
 
