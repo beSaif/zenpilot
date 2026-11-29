@@ -357,6 +357,7 @@ def machine(tmp_path, monkeypatch):
 
     class Tools(set):
         claude = None  # the command `claude mcp get` reports, or None: not registered
+        not_found = 'No MCP server named "zenpilot". Run `claude mcp add` to add one.'
         calls = []
 
     tools = Tools({"zenity", "notify-send"})
@@ -373,7 +374,7 @@ def machine(tmp_path, monkeypatch):
             return subprocess.CompletedProcess(cmd, 0, out + "  Args: \n", "")
         if cmd[1:3] == ["mcp", "remove"]:
             return subprocess.CompletedProcess(cmd, 0, "Removed MCP server zenpilot", "")
-        return subprocess.CompletedProcess(cmd, 1, "", "No MCP server found with name: zenpilot")
+        return subprocess.CompletedProcess(cmd, 1, "", tools.not_found)
 
     monkeypatch.setattr(cli.subprocess, "run", run)
     monkeypatch.setattr(cli, "CONFIG_PATH", tmp_path / "config.toml")
@@ -537,8 +538,16 @@ def test_doctor_reads_claude_codes_config_without_claude(machine, monkeypatch, t
     assert doctor()[1]["Claude Code"]["status"] == "warning"
 
 
-def test_doctor_asks_claude_when_its_on_path(machine):
+@pytest.mark.parametrize(
+    "not_found",
+    [
+        'No MCP server named "zenpilot". Run `claude mcp add` to add one.',
+        "No MCP server found with name: zenpilot",  # older Claude Code
+    ],
+)
+def test_doctor_asks_claude_when_its_on_path(machine, not_found):
     machine.add("claude")
+    machine.not_found = not_found
     cli.CLAUDE_CODE_CONFIG.write_text(json.dumps({"mcpServers": {"zenpilot": {"command": "stale"}}}))
     assert doctor()[1]["Claude Code"]["status"] == "warning"  # `claude mcp get` knows better than the file
     assert ["/usr/bin/claude", "mcp", "get", "zenpilot"] in machine.calls

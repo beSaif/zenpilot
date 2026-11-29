@@ -203,7 +203,8 @@ def _claude_code() -> tuple[bool, str | None, str]:
     except (OSError, subprocess.SubprocessError):
         r = None
     if r and r.returncode:
-        if "No MCP server found" in r.stdout + r.stderr:
+        # "No MCP server named ..." now, "No MCP server found with name: ..." in older versions
+        if "No MCP server" in r.stdout + r.stderr:
             return True, None, ""
         r = None  # failed some other way: the file may still tell
     if r:
