@@ -310,13 +310,25 @@ async def test_find_tells_same_named_controls_apart(site, config):
         found = await s.ok("find", query="add to cart")
         assert 'button "Add to cart" — in "Blue mug 1, 10 CHF"' in found
         assert 'button "Add to cart" — in "Red mug 3, 12 CHF"' in found
-        assert "[cut after" in found and "matches; try a longer query]" in found
+        assert "[cut after" in found and "matches. To narrow, use more of the control's name" in found
         await s.ok("click", ref=re.search(r'(r\d+) button "Add to cart" — in "Red mug 3,', found).group(1))
         assert "cart:3" in await page_log(s)
         # Past the lines read_page shows, and the heading before a control when it's in no row or card.
         helpful = await s.ok("find", query="helpful")
         assert helpful.count('button "Helpful" — in "Reviewer') == 20 and '— in "Reviewer 7 Too small"' in helpful
         assert 'checkbox "Blue" unchecked — under "Filters"' in await s.ok("find", query="blue")
+
+
+async def test_a_huge_page_is_read_in_bounded_time(site, config):
+    async with zenpilot(config) as s, fixture_tab(s, f"{site}/long.html?products=20000"):
+        start = asyncio.get_running_loop().time()
+        page = await s.ok("read_page")
+        took = asyncio.get_running_loop().time() - start
+        # The walker stops counting after its time budget, so the count is only a lower bound.
+        assert re.search(r"\[cut after \d+ of \d+\+ lines\.", page), page[-500:]
+        assert took < 8, took  # counting every line took about 7 s in Chromium
+        found = await s.ok("find", query="add to cart")
+        assert "[cut after" in found and "Blue mug 1, 10 CHF" in found
 
 
 async def test_stale_and_unknown_refs(site, config):

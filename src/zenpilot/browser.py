@@ -16,7 +16,7 @@ import websockets
 
 from .bidi import BiDi, BiDiError
 from .safety import load_state, save_state, untrusted
-from .tree import COUNT_TO, MAX_ITEMS, WALKER_JS, Item, Ref, Refs, mark_unique, render, unwrap
+from .tree import COUNT_MS, COUNT_TO, FIND_MS, MAX_ITEMS, WALKER_JS, Item, Ref, Refs, mark_unique, render, unwrap
 
 # BiDi errors that mean "this node or frame no longer exists".
 STALE_ERRORS = {"no such node", "no such element", "stale element reference", "detached shadow root", "no such frame"}
@@ -1007,11 +1007,19 @@ class Browser:
     # -- page content -----------------------------------------------------
 
     async def _walk(
-        self, context: str, root: dict | None = None, count_to: int = 0, max_items: int = MAX_ITEMS
-    ) -> tuple[list[tuple[Item, dict | None]], int, list[tuple[int, Item]]]:
+        self,
+        context: str,
+        root: dict | None = None,
+        count_to: int = 0,
+        max_items: int = MAX_ITEMS,
+        budget: int = COUNT_MS,
+    ) -> tuple[list[tuple[Item, dict | None]], int, list[tuple[int, Item]], bool]:
         """One frame's outline, or root's: (item, child frame or None) pairs, how many lines it has
-        (counted up to count_to), and the sections that start past the pairs, with their line numbers."""
-        out, total, later = await self.run(context, WALKER_JS, max_items, root, count_to, timeout=20)
+        (counted up to count_to, or for budget ms past the first MAX_ITEMS), the sections that start
+        past the pairs, with their line numbers, and whether the walk stopped before the page's end."""
+        out, total, later, stopped = await self.run(
+            context, WALKER_JS, max_items, root, count_to, budget, min(max_items, MAX_ITEMS), timeout=20
+        )
         items = [
             (Item(d, line, context, node and node["sharedId"], key, size=size), frame)
             for d, line, node, frame, key, size in out
@@ -1019,7 +1027,7 @@ class Browser:
         sections = [
             (n, Item(d, line, context, node["sharedId"], key, size=size)) for d, line, node, key, size, n in later
         ]
-        return items, total, sections
+        return items, total, sections, bool(stopped)
 
     async def _section(self, key: str, ref: Ref):
         """_walk from the ref's element."""
@@ -1042,16 +1050,20 @@ class Browser:
         """
         items: list[Item] = []
         later: list[tuple[int, Item]] = []
-        truncated, total = False, 0
+        truncated, total, stopped = False, 0, False
 
         async def collect(context: str, base: int, walked=None):
-            nonlocal truncated, total
+            nonlocal truncated, total, stopped
             if walked is None:
                 # find looks further than read_page shows, so it reaches what a cut outline left out.
-                walked = await self._walk(context, count_to=COUNT_TO, max_items=COUNT_TO if query else MAX_ITEMS)
+                if query:
+                    walked = await self._walk(context, count_to=COUNT_TO, max_items=COUNT_TO, budget=FIND_MS)
+                else:
+                    walked = await self._walk(context, count_to=COUNT_TO)
                 self._outlines[context] = [item.line for item, _ in walked[0][:MAX_ITEMS]]
-            out, lines, sections = walked
-            truncated |= lines > len(out)
+            out, lines, sections, cut = walked
+            stopped |= cut
+            truncated |= cut or lines > len(out)
             total += lines
             later.extend((n, replace(it, depth=it.depth + base)) for n, it in sections)
             for item, frame in out:
@@ -1085,7 +1097,7 @@ class Browser:
             await asyncio.sleep(0.5)
             items.clear()
             later.clear()
-            truncated, total = False, 0
+            truncated, total, stopped = False, 0, False
             await collect(tab["context"], 0)
         mark_unique(items, tab["context"])
         if key and ref.context == tab["context"]:
@@ -1106,8 +1118,8 @@ class Browser:
             if not items:
                 return ""
             await self._near(items)
-            return render(items, self.refs, tab["id"], truncated, url, self._session, matches=True)
-        outline = render(items, self.refs, tab["id"], truncated, url, self._session, total, later)
+            return render(items, self.refs, tab["id"], truncated, url, self._session, total, matches=True)
+        outline = render(items, self.refs, tab["id"], truncated, url, self._session, total, later, stopped=stopped)
         return f"{found.strip()}\n{outline}" if found else outline
 
     async def _near(self, items: list[Item]) -> None:

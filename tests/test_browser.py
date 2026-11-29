@@ -32,13 +32,15 @@ class FakeBrowser(Browser):
         contexts = [c for c in self.contexts if c["context"] == params.get("root", c["context"])]
         return {"contexts": contexts}
 
-    async def _walk(self, context, root=None, count_to=0, max_items=600):
+    stopped = False  # the walker ran out of time before the page's end
+
+    async def _walk(self, context, root=None, count_to=0, max_items=600, budget=300):
         items = self.pages.get(context, [])
         if root:  # the root's line and the deeper ones after it
             start = next((i for i, it in enumerate(items) if it.shared_id == root["sharedId"]), len(items))
             end = next((j for j in range(start + 1, len(items)) if items[j].depth <= items[start].depth), len(items))
             items = [replace(it, depth=it.depth - items[start].depth) for it in items[start:end]]
-        return [(it, None) for it in items], len(items), []
+        return [(it, None) for it in items], len(items), [], self.stopped
 
 
 async def ids(b):
@@ -250,21 +252,39 @@ async def test_refs_from_one_section_are_found_again_only_if_unique_on_the_page(
 
 
 async def test_find_searches_past_what_read_page_shows():
-    from zenpilot.tree import COUNT_TO
+    from zenpilot.tree import COUNT_MS, COUNT_TO, FIND_MS
 
     b = FakeBrowser([ctx("a", "https://shop.example.com/")])
     await ids(b)
     b.pages["a"] = [Item(0, f'button "Pay {i}"', "a", f"n{i}", f'button "Pay {i}"') for i in range(3)]
     walk, seen = b._walk, []
 
-    async def spy(context, root=None, count_to=0, max_items=600):
-        seen.append(max_items)
-        return await walk(context, root, count_to, max_items)
+    async def spy(context, root=None, count_to=0, max_items=600, budget=300):
+        seen.append((max_items, budget))
+        return await walk(context, root, count_to, max_items, budget)
 
     b._walk, b.run = spy, no_near
     await b.read_page(await b.tab("t1"), lambda url: None, "pay")
     await b.read_page(await b.tab("t1"), lambda url: None)
-    assert seen == [COUNT_TO, 600]
+    assert seen == [(COUNT_TO, FIND_MS), (600, COUNT_MS)]
+
+
+async def test_a_walk_that_ran_out_of_time_says_so():
+    b = FakeBrowser([ctx("a", "https://shop.example.com/")])
+    await ids(b)
+    b.pages["a"] = [Item(0, f'button "Pay {i}"', "a", f"n{i}", f'button "Pay {i}"') for i in range(3)]
+    b.stopped, b.run = True, no_near
+    tab = await b.tab("t1")
+    # It counted only these 3 lines before its time ran out, so there are more.
+    assert (await b.read_page(tab, lambda url: None)).endswith(
+        '[cut after 3 of 3+ lines. To see more, use find("…") for a control, or get_text for the text]'
+    )
+    assert (await b.read_page(tab, lambda url: None, "pay 1")).splitlines() == [
+        'r4 button "Pay 1"',
+        "[only the first 3 lines of the page were searched. To look further, read one section with read_page(ref=…)]",
+    ]
+    b.stopped = False
+    assert "searched" not in await b.read_page(tab, lambda url: None, "pay 1")
 
 
 async def test_a_section_that_was_rendered_again_is_found_again():
@@ -278,7 +298,7 @@ async def test_a_section_that_was_rendered_again_is_found_again():
     ]
     walk = b._walk
 
-    async def stale_first(context, root=None, count_to=0, max_items=600):
+    async def stale_first(context, root=None, count_to=0, max_items=600, budget=300):
         if root == {"sharedId": "old"}:
             raise BiDiError("no such node", "")
         return await walk(context, root, count_to)

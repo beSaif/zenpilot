@@ -1,12 +1,13 @@
 // Runs in the page via script.callFunction. Walks the rendered tree (including
-// open shadow roots) from root, or the body, and returns [items, total, later]:
+// open shadow roots) from root, or the body, and returns [items, total, later, stopped]:
 // items is the first maxItems lines, each [depth, line, node|null, frameWindow|null, key|null, size];
 // total counts all lines, up to countTo; later lists the sections that start past maxItems,
 // each [depth, line, node, key, size, line number]. size is how many lines a section holds, 0 for
-// other lines.
+// other lines. stopped means the walk ended before the page did: at countTo lines, or budget ms
+// after the first floor lines (default maxItems), so total and sizes are then only lower bounds.
 // Nodes come back as BiDi sharedIds; key is a control's or section's role and name, which find it
 // again after a re-render.
-(maxItems, root, countTo) => {
+(maxItems, root, countTo, budget, floor) => {
   const INTERACTIVE = [
     "a[href]", "button", "input:not([type=hidden])", "select", "textarea", "summary",
     "[contenteditable='']", "[contenteditable=true]", "[onclick]", "[tabindex]:not([tabindex='-1'])",
@@ -175,14 +176,17 @@
   };
 
   // Past maxItems, lines are only counted, so the note at the end can say how much is left
-  // and which sections hold it. Counting stops at countTo, which bounds the time on huge pages.
+  // and which sections hold it. Counting stops at countTo lines, or budget ms after the first
+  // floor lines: describing every line of a huge page takes seconds, and the first floor lines
+  // are all a plain read_page needs.
   const out = [];
   const later = [];
   let total = 0;
   let truncated = false;  // stopped counting
+  let deadline = Infinity;
   const emit = (depth, line, node = null, frame = null, key = null, size = 0) => {
-    if (total >= Math.max(countTo || 0, maxItems)) { truncated = true; return false; }
-    total++;
+    if (total >= Math.max(countTo || 0, maxItems) || performance.now() > deadline) { truncated = true; return false; }
+    if (++total === (floor || maxItems)) deadline = performance.now() + (budget || 0);
     if (out.length < maxItems) out.push([depth, line, node, frame, key, size]);
     return true;
   };
@@ -310,5 +314,5 @@
 
   walk(root || document.body || document.documentElement, 0);
   for (const p of popupOwner.keys()) if (!root || root.contains(p)) place(p, 0);  // popups whose combobox isn't shown
-  return [out, total, later];
+  return [out, total, later, truncated];
 }

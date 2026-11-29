@@ -8,6 +8,10 @@ from importlib.resources import files
 WALKER_JS = (files("zenpilot") / "walker.js").read_text()
 MAX_ITEMS = 600  # per frame, enforced in the page
 COUNT_TO = MAX_ITEMS * 20  # lines counted past MAX_ITEMS, to say how much a cut outline left out
+# How long the walker goes on past MAX_ITEMS lines: counting, for read_page's note on a cut
+# outline, or searching, for find. Each line costs about as much as a shown one.
+COUNT_MS = 300
+FIND_MS = 2000
 MAX_CHARS = 12_000  # whole output
 MAX_SECTIONS = 4  # suggested in the note on a cut outline
 
@@ -103,13 +107,15 @@ def render(
     total: int = 0,
     later: list[tuple[int, Item]] = (),
     matches: bool = False,
+    stopped: bool = False,
 ) -> str:
     """Format items as an indented outline, assigning refs to interactive nodes and sections.
 
     Over budget, plain text lines go first (get_text covers prose), then the tail. truncated means
     the page had more lines than items: total of them, with later the sections that start past
-    them, as (line number in their frame, section). A cut outline ends with a note naming
-    sections to read next; matches marks find's results, which get a note of their own.
+    them, as (line number in their frame, section). stopped means the walker didn't reach the
+    page's end, so total is only a lower bound. A cut outline ends with a note naming sections
+    to read next; matches marks find's results, which get a note of their own.
     """
     # Line numbers in each frame, as the walker counts them, to tell which sections nest.
     starts, seen = {}, Counter()
@@ -138,12 +144,12 @@ def render(
         size += len(line) + 1
     if len(lines) < len(items) or truncated:
         if matches:
-            notes.append(_find_note(len(lines), len(items)))
+            notes.append(_find_note(len(lines), len(items), total))
         else:
             sections = _sections(items, len(lines), truncated, [starts[id(it)] for it in items], later)
             picked = [f"read_page(ref={keys[i] if i in keys else add(it)}) {it.line}" for i, it in sections]
-            # The walker stops counting at COUNT_TO; without a count, all that's known is "more".
-            more = total >= COUNT_TO or (truncated and total <= known)
+            # Where the walker stopped counting, or without a count, all that's known is "more".
+            more = stopped or (truncated and total <= known)
             notes.append(_cut_note(len(lines), f"{max(total, known)}{'+' if more else ''}", picked))
     return "\n".join(lines + notes) if lines else "[no visible content]"
 
@@ -186,7 +192,10 @@ def _cut_note(shown: int, total: str, sections: list[str]) -> str:
     return f"[cut after {shown} of {total} lines. To see more, {more}]"
 
 
-def _find_note(shown: int, matches: int) -> str:
+def _find_note(shown: int, matches: int, searched: int) -> str:
+    # Where a match is isn't part of what's searched, so a longer query can't narrow by it.
     if shown < matches:
-        return f"[cut after {shown} of {matches} matches; try a longer query]"
-    return f"[only the first {COUNT_TO} lines of the page were searched]"
+        more = "use more of the control's name, or read one section with read_page(ref=…)"
+        return f"[cut after {shown} of {matches} matches. To narrow, {more}]"
+    more = "read one section with read_page(ref=…)"
+    return f"[only the first {searched} lines of the page were searched. To look further, {more}]"

@@ -86,8 +86,9 @@ def test_render_passes_through_page_truncation():
     assert out.endswith('[cut after 1 of 1+ lines. To see more, use find("…") for a control, or get_text for the text]')
     out = render([Item(0, 'button "a"', "c", "n")], Refs(), "t1", truncated=True, total=980)
     assert "[cut after 1 of 980 lines." in out
-    out = render([Item(0, 'button "a"', "c", "n")], Refs(), "t1", truncated=True, total=tree.COUNT_TO)
-    assert f"[cut after 1 of {tree.COUNT_TO}+ lines." in out  # the walker stopped counting there
+    # The walker stopped counting there, at COUNT_TO lines or when its time ran out.
+    out = render([Item(0, 'button "a"', "c", "n")], Refs(), "t1", truncated=True, total=3250, stopped=True)
+    assert "[cut after 1 of 3250+ lines." in out
 
 
 def section(depth, line, size, node):
@@ -172,15 +173,20 @@ def test_find_matches_get_a_note_of_their_own(monkeypatch):
     monkeypatch.setattr(tree, "MAX_CHARS", 100)
     items = [Item(0, f'button "Add {i}"', "c", f"p{i}") for i in range(20)]
     out = render(items, Refs(), "t1", matches=True)
-    assert out.endswith(f"[cut after {shown(out)[0]} of 20 matches; try a longer query]")
-    out = render(items[:1], Refs(), "t1", truncated=True, matches=True)
-    assert out.endswith(f"[only the first {tree.COUNT_TO} lines of the page were searched]")
+    assert out.endswith(
+        f"[cut after {shown(out)[0]} of 20 matches. To narrow, use more of the control's name, "
+        "or read one section with read_page(ref=…)]"
+    )
+    out = render(items[:1], Refs(), "t1", truncated=True, total=4100, matches=True)
+    assert out.endswith(
+        "[only the first 4100 lines of the page were searched. To look further, read one section with read_page(ref=…)]"
+    )
 
 
 def test_walker_js_is_a_bare_function_expression():
     # Firefox wraps functionDeclaration in parentheses; a trailing ';' breaks it.
     src = tree.WALKER_JS.strip()
-    assert src.endswith("}") and "(maxItems, root, countTo) =>" in src
+    assert src.endswith("}") and "(maxItems, root, countTo, budget, floor) =>" in src
 
 
 def test_only_unique_top_frame_refs_can_be_found_again():

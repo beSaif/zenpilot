@@ -30,7 +30,9 @@
 <script>
   function log(msg) { document.getElementById("log").textContent += msg + "\n"; }
   const COLORS = ["Blue", "Green", "Red", "Yellow"];
-  document.getElementById("products").innerHTML = Array.from({ length: 400 }, (_, i) => {
+  // ?products=20000 makes a page far longer than the walker has time to count.
+  const PRODUCTS = Number(new URLSearchParams(location.search).get("products")) || 400;
+  document.getElementById("products").innerHTML = Array.from({ length: PRODUCTS }, (_, i) => {
     const name = `${COLORS[i % 4]} mug ${i + 1}, ${10 + (i % 7)} CHF`;
     return `<li><span>${name}</span> <button onclick="log('cart:${i + 1}')">Add to cart</button></li>`;
   }).join("");
