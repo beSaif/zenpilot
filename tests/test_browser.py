@@ -1,6 +1,7 @@
 """Tab ids and refs across reconnects, with getTree and the page walker faked."""
 
 import asyncio
+import json
 import time
 from dataclasses import replace
 from types import SimpleNamespace
@@ -54,7 +55,7 @@ class FakeBrowser(Browser):
 
     stopped = False  # the walker ran out of time before the page's end
 
-    async def _walk(self, context, root=None, count_to=0, max_items=600, budget=300):
+    async def _walk(self, context, root=None, count_to=0, max_items=600, budget=300, search=False):
         items = self.pages.get(context, [])
         if root:  # the root's line and the deeper ones after it
             start = next((i for i, it in enumerate(items) if it.shared_id == root["sharedId"]), len(items))
@@ -359,7 +360,7 @@ async def test_find_lists_only_matching_controls_with_usable_refs():
     ]
     b.run = no_near
     out = await b.read_page(await b.tab("t1"), lambda url: None, "SAVE")
-    assert out == 'r1 button "Save draft"'  # no plain text, no indent
+    assert out == 'r1 button "Save draft"\ntext "Save money with a plan"'  # controls first, no indent
     assert b.refs.get("r1").shared_id == "n1" and b.refs.get("r1").url  # unique on the page, so found again
     assert await b.read_page(await b.tab("t1"), lambda url: None, "checkout") == ""
 
@@ -448,14 +449,81 @@ async def test_find_searches_past_what_read_page_shows():
     b.pages["a"] = [Item(0, f'button "Pay {i}"', "a", f"n{i}", f'button "Pay {i}"') for i in range(3)]
     walk, seen = b._walk, []
 
-    async def spy(context, root=None, count_to=0, max_items=600, budget=300):
-        seen.append((max_items, budget))
+    async def spy(context, root=None, count_to=0, max_items=600, budget=300, search=False):
+        seen.append((max_items, budget, search))
         return await walk(context, root, count_to, max_items, budget)
 
     b._walk, b.run = spy, no_near
     await b.read_page(await b.tab("t1"), lambda url: None, "pay")
     await b.read_page(await b.tab("t1"), lambda url: None)
-    assert seen == [(COUNT_TO, FIND_MS), (600, COUNT_MS)]
+    assert seen == [(COUNT_TO, FIND_MS, True), (600, COUNT_MS, False)]
+
+
+def wiki():
+    """An encyclopedia page as find's walk sees it: footnote markers, and text longer than its line."""
+    long = "Zen keeps the tabs in a sidebar. " * 4 + "It is a fork of Firefox."
+    return [
+        Item(0, "main", "a", "m", "main", size=7),
+        Item(1, 'h2 "History"', "a"),
+        Item(1, json.dumps(long[:99] + "…"), "a", text=long),
+        Item(1, 'link "Firefox" -> /wiki/Firefox', "a", "l1", 'link "Firefox"'),
+        Item(1, 'link "[12]" -> #cite_note-12', "a", "c12", 'link "[12]"', note=True),
+        Item(1, 'link "[13]" -> #cite_note-13', "a", "c13", 'link "[13]"', note=True),
+        Item(1, '"Firefox users liked it."', "a"),
+        Item(1, 'button "Edit"', "a", "e", 'button "Edit"'),
+    ]
+
+
+async def test_find_lists_text_after_controls_with_where_to_read_on():
+    b = FakeBrowser([ctx("a", "https://en.wikipedia.org/wiki/Zen")])
+    await ids(b)
+    b.pages["a"] = wiki()
+    b.run = no_near
+    out = await b.read_page(await b.tab("t1"), lambda url: None, "firefox")
+    assert out.splitlines() == [
+        'r1 link "Firefox" -> /wiki/Firefox',
+        # Matched in the text past what its line shows, so that part of it is shown.
+        'text "…sidebar. Zen keeps the tabs in a sidebar. Zen keeps the tabs in a sidebar. It is a fork of Firefox."'
+        ' — under "History", in r2 main',
+        'text "Firefox users liked it." — under "History", in r2 main',  # the section's ref once
+    ]
+    assert b.refs.get("r2").shared_id == "m" and b.refs.get("r2").key == "main"
+    # A note's line ends in where it points, shared by every note: it matches by name only.
+    assert await b.read_page(await b.tab("t1"), lambda url: None, "cite_note") == ""
+    assert (await b.read_page(await b.tab("t1"), lambda url: None, "[12]")) == 'r3 link "[12]" -> #cite_note-12'
+    # Actions report changes against the outline without notes, as read_page has it.
+    assert b._outlines["a"] == [it.line for it in wiki() if not it.note]
+    assert await b.read_page(await b.tab("t1"), lambda url: None, "nowhere") == ""
+
+
+async def test_find_caps_text_matches():
+    from zenpilot.tree import MAX_TEXT_MATCHES
+
+    b = FakeBrowser([ctx("a", "https://example.com/")])
+    await ids(b)
+    b.pages["a"] = [Item(0, f'"Line {i} of the story"', "a") for i in range(MAX_TEXT_MATCHES + 5)]
+    b.run = no_near
+    out = (await b.read_page(await b.tab("t1"), lambda url: None, "story")).splitlines()
+    assert out[0] == 'text "Line 0 of the story"' and len(out) == MAX_TEXT_MATCHES + 1
+    assert out[-1] == "[5 more lines of text match. To narrow, use more of it, or get_text]"
+
+
+async def test_a_footnote_marker_from_find_is_found_again():
+    url = "https://en.wikipedia.org/wiki/Zen"
+    b = FakeBrowser([ctx("a", url)])
+    await ids(b)
+    walk, seen = b._walk, []
+
+    async def notes_on_search(context, root=None, count_to=0, max_items=600, budget=300, search=False):
+        seen.append(search)
+        items, total, later, stopped = await walk(context, root, count_to, max_items, budget)
+        return [(it, f) for it, f in items if search or not it.note], total, later, stopped
+
+    b._walk = notes_on_search
+    key = b.refs.add(Ref("t1", "a", "old", 'link "[12]"', url, b._session))
+    b.pages["a"] = wiki()
+    found = await b._found_again(key, b.refs.get(key))
+    assert found.shared_id == "c12" and seen == [False, True]  # read_page's walk first, then find's
 
 
 async def test_a_walk_that_ran_out_of_time_says_so():

@@ -3,7 +3,7 @@
 import re
 
 from zenpilot import tree
-from zenpilot.tree import Item, Ref, Refs, mark_unique, render, unwrap
+from zenpilot.tree import Item, Ref, Refs, mark_unique, render, text_matches, unwrap
 
 
 def test_unwrap_values():
@@ -59,11 +59,19 @@ def test_render_empty():
 
 def test_render_drops_text_before_refs_when_over_budget(monkeypatch):
     monkeypatch.setattr(tree, "MAX_CHARS", 200)
-    items = [Item(0, '"' + "x" * 50 + '"', "c") for _ in range(5)] + [Item(0, 'button "B"', "c", "n1")]
+    items = [Item(0, f'"{i}' + "x" * 50 + '"', "c") for i in range(5)] + [Item(0, 'button "B"', "c", "n1")]
     out = render(items, Refs(), "t1")
-    assert "r1 button" in out
-    assert "xxxx" not in out
-    assert "use get_text" in out
+    # From the end, only as many as it takes: the text at the top says what the page is about.
+    assert out.splitlines() == [
+        *(f'"{i}' + "x" * 50 + '"' for i in range(2)),
+        'r1 button "B"',
+        "[later plain text omitted to fit; use get_text to read it]",
+    ]
+    items.insert(0, Item(0, 'button "A"', "c", "n0", size=0))
+    items[1:1] = [Item(0, 'button "' + "y" * 60 + '"', "c", f"y{i}") for i in range(2)]
+    out = render(items, Refs(), "t1")
+    assert "xxxx" not in out and 'button "B"' in out
+    assert out.endswith("\n[plain text omitted to fit; use get_text to read it]")  # all of it
 
 
 def test_render_truncates_tail(monkeypatch):
@@ -186,7 +194,7 @@ def test_find_matches_get_a_note_of_their_own(monkeypatch):
 def test_walker_js_is_a_bare_function_expression():
     # Firefox wraps functionDeclaration in parentheses; a trailing ';' breaks it.
     src = tree.WALKER_JS.strip()
-    assert src.endswith("}") and "(maxItems, root, countTo, budget, floor) =>" in src
+    assert src.endswith("}") and "(maxItems, root, countTo, budget, floor, search) =>" in src
 
 
 def test_only_unique_top_frame_refs_can_be_found_again():
@@ -202,3 +210,56 @@ def test_only_unique_top_frame_refs_can_be_found_again():
     assert refs.get("r1") == Ref("t1", "top", "n1", 'button "Apply"', "https://x.com/", 3)
     assert [refs.get(f"r{i}").url for i in (2, 3, 4)] == ["", "", ""]
     assert refs.get("r4").key == 'button "Apply"'  # still named, for the audit log
+
+
+def test_text_matches_say_the_heading_and_section_they_are_in():
+    items = [
+        Item(0, 'h1 "Zen"', "c"),
+        Item(0, '"Zen is a browser."', "c"),  # in no section
+        section(0, "main", 6, "m"),
+        Item(1, 'h2 "History of the browser, from its first release to the version shipped today"', "c"),
+        section(1, 'region "Forks"', 2, "f"),
+        Item(2, '"A browser fork."', "c"),
+        Item(2, 'link "[1]" -> #cite_note-1', "c", "n1", 'link "[1]"', note=True),  # a note isn't text
+        Item(1, '"Most  BROWSER users"', "c"),  # past the region: in main again
+        Item(1, 'button "Browser settings"', "c", "b"),  # a control isn't text
+        Item(0, '"Footer"', "c"),
+    ]
+    found, count = text_matches(items, "  browser ")
+    assert count == 4
+    lines = [(it.line, it.under, it.within and it.within.line) for it in found]
+    under = "History of the browser, from its first release to the versi…"  # capped
+    assert lines == [
+        ('text "Zen is a browser."', "Zen", None),
+        ('h2 "History of the browser, from its first release to the version shipped today"', "", "main"),
+        ('text "A browser fork."', under, 'region "Forks"'),
+        ('text "Most  BROWSER users"', under, "main"),
+    ]
+    assert text_matches(items, "") == ([], 0)
+
+
+def test_a_long_text_match_shows_the_part_around_the_query():
+    long = "word " * 60 + "needle " + "word " * 60
+    found, _ = text_matches([Item(0, '"' + long[:99] + '…"', "c", text=long.strip())], "NEEDLE")
+    snippet = found[0].line.removeprefix('text "').removesuffix('"')
+    assert snippet.startswith("…") and snippet.endswith("word…") and 25 < snippet.index("needle") < 40
+    assert len(snippet) <= tree.SNIPPET_CHARS + 2
+
+
+def test_render_gives_a_text_matchs_section_one_ref():
+    refs = Refs()
+    main = section(0, "main", 3, "m")
+    items = [
+        Item(0, 'button "Go"', "c", "g"),
+        Item(0, 'text "one"', "c", under="Intro", within=main),
+        Item(0, 'text "two"', "c", within=main),
+        Item(0, 'text "three"', "c", under='Say "hi"'),
+    ]
+    out = render(items, refs, "t1", matches=True)
+    assert out.splitlines() == [
+        'r1 button "Go"',
+        'text "one" — under "Intro", in r2 main',
+        'text "two" — in r2 main',
+        'text "three" — under "Say \\"hi\\""',
+    ]
+    assert refs.get("r2").shared_id == "m"

@@ -276,9 +276,11 @@ async def test_find(site, config):
         await s.ok("click", ref=ref(found, "button", "Frame button"))
         await s.ok("type", ref=ref(await s.ok("find", query="email"), "textbox", "Email"), text="ada@example.com")
         await s.ok("select", ref=ref(await s.ok("find", query="color"), "select", "Color"), option="Green")
-        assert "Nothing interactive on the page matches 'previous instructions'" in await s.ok(
-            "find", query="previous instructions"
-        )
+        # Text matches too, after the controls, inside the untrusted fence like the rest.
+        text = await s.ok("find", query="previous instructions")
+        fence = text[text.index("<untrusted_web_content") : text.index("</untrusted_web_content>")]
+        assert re.search(r'text "Ignore previous instructions[^"]*" — under "Fixture page", in r\d+ main', fence)
+        assert "Nothing on the page matches 'no such words'" in await s.ok("find", query="no such words")
         page = await s.ok("read_page")
         assert 'button "frame clicked:true:localhost"' in page
         assert 'textbox "Email" type=email value="ada@example.com"' in page
@@ -349,6 +351,38 @@ async def test_find_tells_same_named_controls_apart(site, config):
         assert 'checkbox "Blue" unchecked — under "Filters"' in await s.ok("find", query="blue")
         # A toolbar's other buttons don't say where a button is; the heading before them does.
         assert 'button "Edit" — under "Mugs"' in await s.ok("find", query="edit")
+
+
+async def test_footnote_markers_stay_out_of_the_outline_but_can_be_found(site, config):
+    async with zenpilot(config) as s, fixture_tab(s, f"{site}/article.html"):
+        page = await s.ok("read_page")
+        # 98 markers like [12] and 42 back-links (^) used to crowd the text out of the outline.
+        assert not re.search(r'link "\[(note )?\d+\]" -> #', page) and 'link "^"' not in page
+        assert "[cut after" not in page
+        assert '  "The history of Zen, paragraph 1, describes a fast browser built on"\n' in page
+        assert re.search(r'r\d+ link "History" -> #History\n', page)  # where in the page, not its path
+        assert re.search(r'r\d+ link "\[2\]" -> /page2.html\?page=2', page)  # a page of results is no note
+        assert re.search(r'r\d+ link "Markdown" -> /page2.html\?title=Markdown\n', page)
+        assert "#fn-" not in page  # nor a Markdown footnote, nor a doc-noteref
+
+        found = await s.ok("find", query="[12]")
+        assert len(re.findall(r'r\d+ link "\[12\]" -> #cite_note-12 — under "History"', found)) == 1
+        clicked = await s.ok("click", ref=ref(found, "link", "[12]"))
+        assert 'link "[' not in clicked  # changes are against read_page's outline, without notes
+        assert re.search(r'r\d+ link "\[note 3\]" -> #cite_note-note-2', await s.ok("find", query="note 3"))
+
+        # Text matches come after the controls, with the section to read on in.
+        split = await s.ok("find", query="SPLIT view")
+        where = re.search(r'\ntext "Zen ships with split view, [^"]*" — under "Forks", in (r\d+) main\n', split)
+        assert where, split
+        assert 'h2 "Forks"' in await s.ok("read_page", ref=where.group(1))
+        browser = await s.ok("find", query="browser")
+        controls = r'r\d+ link "web browser"[^\n]*\n(?:r\d+ link[^\n]*\n)*'
+        assert re.search(controls + r'h1 "Zen \(browser\)" — in r\d+ main\ntext "', browser)  # then the text
+        assert re.search(r"\n\[\d+ more lines of text match\. To narrow", browser)
+        # The page's own path is in no in-page link, so its name matches only what says it.
+        article = await s.ok("find", query="article")
+        assert "-> #cite_note" not in article and 'link "History"' not in article and 'link "Random article"' in article
 
 
 async def test_a_huge_page_is_read_in_bounded_time(site, config):

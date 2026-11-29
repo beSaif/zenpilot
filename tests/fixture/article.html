@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>zenpilot article fixture</title>
+<style>
+  body { font-family: sans-serif; margin: 20px; display: grid; grid-template-columns: 180px 1fr; gap: 16px; }
+  header, footer { grid-column: 1 / -1; }
+  sup { line-height: 0; }
+</style>
+</head>
+<body>
+<!-- Like a Wikipedia article: paragraphs full of links and footnote markers, then a references list. -->
+<header><nav aria-label="Site"><a href="/index.html">Main page</a> <a href="/page2.html">Random article</a></nav></header>
+<nav aria-label="Contents" id="toc"></nav>
+<main id="content">
+  <h1>Zen (browser)</h1>
+  <div id="body"></div>
+  <p>Older revisions: <a href="/page2.html?page=2">[2]</a> <a href="/page2.html?page=3">[3]</a></p>
+  <!-- Footnotes as Markdown renderers and DPUB-ARIA mark them. -->
+  <p>Its manual is written in <a href="/page2.html?title=Markdown">Markdown</a>
+    <sup><a href="#fn-1" id="fnref-1">1</a></sup> with notes <a href="#fn-2" role="doc-noteref"><sup>2</sup></a>.</p>
+  <ol id="fn"><li id="fn-1">A footnote.</li><li id="fn-2">Another footnote.</li></ol>
+  <h2 id="Notes">Notes</h2>
+  <ol class="references" id="notes"></ol>
+  <h2 id="References">References</h2>
+  <ol class="references" id="refs"></ol>
+</main>
+<footer>Article fixture footer</footer>
+<script>
+  const SECTIONS = ["History", "Features", "Design", "Reception", "Development", "Forks"];
+  const LINKS = ["Firefox", "Gecko", "web browser", "open source", "Mozilla", "tab", "sidebar", "macOS", "Linux"];
+  const WORDS = ["fast", "private", "calm", "compact", "familiar", "flexible"];
+  let cite = 0;
+  const ref = () => {
+    cite++;
+    return `<sup id="cite_ref-${cite}" class="reference"><a href="#cite_note-${cite}">` +
+      `<span class="cite-bracket">[</span>${cite}<span class="cite-bracket">]</span></a></sup>`;
+  };
+  const link = (i) => `<a href="/page2.html?title=${encodeURIComponent(LINKS[i % LINKS.length])}">${LINKS[i % LINKS.length]}</a>`;
+  let body = "", n = 0;
+  SECTIONS.forEach((title, s) => {
+    body += `<h2 id="${title}">${title}</h2>`;
+    for (let p = 0; p < 5; p++, n++) {
+      const word = WORDS[n % WORDS.length];
+      body += `<p>The ${title.toLowerCase()} of Zen, paragraph ${p + 1}, describes a ${word} browser built on ${link(n)}` +
+        ` and ${link(n + 1)}.${ref()}${ref()} It keeps the tab bar in a ${link(n + 2)} so pages get more room,` +
+        ` and many reviewers called the browser ${word} and easy to learn.${ref()}` +
+        (p === 2 ? `<sup class="reference"><a href="#cite_note-note-${s}">[note ${s + 1}]</a></sup>` : "") +
+        ` Settings sync between devices once you sign in to an account.</p>`;
+    }
+  });
+  body += "<p>Zen ships with split view, which shows two tabs side by side in one window.</p>";
+  document.getElementById("body").innerHTML = body;
+  document.getElementById("toc").innerHTML = "<h2>Contents</h2><ul>" +
+    SECTIONS.map((t) => `<li><a href="#${t}">${t}</a></li>`).join("") + "</ul>";
+  document.getElementById("notes").innerHTML = SECTIONS.map((t, s) =>
+    `<li id="cite_note-note-${s}"><span class="mw-cite-backlink"><b><a href="#cite_ref-note-${s}">^</a></b></span>` +
+    ` <span class="reference-text">A note about ${t.toLowerCase()}.</span></li>`).join("");
+  document.getElementById("refs").innerHTML = Array.from({ length: cite }, (_, i) =>
+    `<li id="cite_note-${i + 1}"><span class="mw-cite-backlink"><b><a href="#cite_ref-${i + 1}">^</a></b></span>` +
+    ` <span class="reference-text"><cite>Writer ${i + 1}. <a class="external" href="/page2.html?source=${i + 1}">` +
+    `"Source ${i + 1}"</a>. Example News. Retrieved 1 May 2025.</cite></span></li>`).join("");
+</script>
+</body>
+</html>
