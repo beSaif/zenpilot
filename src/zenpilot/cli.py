@@ -13,7 +13,7 @@ from pathlib import Path
 
 from . import report as reports
 from . import zen
-from .safety import CONFIG_PATH, grants, load_config, normalize_domain, revoke, set_config_value
+from .safety import CONFIG_PATH, grants, load_config, revoke, set_config_value, site_name
 
 NAME = "zenpilot"
 DESKTOP_CONFIG = Path(
@@ -239,21 +239,37 @@ def doctor(args) -> int:
 
 def allow(args) -> int:
     cfg = load_config()
-    domains = [normalize_domain(d) for d in args.domains]
-    if "" in domains:
-        raise ValueError("not a domain: " + args.domains[domains.index("")])
-    if args.remove:
-        new = [d for d in cfg.allowlist if d not in domains]
-        if set(domains) & set(grants()):
-            revoke(domains)
-    else:
-        new = list(dict.fromkeys(cfg.allowlist + domains))
+    if not args.domains:
+        print(f"Allowlist: {', '.join(cfg.allowlist) or '(empty)'}")
+        if granted := _grants():
+            print(f"For now: {granted}")
+        return 0
+    new, granted, bad = list(cfg.allowlist), grants(), False
+    for text in args.domains:
+        site = site_name(text)
+        parent = site and next((d for d in new if site.endswith("." + d)), None)
+        if site is None:
+            print(f'✗ "{text}" isn\'t a site name. Try a hostname like example.com')
+            bad = True
+        elif args.remove and (site in new or site in granted):
+            new = [d for d in new if d != site]
+            granted.pop(site, None)
+            print(f"✓ Removed {site}")
+        elif args.remove and parent:
+            print(f"· {site} is allowed through {parent}, so nothing changed. Remove {parent} to block it.")
+        elif args.remove:
+            print(f"· {site} wasn't allowed; nothing changed")
+        elif site in new or parent:
+            print(f"· {site} was already allowed" + (f" (through {parent})" if parent else ""))
+        else:
+            new.append(site)
+            is_ip = ":" in site or site.replace(".", "").isdigit()
+            print(f"✓ Added {site}" + (" (and its subdomains)" if "." in site and not is_ip else ""))
     if new != cfg.allowlist:
         set_config_value("allowlist", new)
-    print(f"Allowlist: {', '.join(new) or '(empty)'}")
-    if granted := _grants():
-        print(f"For now: {granted}")
-    return 0
+    if gone := [d for d in grants() if d not in granted]:
+        revoke(gone)
+    return 1 if bad else 0
 
 
 def _grants() -> str:

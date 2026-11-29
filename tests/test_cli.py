@@ -1,5 +1,6 @@
 """Profile handling, config editing and client registration, without touching the real Zen or Claude."""
 
+import argparse
 import json
 import os
 import subprocess
@@ -142,30 +143,72 @@ def test_set_config_value_keeps_comments(tmp_path):
     assert cfg.allowlist == ["localhost", "github.com"] and cfg.profile == "Default (release)"
 
 
-def test_allow(tmp_path, monkeypatch, capsys):
+@pytest.fixture
+def config(tmp_path, monkeypatch):
+    """A config file in tmp_path for the commands to read and change."""
     path = tmp_path / "config.toml"
+    monkeypatch.setattr(cli, "CONFIG_PATH", path)
     monkeypatch.setattr(cli, "load_config", lambda: load_config(path))
     monkeypatch.setattr(cli, "set_config_value", lambda k, v: set_config_value(k, v, path))
-    args = type("Args", (), {"domains": ["https://GitHub.com/beSaif", "*.example.org", "localhost"], "remove": False})
-    cli.allow(args)
-    assert load_config(path).allowlist == ["localhost", "127.0.0.1", "github.com", "example.org"]
-    args.domains, args.remove = ["127.0.0.1"], True
-    cli.allow(args)
-    assert load_config(path).allowlist == ["localhost", "github.com", "example.org"]
-    assert capsys.readouterr().out.endswith("Allowlist: localhost, github.com, example.org\n")
+    return path
 
 
-def test_allow_lists_and_removes_sites_allowed_for_a_while(tmp_path, monkeypatch, capsys):
-    path = tmp_path / "config.toml"
-    monkeypatch.setattr(cli, "load_config", lambda: load_config(path))
-    monkeypatch.setattr(cli, "set_config_value", lambda k, v: set_config_value(k, v, path))
+def allow(*domains, remove=False):
+    return cli.allow(argparse.Namespace(domains=list(domains), remove=remove))
+
+
+def test_allow(config, capsys):
+    assert allow("https://GitHub.com/beSaif", "*.example.org", "localhost", "[::1]") == 0
+    assert load_config(config).allowlist == ["localhost", "127.0.0.1", "github.com", "example.org", "::1"]
+    assert capsys.readouterr().out.splitlines() == [
+        "✓ Added github.com (and its subdomains)",
+        "✓ Added example.org (and its subdomains)",
+        "· localhost was already allowed",
+        "✓ Added ::1",
+    ]
+    assert allow("127.0.0.1", remove=True) == 0
+    assert load_config(config).allowlist == ["localhost", "github.com", "example.org", "::1"]
+    assert capsys.readouterr().out == "✓ Removed 127.0.0.1\n"
+    assert allow() == 0
+    assert capsys.readouterr().out == "Allowlist: localhost, github.com, example.org, ::1\n"
+
+
+def test_allow_says_when_nothing_changed(config, capsys):
+    allow("example.org")
+    capsys.readouterr()
+    before = config.read_text()
+    assert allow("mail.example.org", "192.168.1.10") == 0
+    assert allow("nope.com", "mail.example.org", remove=True) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        "· mail.example.org was already allowed (through example.org)",
+        "✓ Added 192.168.1.10",
+        "· nope.com wasn't allowed; nothing changed",
+        "· mail.example.org is allowed through example.org, so nothing changed. Remove example.org to block it.",
+    ]
+    assert "192.168.1.10" in config.read_text() and before != config.read_text()
+
+
+def test_allow_saves_the_valid_sites_and_fails_on_the_rest(config, capsys):
+    assert allow("not a domain", "github.com", "github") == 1
+    assert load_config(config).allowlist == ["localhost", "127.0.0.1", "github.com"]
+    assert capsys.readouterr().out.splitlines() == [
+        '✗ "not a domain" isn\'t a site name. Try a hostname like example.com',
+        "✓ Added github.com (and its subdomains)",
+        '✗ "github" isn\'t a site name. Try a hostname like example.com',
+    ]
+    assert allow("", remove=True) == 1
+
+
+def test_allow_lists_and_removes_sites_allowed_for_a_while(config, capsys):
     safety.grant("jobs.example.org")
-    args = type("Args", (), {"domains": [], "remove": False})
-    cli.allow(args)
+    safety.grant("other.example.org")
+    allow()
     assert "For now: jobs.example.org (until " in capsys.readouterr().out
-    args.domains, args.remove = ["jobs.example.org"], True
-    cli.allow(args)
-    assert safety.grants() == {} and "For now" not in capsys.readouterr().out
+    assert allow("jobs.example.org", remove=True) == 0
+    assert list(safety.grants()) == ["other.example.org"]
+    assert capsys.readouterr().out == "✓ Removed jobs.example.org\n"
+    allow()
+    assert "For now: other.example.org" in capsys.readouterr().out
 
 
 def test_zenpilot_in_a_terminal_prints_help(monkeypatch, capsys):
