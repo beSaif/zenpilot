@@ -539,3 +539,92 @@ async def test_network_route_stubs_or_fails_a_request(site, config):
         await s.ok("network_unroute", route_id=re.search(r"Route (\S+):", routed).group(1))
         await s.ok("navigate", url=f"{site}/network.html")
         await s.ok("wait_for", text="fetched: hello from data.json")
+
+
+BADGE_BUTTON_JS = """(name) => {
+  const button = [...globalThis.zenpilotBadge.buttons].find((b) => b.dataset.send === name && !b.hidden);
+  if (!button) return null;
+  const r = button.getBoundingClientRect();
+  return [r.left, r.top, r.width, r.height];
+}"""
+UNDER_BADGE_JS = """(l, t, w, h) => {
+  const el = document.createElement("button");
+  el.textContent = "Under the badge";
+  el.style.cssText = `position: fixed; left: ${l}px; top: ${t}px; width: ${w}px; height: ${h}px`;
+  el.onclick = (e) => log("under-badge:" + e.isTrusted);
+  document.body.append(el);
+}"""
+
+
+async def test_badge_buttons_and_states(site):
+    from zenpilot.browser import Browser
+
+    b = Browser()
+
+    async def badge_state():
+        return await b._sandboxed(ctx, "() => globalThis.zenpilotBadge?.state ?? null")
+
+    async def press(name):
+        """The user's click, in the middle of one of the badge's buttons."""
+        left, top, width, height = await b._sandboxed(ctx, BADGE_BUTTON_JS, name)
+        move = {"type": "pointerMove", "x": int(left + width / 2), "y": int(top + height / 2)}
+        down, up = {"type": "pointerDown", "button": 0}, {"type": "pointerUp", "button": 0}
+        mouse = {"type": "pointer", "id": "user", "parameters": {"pointerType": "mouse"}, "actions": [move, down, up]}
+        await b.call("input.performActions", {"context": ctx, "actions": [mouse]})
+        await asyncio.sleep(0.3)
+
+    try:
+        async with b.session(PORT):
+            other = await b.tab(await b.new_tab())
+            tab = await b.tab(await b.new_tab())
+            ctx = tab["context"]
+            await b.navigate(tab, f"{site}/index.html")
+            await b.set_viewport(tab, 390, 700)
+            await b.mark(other["context"], "Opened a new tab")
+            await b.mark(ctx, "Reading the page")
+            # Only the tab Claude works in has the badge.
+            assert await b._sandboxed(other["context"], "() => !!globalThis.zenpilotBadge") is False
+            assert await badge_state() == "on"
+            # Its buttons fit a phone-sized viewport.
+            for name in ("pause", "stop"):
+                left, _, width, _ = await b._sandboxed(ctx, BADGE_BUTTON_JS, name)
+                assert left >= 0 and left + width <= 390
+            # The page can't read it.
+            outline = await b.read_page(tab, lambda url: None)
+            _, text = await b.get_text(tab, 20_000)
+            for words in ("Stop Claude", "Pause", "Reading the page", "Working"):
+                assert words not in outline and words not in text
+
+            # zenpilot's own click on something under the badge reaches the page and isn't a Stop.
+            await b.run(ctx, UNDER_BADGE_JS, *await b._sandboxed(ctx, BADGE_BUTTON_JS, "stop"))
+            under = ref(await b.read_page(tab, lambda url: None), "button", "Under the badge")
+            assert "covered" not in await b.click(under)
+            assert "under-badge:true" in (await b.get_text(tab, 20_000))[1]
+            assert not b.stopped and await badge_state() == "on"
+            await b.close_tab(other)
+        await asyncio.sleep(1)  # a press where zenpilot just clicked would count as its own click
+
+        # The user's clicks, between tool calls.
+        await press("pause")
+        assert b.paused and await badge_state() == "paused"
+        await press("resume")
+        assert not b.paused and await badge_state() == "on"
+        await press("stop")
+        assert b.stopped and await badge_state() == "stopped"
+        await press("dismiss")
+        assert await badge_state() is None
+        b.stopped = False
+
+        async with b.session(PORT):
+            await b.mark(ctx, "Clicking")
+            await b.show_needs("Allow example.com? Answer the zenpilot popup.")
+            assert await badge_state() == "needs"
+            await b.show_needs(None)
+            assert await badge_state() == "on"
+            await press("stop")  # during a call
+            assert b.stopped and await badge_state() == "stopping"
+        assert await badge_state() == "stopped"
+        await b.set_viewport(tab, None, None)
+        await b.close_tab(tab)
+    finally:
+        await b.close()
