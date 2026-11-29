@@ -575,6 +575,15 @@ async def test_double_right_and_middle_clicks(site, config):
             assert line in log, log
 
 
+async def test_a_download_is_reported_not_called_unchanged(site, config):
+    async with zenpilot(config) as s, fixture_tab(s, f"{site}/extras.html"):
+        page = await s.ok("read_page")
+        # Saved in the test profile's Downloads folder; zenpilot never reads or moves it.
+        out = await s.ok("click", ref=ref(page, "link", "Download file"))
+        assert re.search(r"Download finished: “zenpilot-test-download(\(\d+\))?\.txt” \(in your Downloads", out), out
+        assert "didn't change" not in out
+
+
 async def test_disabled_tools_are_hidden_from_the_list(site, config):
     async with zenpilot(config) as s:
         names = {t.name for t in (await s.client.list_tools()).tools}

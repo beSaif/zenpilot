@@ -9,7 +9,8 @@ from contextlib import asynccontextmanager, suppress
 from dataclasses import replace
 from http.client import responses
 from importlib.resources import files
-from urllib.parse import urlsplit
+from pathlib import PurePosixPath
+from urllib.parse import unquote, urlsplit
 
 import websockets
 
@@ -69,6 +70,11 @@ BODY_BYTES = 1_000_000  # Zen keeps response bodies up to this size for network_
 SECRET_HEADERS = {"cookie", "set-cookie", "authorization", "proxy-authorization"}  # never kept
 MAX_ADDED, MAX_REMOVED = 15, 8  # lines of page changes shown after an action
 DIALOG_CHARS = 1000  # of a dialog's message, which the page chooses
+DOWNLOAD_CHARS = 100  # of a download's file name, which the site chooses
+DOWNLOAD_LIMIT = 50  # downloads remembered, to report when they finish
+DOWNLOAD_WAIT = 3  # seconds an action waits for a download it started to finish
+# Firefox 144 added downloadWillBegin and 145 downloadEnd; subscribing to an unknown event fails.
+DOWNLOAD_EVENTS = ["browsingContext.downloadWillBegin", "browsingContext.downloadEnd"]
 BUTTONS = {"left": 0, "middle": 1, "right": 2}
 DRAG_STEPS = 4  # pointer moves between a drag's two ends
 DRAG_STEP_MS = 50  # per move: Firefox fires dragenter and dragover only for moves that take a while
@@ -460,6 +466,13 @@ def _site(url: str) -> str:
     return urlsplit(url).hostname or ""
 
 
+def _download_name(name: str | None, url: str = "") -> str:
+    """A download's file name, quoted and cut short: the site chooses it."""
+    name = name or PurePosixPath(unquote(urlsplit(url).path)).name or "a file"
+    name = " ".join(name.split())
+    return "\u201c" + (name if len(name) <= DOWNLOAD_CHARS else name[: DOWNLOAD_CHARS - 1] + "\u2026") + "\u201d"
+
+
 class Browser:
     def __init__(self):
         self._bidi: BiDi | None = None
@@ -490,6 +503,9 @@ class Browser:
         self._collector: str | None = None  # Zen's store of response bodies for this session, if it has one
         self.mocking = False  # allow_request_mocking; set per call
         self._routes: dict[str, tuple[str, str, dict]] = {}  # intercept id -> (tab context, BiDi reply, its params)
+        # download id -> {"context", "name", "status": None/"complete"/"canceled", "told": what was reported}.
+        # zenpilot only reports downloads; it never reads or moves the files.
+        self._downloads: dict[str, dict] = {}
 
     # -- connection -------------------------------------------------------
 
@@ -541,6 +557,9 @@ class Browser:
                     )["collector"]
                 except BiDiError:  # an older Zen: requests are listed, without bodies
                     self._collector = None
+                for event in DOWNLOAD_EVENTS:
+                    with suppress(BiDiError):  # an older Zen: downloads go unreported
+                        await bidi.send("session.subscribe", {"events": [event]})
             except BaseException:
                 await bidi.close()  # don't leave an orphaned session behind
                 raise
@@ -553,6 +572,8 @@ class Browser:
             bidi.on("network.beforeRequestSent", self._on_request)
             bidi.on("network.responseCompleted", self._on_response)
             bidi.on("network.fetchError", self._on_response)
+            bidi.on("browsingContext.downloadWillBegin", self._on_download)
+            bidi.on("browsingContext.downloadEnd", self._on_download)
             self._bidi = bidi
 
     def _new_session(self, port: int) -> None:
@@ -569,6 +590,7 @@ class Browser:
         self._dialogs.clear()
         self._frame_tops.clear()
         self._routes.clear()  # Zen drops a session's intercepts when it ends
+        self._downloads.clear()
         self._session += 1
 
     @property
@@ -773,6 +795,40 @@ class Browser:
             )
         else:
             entry["error"] = params.get("errorText") or "failed"
+
+    def _on_download(self, params: dict) -> None:
+        """downloadWillBegin or downloadEnd. Older Zens send no download id, so the URL stands in."""
+        key = params.get("download") or f"{params.get('context')} {params.get('url')}"
+        entry = self._downloads.setdefault(key, {"context": params.get("context"), "status": None, "told": None})
+        if "suggestedFilename" in params or "name" not in entry:
+            entry["name"] = _download_name(params.get("suggestedFilename"), params.get("url") or "")
+        if path := params.get("filepath"):  # the name it was saved under, e.g. "report(1).csv"; never the folder
+            entry["name"] = _download_name(path.replace("\\", "/").rsplit("/", 1)[-1])
+        if status := params.get("status"):
+            entry["status"] = status
+        if len(self._downloads) > DOWNLOAD_LIMIT:
+            del self._downloads[next(iter(self._downloads))]
+
+    def _in_tab(self, context: str | None, top: str) -> bool:
+        """The context is the tab, or a frame of it whose site read_page checked."""
+        return context == top or self._frame_tops.get(context) == top
+
+    def _download_note(self, top: str) -> str:
+        """What happened to the tab's downloads since the last report, or ""."""
+        if not self.allowed(self._pages.get(top, "")):  # the tab moved on to a site that isn't allowed
+            return ""
+        notes = []
+        for d in self._downloads.values():
+            if not self._in_tab(d["context"], top) or d["told"] == (d["status"] or "started"):
+                continue
+            if d["status"] == "complete":
+                notes.append(f"Download finished: {d['name']} (in your Downloads folder)")
+            elif d["status"] == "canceled":
+                notes.append(f"Download canceled: {d['name']}")
+            else:
+                notes.append(f"Download started: {d['name']} (still downloading)")
+            d["told"] = d["status"] or "started"
+        return ". ".join(notes)
 
     def requests(self, tab: dict, url_pattern: str | None = None, limit: int = 50, clear: bool = False) -> list[dict]:
         """The tab's latest requests, oldest first, optionally only those whose URL contains url_pattern."""
@@ -1248,23 +1304,37 @@ class Browser:
         started = self._bidi.expect("browsingContext.navigationStarted", lambda p: p["context"] == top)
         loaded = self._bidi.expect("browsingContext.load", lambda p: p["context"] == top)
         created = self._bidi.expect("browsingContext.contextCreated", lambda p: p.get("parent") is None)
+        # A download link starts a navigation that never loads, so a download ends the wait too.
+        began = self._bidi.expect("browsingContext.downloadWillBegin", lambda p: self._in_tab(p.get("context"), top))
         try:
             await action()
-            await asyncio.wait({started, created}, timeout=0.4)
+            await asyncio.wait({started, created, began}, timeout=0.4)
             notes = []
             if started.done() and not started.exception():
-                try:
-                    await asyncio.wait_for(loaded, 15)
+                await asyncio.wait({loaded, began}, timeout=15, return_when=asyncio.FIRST_COMPLETED)
+                if loaded.done() and not loaded.exception():
                     notes.append(f"Page navigated to {await self.url_of(top)}")
-                except TimeoutError:
+                elif not began.done():
                     notes.append("A navigation started and is still loading")
             if created.done() and not created.exception():
                 tab = self._tab_id(created.result()["context"])
                 notes.append(f"A new tab {tab} opened")
+            if began.done() and not began.exception():
+                await self._wait_downloads(top)
+            if downloads := self._download_note(top):
+                notes.append(downloads)
             return ". ".join(notes)
         finally:
-            for fut in (started, loaded, created):
+            for fut in (started, loaded, created, began):
                 fut.cancel()
+
+    async def _wait_downloads(self, top: str) -> None:
+        """Give the tab's new downloads a moment to finish, so a small file is reported done."""
+        for _ in range(int(DOWNLOAD_WAIT / 0.1)):
+            new = (d for d in self._downloads.values() if d["told"] is None and d["status"] is None)
+            if not any(self._in_tab(d["context"], top) for d in new):
+                return
+            await asyncio.sleep(0.1)
 
     async def _changes(self, ref: Ref) -> str:
         """What changed in the ref's frame since it was last read, with refs for new controls."""

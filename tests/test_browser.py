@@ -822,6 +822,46 @@ async def test_drag_explains_what_stops_it(view, message):
     assert b.actions == []
 
 
+def will_begin(context, name, url="https://shop.example.com/export", download="d1"):
+    return {"context": context, "download": download, "url": url, "suggestedFilename": name}
+
+
+def end(context, status="complete", url="https://shop.example.com/export", download="d1", path=None):
+    event = {"context": context, "download": download, "url": url, "status": status}
+    return event | ({"filepath": path} if path else {})
+
+
+async def test_a_click_that_downloads_says_so_instead_of_nothing_changed():
+    b = await input_browser()
+    b.during = [will_begin("a", "report.csv"), end("a", path="/home/ada/Downloads/report(1).csv")]
+    out = await b.click(b.ref_for(2))
+    # The name it was saved under, so the user finds it; not where.
+    assert out.endswith(". Download finished: “report(1).csv” (in your Downloads folder).")
+    assert "didn't change" not in out and "/home" not in out
+    assert "Download" not in await b.click(b.ref_for(2))  # told once
+
+
+async def test_a_long_download_is_reported_started_then_finished(monkeypatch):
+    monkeypatch.setattr("zenpilot.browser.DOWNLOAD_WAIT", 0.2)
+    b = await input_browser()
+    b.during = [will_begin("a", "big\n" + "x" * 500 + ".zip")]
+    out = await b.click(b.ref_for(2))
+    assert "Download started: “big " + "x" * 95 + "…” (still downloading)." in out  # capped
+    b.during = [end("a")]
+    assert "Download finished: “big x" in await b.click(b.ref_for(2))
+    b.during = [will_begin("a", "", "https://shop.example.com/files/a%20b.pdf", "d2"), end("a", "canceled", "", "d2")]
+    assert "Download canceled: “a b.pdf”" in await b.click(b.ref_for(2))
+
+
+async def test_downloads_of_other_tabs_or_blocked_sites_arent_reported():
+    b = await input_browser()
+    b.during = [will_begin("other", "elsewhere.csv"), end("other")]
+    assert "Download" not in await b.click(b.ref_for(2))
+    b._pages["a"] = "https://bank.example/"  # the tab moved on to a site that isn't allowed
+    b.during = [will_begin("a", "statement.pdf", download="d3"), end("a", download="d3")]
+    assert "statement" not in await b.click(b.ref_for(2))
+
+
 @pytest.mark.parametrize(("box", "message"), [(None, "is stale"), ([0, 0, 1], "no longer visible")])
 async def test_a_ref_screenshot_of_a_gone_element_is_refused(box, message):
     b = ShotBrowser([ctx("a", "https://shop.example.com/")], box)
