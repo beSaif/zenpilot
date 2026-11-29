@@ -472,13 +472,30 @@ def log(args) -> int:
             continue
     if args.errors:
         records = [r for r in records if not r.get("ok")]
-    for r in records[-args.n :] if args.n else records:
-        when = datetime.fromisoformat(r["ts"]).astimezone().strftime("%Y-%m-%d %H:%M:%S")
-        target = _target(r)
-        target = target if len(target) <= 60 else target[:59] + "…"
-        status = "ok" if r.get("ok") else "✗ " + r.get("error", "").split(". ")[0]
-        print(f"{when}  {r['tool']:<10} {target:<60}  {r.get('domain') or '':<24} {status}")
+    rows = [
+        (
+            datetime.fromisoformat(r["ts"]).astimezone().strftime("%b %d %H:%M:%S"),
+            r["tool"],
+            _target(r),
+            r.get("domain") or "",
+            "ok" if r.get("ok") else "✗ " + r.get("error", "").split(". ")[0],
+        )
+        for r in (records[-args.n :] if args.n else records)
+    ]
+    if not rows:
+        print("No failed calls." if args.errors else "No calls yet.")
+        return 0
+    # Each column as wide as its longest entry, up to a cap, so a line fits in about 120 characters.
+    header = ("Time", "Tool", "Target", "Site", "Result")
+    widths = [min(max(len(row[i]) for row in [header, *rows]), cap) for i, cap in enumerate([15, 21, 36, 22])]
+    for row in [header, *rows]:
+        line = "  ".join(_cut(cell, w).ljust(w) for cell, w in zip(row, widths, strict=False)) + "  " + row[4]
+        print(_cut(line, 120))
     return 0
+
+
+def _cut(text: str, width: int) -> str:
+    return text if len(text) <= width else text[: width - 1] + "…"
 
 
 def _update() -> None:

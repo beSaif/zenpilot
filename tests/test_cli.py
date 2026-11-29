@@ -511,12 +511,38 @@ def test_log_prints_a_timeline(tmp_path, monkeypatch, capsys):
     log.write_text("\n".join([lines[0], "not json", *lines[1:]]) + "\n")
     cli.log(type("Args", (), {"n": 50, "errors": False}))
     out = capsys.readouterr().out.splitlines()
-    assert len(out) == 3
-    assert 'click      r55 button "Next"' in out[0] and out[0].rstrip().endswith(f"{site:<24} ok")
-    assert 'upload     r9 file "CV": cv.pdf' in out[1]
-    assert out[2].endswith("✗ Unknown tab id 't5'")
+    assert len(out) == 4
+    assert out[0].split() == ["Time", "Tool", "Target", "Site", "Result"]
+    assert out[0].index("Tool") == out[1].index("click") and out[0].index("Site") == out[1].index(site)
+    assert 'click      r55 button "Next"' in out[1] and out[1].endswith(f"{site}  ok")
+    assert 'upload     r9 file "CV": cv.pdf' in out[2]
+    assert out[3].endswith("✗ Unknown tab id 't5'")
     cli.log(type("Args", (), {"n": 1, "errors": True}))
-    assert capsys.readouterr().out.count("\n") == 1
+    assert capsys.readouterr().out.count("\n") == 2  # the header and the call
+
+
+def test_log_fits_long_calls_in_120_columns(tmp_path, monkeypatch, capsys):
+    path, log = tmp_path / "config.toml", tmp_path / "audit.jsonl"
+    path.write_text(f'audit_log = "{log}"\n')
+    monkeypatch.setattr(cli, "load_config", lambda: load_config(path))
+    record = {
+        "ts": "2026-10-28T06:40:00+00:00",
+        "tool": "read_network_requests",
+        "params": {"url": "https://example.com/" + "a" * 200},
+        "domain": "a-very-long-subdomain.of.some-site.example.com",
+        "ok": False,
+        "error": "x" * 300,
+    }
+    log.write_text(json.dumps(record) + "\n")
+    cli.log(type("Args", (), {"n": 0, "errors": False}))
+    out = capsys.readouterr().out.splitlines()
+    assert max(len(line) for line in out) == 120 and out[1].endswith("…")
+    assert "read_network_requests  https://example.com/aaa" in out[1]
+    cli.log(type("Args", (), {"n": 0, "errors": True}))
+    log.write_text(json.dumps(record | {"ok": True}) + "\n")
+    capsys.readouterr()
+    cli.log(type("Args", (), {"n": 0, "errors": True}))
+    assert capsys.readouterr().out == "No failed calls.\n"
 
 
 @pytest.fixture
