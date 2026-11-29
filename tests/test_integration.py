@@ -237,6 +237,19 @@ async def test_cross_origin_frame_when_allowlisted(site, config):
         assert 'button "frame clicked:true:127.0.0.1"' in await s.ok("read_page")
 
 
+async def test_a_ref_in_a_frame_is_not_read_once_its_site_is_removed(site, config):
+    config(allowlist=("localhost", "127.0.0.1"))
+    async with zenpilot(config) as s, fixture_tab(s, f"{site}/index.html"):
+        page = await s.ok("read_page")
+        button = ref(page[page.index('frame "Cross-origin frame"') :], "button", "Frame button")
+        assert "Frame button" in await s.ok("get_text", ref=button)
+        config(allowlist=("localhost",))  # as `zenpilot allow --remove 127.0.0.1` would leave it
+        for tool in ("read_page", "get_text"):
+            error = await s.err(tool, ref=button)
+            assert "in a frame that can't be read: 127.0.0.1 not allowlisted" in error
+            assert "Frame button" not in error
+
+
 async def test_find(site, config):
     async with zenpilot(config) as s, fixture_tab(s, f"{site}/index.html"):
         found = await s.ok("find", query="FRAME button")

@@ -1042,9 +1042,15 @@ class Browser:
         ]
         return items, total, sections, bool(stopped)
 
-    async def _section(self, key: str, ref: Ref):
+    async def _frame_check(self, key: str, ref: Ref, frame_allowed: Callable[[str], str | None]) -> None:
+        """Refuse a ref in a frame whose site isn't allowed now: it may have been when the ref was read."""
+        if ref.context != self.top_context(ref) and (reason := frame_allowed(await self.url_of(ref.context))):
+            raise BrowserError(f"Ref {key} is in a frame that can't be read: {reason}.")
+
+    async def _section(self, key: str, ref: Ref, frame_allowed: Callable[[str], str | None]):
         """_walk from the ref's element."""
         try:
+            await self._frame_check(key, ref, frame_allowed)
             walked = await self._walk(ref.context, {"sharedId": ref.shared_id}, COUNT_TO)
         except BiDiError as e:
             if e.error in STALE_ERRORS:
@@ -1098,7 +1104,7 @@ class Browser:
         if key:
             # Only this part of the page: the tab's other refs stay, and so does the outline
             # that actions report changes against.
-            ref, walked, found = await self._target(key, self._section)
+            ref, walked, found = await self._target(key, lambda k, r: self._section(k, r, frame_allowed))
             await collect(ref.context, 0, walked)
         else:
             self.refs.drop_tab(tab["id"])
@@ -1150,13 +1156,24 @@ class Browser:
                     where = "in" if n[0] == "in" else "under"
                     it.line += f" — {where} {json.dumps(n[1][:NEAR_CHARS], ensure_ascii=False)}"
 
-    async def get_text(self, tab: dict, max_chars: int, offset: int = 0, key: str | None = None) -> tuple[str, str]:
-        """The page's main text, or the ref key's element's, from offset. Returns (title, text)."""
+    async def get_text(
+        self,
+        tab: dict,
+        frame_allowed: Callable[[str], str | None],
+        max_chars: int,
+        offset: int = 0,
+        key: str | None = None,
+    ) -> tuple[str, str]:
+        """The page's main text, or the ref key's element's, from offset. Returns (title, text).
+
+        frame_allowed(url) gives a reason not to read a ref in a frame.
+        """
         found = ""
         if key:
 
             async def read(key: str, ref: Ref) -> list:
                 try:
+                    await self._frame_check(key, ref, frame_allowed)
                     got = await self.run(ref.context, GET_TEXT_JS, max_chars, offset, {"sharedId": ref.shared_id})
                 except BiDiError as e:
                     if e.error in STALE_ERRORS:

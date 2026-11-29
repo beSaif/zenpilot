@@ -759,7 +759,7 @@ async def get_text(ref: str | None = None, offset: int = 0, max_chars: int = 800
         tab = await browser.tab(browser.ref(ref).tab)
     else:
         tab = await _tab(tab_id)
-    title, text = await browser.get_text(tab, size, max(0, offset), ref)
+    title, text = await browser.get_text(tab, _frame_reason, size, max(0, offset), ref)
     return untrusted(f"# {title}\n\n{text}", tab["url"])
 
 

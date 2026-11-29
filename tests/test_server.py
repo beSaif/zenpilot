@@ -88,8 +88,9 @@ class FakeBrowser:
         self.read = (tab["id"], key)
         return 'r1 button "Save"' if "save" in query.lower() or key else ""
 
-    async def get_text(self, tab, max_chars, offset=0, key=None):
+    async def get_text(self, tab, frame_allowed, max_chars, offset=0, key=None):
         self.text_args = (tab["id"], max_chars, offset, key)
+        self.text_frames = frame_allowed
         return "Form", "Some text"
 
     async def dialog_note(self, context):
@@ -404,6 +405,7 @@ async def test_read_page_and_get_text_of_a_ref_read_its_tab(env):
     assert out.startswith('Tab t1\n<untrusted_web_content source="https://ok.com/form">')
     out = await server.get_text(ref="r1", offset=-5, max_chars=10**9, tab_id="t2")
     assert server.browser.text_args == ("t1", 100_000, 0, "r1")
+    assert server.browser.text_frames is server._frame_reason  # a ref in a frame is checked against the allowlist
     assert out.startswith('<untrusted_web_content source="https://ok.com/form">\n# Form\n\nSome text\n</untrusted')
     await server.get_text(offset=8000)
     assert server.browser.text_args == ("t1", 8000, 8000, None)

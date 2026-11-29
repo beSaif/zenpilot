@@ -308,6 +308,10 @@ async def test_a_section_that_was_rendered_again_is_found_again():
     assert out.splitlines()[:2] == [f'({key} was found again as aside "Filters")', 'r2 aside "Filters"']
 
 
+def allow_all(url):
+    return None
+
+
 class TextBrowser(FakeBrowser):
     """GET_TEXT_JS over self.text, or over self.texts[sharedId] for an element."""
 
@@ -326,11 +330,12 @@ async def test_get_text_says_how_to_read_on():
     await ids(b)
     tab = await b.tab("t1")
     b.text = "a" * 250
-    assert await b.get_text(tab, 100) == ("Shop", "a" * 100 + "\n[more: get_text(offset=100); 250 characters in all]")
-    assert (await b.get_text(tab, 100, 200))[1] == "a" * 50  # the end, no note
-    assert (await b.get_text(tab, 100, 300))[1] == "[no text past offset 300; the text has 250 characters]"
+    more = "\n[more: get_text(offset=100); 250 characters in all]"
+    assert await b.get_text(tab, allow_all, 100) == ("Shop", "a" * 100 + more)
+    assert (await b.get_text(tab, allow_all, 100, 200))[1] == "a" * 50  # the end, no note
+    assert (await b.get_text(tab, allow_all, 100, 300))[1] == "[no text past offset 300; the text has 250 characters]"
     b.text = ""
-    assert (await b.get_text(tab, 100))[1] == "[no text]"
+    assert (await b.get_text(tab, allow_all, 100))[1] == "[no text]"
 
 
 async def test_get_text_of_a_ref():
@@ -340,14 +345,46 @@ async def test_get_text_of_a_ref():
     tab = await b.tab("t1")
     key = b.refs.add(Ref("t1", "a", "rv", 'region "Reviews"', url, b._session))
     b.texts = {"rv": "Great mug. " * 20}
-    _, text = await b.get_text(tab, 100, 100, key)
+    _, text = await b.get_text(tab, allow_all, 100, 100, key)
     assert text.endswith(f"\n[more: get_text(ref={key}, offset=200); 220 characters in all]")
     b.texts = {"rv": None}  # gone from the page
     with pytest.raises(BrowserError, match="stale"):
-        await b.get_text(tab, 100, 0, key)
+        await b.get_text(tab, allow_all, 100, 0, key)
     b.texts = {"rv": "hidden"}  # its innerText would be all of its text, shown or not
     with pytest.raises(BrowserError, match="no longer visible"):
-        await b.get_text(tab, 100, 0, key)
+        await b.get_text(tab, allow_all, 100, 0, key)
+
+
+async def test_a_ref_in_a_frame_whose_site_is_no_longer_allowed_is_not_read():
+    url = "https://shop.example.com/"
+    b = TextBrowser([ctx("a", url)])
+    await ids(b)
+    tab = await b.tab("t1")
+    # Read while reviews.example.net was allowed; then it was removed, or its grant ran out.
+    b.contexts.append(ctx("f", "https://reviews.example.net/widget"))
+    key = b.refs.add(Ref("t1", "f", "rv", 'region "Reviews"', url, b._session))
+    b.pages["f"] = [Item(0, 'region "Reviews"', "f", "rv", 'region "Reviews"', size=1), Item(1, '"Great mug"', "f")]
+    b.texts = {"rv": "Great mug."}
+    ran = []
+
+    async def walk(*args, **kwargs):
+        ran.append("walker")
+
+    async def run(*args, **kwargs):
+        ran.append("GET_TEXT_JS")
+
+    b._walk, b.run = walk, run
+    blocked = {"https://reviews.example.net/widget": "reviews.example.net not allowlisted"}.get
+    msg = f"Ref {key} is in a frame that can't be read: reviews.example.net not allowlisted"
+    with pytest.raises(BrowserError, match=msg):
+        await b.read_page(tab, blocked, key=key)
+    with pytest.raises(BrowserError, match=msg):
+        await b.get_text(tab, blocked, 100, 0, key)
+    assert ran == []
+    # While it's allowed, the frame is read as before.
+    del b._walk, b.run
+    assert await b.read_page(tab, allow_all, key=key) == 'r2 region "Reviews"\n  "Great mug"'
+    assert (await b.get_text(tab, allow_all, 100, 0, key))[1] == "Great mug."
 
 
 async def test_stop_on_the_badge_is_the_users_not_zenpilots_click():
