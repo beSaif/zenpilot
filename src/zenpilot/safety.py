@@ -22,8 +22,9 @@ DEFAULT_CONFIG = """\
 # Sites zenpilot may read or act on. "example.com" also covers its subdomains.
 allowlist = ["localhost", "127.0.0.1"]
 
-# true lets Claude look but not act: clicking, typing, navigating and other
-# actions are blocked.
+# true lets Claude look but not act: the tools that click, type, navigate, open or
+# close tabs and the like are hidden from Claude, and refused if called. Reading,
+# scrolling, switching tabs and screenshots still work.
 read_only = false
 
 # DANGER: true ignores the allowlist and lets zenpilot read and act on any http(s)

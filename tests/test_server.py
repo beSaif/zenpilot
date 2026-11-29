@@ -1026,6 +1026,15 @@ async def test_a_hidden_tool_still_explains_itself_when_called(env):
     assert "read_only = false" in server.READ_ONLY and "reading tools still work" in server.READ_ONLY
 
 
+async def test_read_only_from_claude_desktop_says_where_to_turn_it_off(env, monkeypatch):
+    config, _ = env
+    config.read_only = True
+    monkeypatch.setenv("ZENPILOT_DESKTOP", "1")
+    with pytest.raises(server.ToolError) as e:
+        await server.click(ref="r1")
+    assert "read_only = false in the config, and with Read-only in Claude Desktop under Settings" in str(e.value)
+
+
 async def test_the_tool_list_is_said_to_change_when_the_config_does(env, monkeypatch):
     config, _ = env
     monkeypatch.setattr(server, "_listed", None)
@@ -1126,4 +1135,11 @@ async def test_errors_leave_typed_text_out(env, monkeypatch, capsys):
     monkeypatch.setattr(server.browser, "press", bidi_fails)
     with pytest.raises(server.ToolError, match=r"Zen reported an error \(invalid argument\)\."):
         await server.press_key(keys="hunter2")
+    assert "hunter2" not in config.audit_log.read_text()
+
+    # fill_form's typed text is inside its fields: redact names it as "fields.value".
+    monkeypatch.setattr(server.browser, "fill_form", bidi_fails)
+    monkeypatch.setattr(server.browser, "ref", lambda key: type("R", (), {"tab": "t1"})())
+    with pytest.raises(server.ToolError, match=r"Zen reported an error \(invalid argument\)\."):
+        await server.fill_form(fields=[{"ref": "r1", "value": "hunter2"}])
     assert "hunter2" not in config.audit_log.read_text()

@@ -34,6 +34,7 @@ from .safety import (
     audit,
     check_upload,
     check_url,
+    desktop,
     domain_of,
     grant,
     grants,
@@ -295,6 +296,10 @@ READ_ONLY = (
     "zenpilot is in read-only mode, so you can't do that. Tell the user; reading tools still work. "
     "They can turn it off with read_only = false in the config."
 )
+# The extension's Read-only setting turns it on too, whatever the config says.
+READ_ONLY_DESKTOP = (
+    READ_ONLY.removesuffix(".") + ", and with Read-only in Claude Desktop under Settings → Extensions → zenpilot."
+)
 NEXT_STEP = "Call read_page or list_tabs, try once more, then report_limitation if it still fails."
 ERROR_CHARS = 300  # of an error message zenpilot didn't write, which may quote the page
 
@@ -342,7 +347,7 @@ def tool(mutates: bool = False, redact: tuple[str, ...] = ()):
             typed = any(kwargs.get(r.split(".")[0]) for r in redact)  # "fields.value" is in fields
             try:
                 if mutates and cfg.read_only:
-                    raise Blocked(READ_ONLY)
+                    raise Blocked(READ_ONLY_DESKTOP if desktop() else READ_ONLY)
                 if cfg.auto_launch and not browser.connected:
                     async with _launching:
                         await anyio.to_thread.run_sync(_start_zen, cfg)
