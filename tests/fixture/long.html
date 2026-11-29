@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>zenpilot long fixture</title>
+<style>
+  body { font-family: sans-serif; margin: 20px; display: grid; grid-template-columns: 1fr 200px; gap: 16px; }
+  header, footer { grid-column: 1 / -1; }
+  #products { list-style: none; padding: 0; display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+  #products li { border: 1px solid #ccc; padding: 8px; }
+</style>
+</head>
+<body>
+<!-- Longer than read_page shows at once: the outline is cut and names the sections to read next. -->
+<header><nav aria-label="Main"><a href="/index.html">Home</a> <a href="/page2.html">Help</a></nav></header>
+<main>
+  <h1>Mugs</h1>
+  <pre id="log" aria-label="Log"></pre>
+  <section aria-label="Products"><ul id="products"></ul></section>
+  <section aria-labelledby="reviews-title">
+    <h2 id="reviews-title">Reviews</h2>
+    <table><tbody id="review-rows"></tbody></table>
+  </section>
+</main>
+<aside aria-label="Filters">
+  <h2>Filters</h2>
+  <label><input type="checkbox"> Blue</label>
+  <label><input type="checkbox"> Green</label>
+  <label><input type="checkbox"> Red</label>
+</aside>
+<footer>Long fixture footer</footer>
+<script>
+  function log(msg) { document.getElementById("log").textContent += msg + "\n"; }
+  const COLORS = ["Blue", "Green", "Red", "Yellow"];
+  document.getElementById("products").innerHTML = Array.from({ length: 400 }, (_, i) => {
+    const name = `${COLORS[i % 4]} mug ${i + 1}, ${10 + (i % 7)} CHF`;
+    return `<li><span>${name}</span> <button onclick="log('cart:${i + 1}')">Add to cart</button></li>`;
+  }).join("");
+  const REVIEWS = ["Great mug", "Too small", "Keeps coffee warm", "Chipped on arrival", "Nice color"];
+  document.getElementById("review-rows").innerHTML = Array.from({ length: 20 }, (_, i) =>
+    `<tr><td>Reviewer ${i + 1}</td><td>${REVIEWS[i % 5]}</td><td><button>Helpful</button></td></tr>`).join("");
+</script>
+</body>
+</html>

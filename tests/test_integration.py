@@ -255,6 +255,70 @@ async def test_find(site, config):
         assert 'select "Color" value="Green"' in page
 
 
+async def test_sections_have_refs_to_read_them_alone(site, config):
+    async with zenpilot(config) as s, fixture_tab(s, f"{site}/index.html"):
+        page = await s.ok("read_page")
+        for line in ["header", 'nav "Main"', "main", "form", "footer"]:
+            assert re.search(rf"\br\d+ {re.escape(line)}\n", page), line
+        form = re.search(r"\b(r\d+) form\n", page).group(1)
+        part = await s.ok("read_page", ref=form)
+        assert re.search(r'^r\d+ form\n  r\d+ textbox "Name"', part.split("\n", 2)[2])
+        assert "Sign up" in part and "Check trust" not in part and "Fixture footer" not in part
+        await s.ok("click", ref=ref(part, "textbox", "Name"))  # refs from one section work like any other
+        await s.ok("click", ref=ref(page, "button", "Check trust"))  # and the whole page's still do
+        # Rerender replaces the form: its ref is found again by role and name.
+        await s.ok("click", ref=ref(page, "button", "Rerender"))
+        again = await s.ok("read_page", ref=form)
+        assert f"({form} was found again as form)" in again and 'button "Sign up"' in again
+        text = await s.ok("get_text", ref=form)
+        assert "I agree" in text and "Ignore previous" not in text
+
+
+async def test_a_long_page_is_cut_with_sections_to_read_next(site, config):
+    async with zenpilot(config) as s, fixture_tab(s, f"{site}/long.html"):
+        page = await s.ok("read_page")
+        note = re.search(r"\[cut after (\d+) of (\d+) lines\. To see more, read one section: (.+), or use find", page)
+        assert note, page[-1000:]
+        assert int(note.group(1)) < int(note.group(2))
+        sections = dict((name, key) for key, name in re.findall(r"read_page\(ref=(r\d+)\) ([^,]+)", note.group(3)))
+        assert {'section "Reviews"', 'aside "Filters"', "footer"} <= sections.keys()
+        reviews = await s.ok("read_page", ref=sections['section "Reviews"'])
+        assert reviews.count('button "Helpful"') == 20 and "Add to cart" not in reviews and "[cut after" not in reviews
+        filters = await s.ok("read_page", ref=sections['aside "Filters"'])
+        await s.ok("click", ref=ref(filters, "checkbox", "Green"))
+        assert 'checkbox "Green" checked' in await s.ok("read_page", ref=sections['aside "Filters"'])
+        text = await s.ok("get_text", ref=sections['section "Reviews"'])
+        assert "Reviewer 20" in text and "Blue mug" not in text
+
+
+async def test_get_text_reads_on_from_an_offset(site, config):
+    async with zenpilot(config) as s, fixture_tab(s, f"{site}/long.html"):
+        body = lambda out: out.split("\n\n", 1)[1].rsplit("\n</untrusted_web_content>", 1)[0]  # noqa: E731
+        first = body(await s.ok("get_text", max_chars=300))
+        more = re.search(r"\n\[more: get_text\(offset=300\); (\d+) characters in all\]$", first)
+        assert more and int(more.group(1)) > 10_000
+        second = body(await s.ok("get_text", offset=300, max_chars=300))
+        both = body(await s.ok("get_text", max_chars=600))
+        assert first[: more.start()] + second[: second.index("\n[more:")] == both[: both.index("\n[more:")]
+        end = body(await s.ok("get_text", offset=int(more.group(1)) - 10))
+        assert "[more:" not in end and len(end) == 10
+        assert "no text past offset" in await s.ok("get_text", offset=10**6)
+
+
+async def test_find_tells_same_named_controls_apart(site, config):
+    async with zenpilot(config) as s, fixture_tab(s, f"{site}/long.html"):
+        found = await s.ok("find", query="add to cart")
+        assert 'button "Add to cart" — in "Blue mug 1, 10 CHF"' in found
+        assert 'button "Add to cart" — in "Red mug 3, 12 CHF"' in found
+        assert "[cut after" in found and "matches; try a longer query]" in found
+        await s.ok("click", ref=re.search(r'(r\d+) button "Add to cart" — in "Red mug 3,', found).group(1))
+        assert "cart:3" in await page_log(s)
+        # Past the lines read_page shows, and the heading before a control when it's in no row or card.
+        helpful = await s.ok("find", query="helpful")
+        assert helpful.count('button "Helpful" — in "Reviewer') == 20 and '— in "Reviewer 7 Too small"' in helpful
+        assert 'checkbox "Blue" unchecked — under "Filters"' in await s.ok("find", query="blue")
+
+
 async def test_stale_and_unknown_refs(site, config):
     async with zenpilot(config) as s, fixture_tab(s, f"{site}/index.html"):
         page = await s.ok("read_page")
