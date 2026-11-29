@@ -29,6 +29,8 @@ printf 'port = 9333\nprofile = "zenpilot"\nprompts = false\n' > "$ZENPILOT_CONFI
 uv run zenpilot launch
 ```
 
+Test settings don't reach Claude's own registrations, which belong to the whole computer: `zenpilot doctor` still shows the real Claude Code and Claude Desktop entries, and `zenpilot uninstall` leaves them alone while `ZENPILOT_CONFIG` or `ZENPILOT_STATE` is set.
+
 - Wrap the work in `try`/`finally: await b.close()`. A BiDi session left open, or a process killed with SIGKILL, makes Zen refuse new sessions until it restarts.
 - Close one Zen with `zen.quit_zen(pid, profile)`, taking the pid from `zen.holder(profile)`. Other Zen instances keep running.
 

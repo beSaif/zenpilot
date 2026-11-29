@@ -355,7 +355,7 @@ def test_config_path_and_get(config, monkeypatch, capsys, tmp_path):
     assert out[0] == 'allowlist = ["localhost", "127.0.0.1"]' and len(out) == len(safety.SETTINGS)
     assert "profile = (not set)" in out and f'audit_log = "{tmp_path / "state/audit.jsonl"}"' in out
     assert zenpilot(monkeypatch, "config", "get", "reed_only") == 1
-    assert "unknown setting 'reed_only' (did you mean 'read_only'?)" in capsys.readouterr().err
+    assert "✗ unknown setting 'reed_only' (did you mean 'read_only'?)" in capsys.readouterr().out
     config.write_text("read_only = false\n")  # no allowlist in the file means no sites
     assert zenpilot(monkeypatch, "config", "get", "allowlist") == 0
     assert capsys.readouterr().out == "allowlist = []\n"
@@ -365,10 +365,10 @@ def test_config_says_an_unknown_setting_once(config, monkeypatch, capsys):
     config.write_text("reed_only = true\nprompt = false\n")
     for action in ["get", "set"]:
         assert zenpilot(monkeypatch, "config", action, "reed_only", *(["true"] if action == "set" else [])) == 1
-        assert capsys.readouterr().err.splitlines() == [
-            f"zenpilot: unknown setting 'prompt' (did you mean 'prompts'?) in {config}",  # still says the others
-            "zenpilot: unknown setting 'reed_only' (did you mean 'read_only'?)",
-        ]
+        out, err = capsys.readouterr()
+        assert out == "✗ unknown setting 'reed_only' (did you mean 'read_only'?)\n"
+        # still says the others
+        assert err.splitlines() == [f"zenpilot: unknown setting 'prompt' (did you mean 'prompts'?) in {config}"]
 
 
 def test_config_set(config, monkeypatch, capsys):
@@ -407,7 +407,7 @@ def test_config_set_rejects_bad_values(config, monkeypatch, capsys, argv, error)
     load_config(config)
     before = config.read_text()
     assert zenpilot(monkeypatch, "config", "set", *argv) == 1
-    assert error in capsys.readouterr().err
+    assert f"✗ {error}" in capsys.readouterr().out  # said the way allow says a bad site
     assert config.read_text() == before
 
 
@@ -754,6 +754,11 @@ def machine(tmp_path, monkeypatch):
     tools = Tools({"zenity", "notify-send"})
     monkeypatch.setattr(cli.shutil, "which", lambda name: f"/usr/bin/{name}" if name in tools else None)
     monkeypatch.setattr(zen, "MAC", False)
+    for name in (
+        "ZENPILOT_CONFIG",
+        "ZENPILOT_STATE",
+    ):  # set by conftest; uninstall and doctor read them as test settings
+        monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("DISPLAY", ":0")
     monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
     monkeypatch.delenv("XDG_CURRENT_DESKTOP", raising=False)
@@ -1179,3 +1184,22 @@ def test_delete_profile_refuses_what_isnt_safe(zen_dir, monkeypatch, tmp_path):
     with pytest.raises(zen.ZenError, match="Zen is open"):
         zen.delete_profile("zenpilot")
     assert (zen_dir / "profiles.ini").read_text() == PROFILES and (zen_dir / "Profiles/abc.zenpilot").exists()
+
+
+def test_uninstall_with_test_settings_leaves_claude_alone(installed, machine, monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("ZENPILOT_CONFIG", str(cli.CONFIG_PATH))
+    monkeypatch.setattr(cli, "_interactive", lambda: False)
+    before = len(machine.calls)
+    assert uninstall() == 1  # no terminal: plan only
+    out = capsys.readouterr().out
+    assert "claude mcp remove" not in out and "claude_desktop_config.json" not in out.split("It keeps:")[0]
+    assert "zenpilot in Claude Code and Claude Desktop, because ZENPILOT_CONFIG is set to other settings" in out
+    assert uninstall(yes=True) == 0
+    assert "zenpilot" in json.loads(cli.DESKTOP_CONFIG.read_text())["mcpServers"]  # still registered
+    assert not any(c[1:3] == ["mcp", "remove"] for c in machine.calls[before:])
+
+
+def test_doctor_says_claude_registrations_are_the_whole_computers(machine, monkeypatch):
+    monkeypatch.setenv("ZENPILOT_CONFIG", "/tmp/test-config.toml")
+    code, checks = doctor()
+    assert "whole computer" in checks["Note"]["detail"]

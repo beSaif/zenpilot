@@ -408,6 +408,8 @@ def _checks() -> list[Check]:
                 "sudo apt install libnotify-bin",
             )
 
+    if custom := _custom_settings():
+        add("Claude", "Note", "na", f"{custom}, but these registrations are the whole computer's, not only theirs")
     installed, cmd, scope = _claude_code()
     if cmd:
         add("Claude", "Claude Code", "ok", f"{cmd} ({scope} scope)")
@@ -507,13 +509,16 @@ def _settings_and_logs(cfg) -> tuple[list[Path], list[Path]]:
     return gone, kept
 
 
-def uninstall(args) -> int:
-    try:
-        cfg = load_config() if CONFIG_PATH.exists() else None  # load_config would create it
-    except (OSError, ValueError):
-        cfg = None
-    steps, keeps, later = [], [], []  # (what, how) to remove; what stays; what's left to the user
+def _custom_settings() -> str | None:
+    """Which of ZENPILOT_CONFIG and ZENPILOT_STATE is set, as said to the user; None if neither."""
+    names = [n for n in ("ZENPILOT_CONFIG", "ZENPILOT_STATE") if os.environ.get(n)]
+    if not names:
+        return None
+    return f"{' and '.join(names)} {'is' if len(names) == 1 else 'are'} set to other settings"
 
+
+def _unregister_steps(steps: list, later: list) -> None:
+    """Add taking zenpilot out of Claude Code and Claude Desktop to an uninstall plan."""
     _, code, scope = _claude_code()
     claude = shutil.which("claude")
     if code and claude and scope in ("user", "local"):
@@ -532,6 +537,24 @@ def uninstall(args) -> int:
         later.append("Claude Desktop: restart it, so it stops starting zenpilot.")
     if _desktop_extensions(DESKTOP_CONFIG.parent):
         later.append("The Claude Desktop extension: remove it in Claude Desktop → Settings → Extensions.")
+
+
+def uninstall(args) -> int:
+    try:
+        cfg = load_config() if CONFIG_PATH.exists() else None  # load_config would create it
+    except (OSError, ValueError):
+        cfg = None
+    steps, keeps, later = [], [], []  # (what, how) to remove; what stays; what's left to the user
+
+    if custom := _custom_settings():
+        # Claude's registrations belong to the whole machine, not to these settings: a test run with
+        # its own ZENPILOT_CONFIG must not unregister the zenpilot the user works with.
+        keeps.append(
+            f"zenpilot in Claude Code and Claude Desktop, because {custom}."
+            " Run uninstall without them to remove it there too."
+        )
+    else:
+        _unregister_steps(steps, later)
 
     dedicated = zen.profile_path(zen.DEFAULT_PROFILE)
     deleting = bool(dedicated and args.delete_profile)
@@ -567,8 +590,11 @@ def uninstall(args) -> int:
             what = f"zenpilot's settings and logs in {p}" if p.is_dir() else str(p)
             steps.append((what, lambda p=p: shutil.rmtree(p) if p.is_dir() else p.unlink()))
         later += [f"{p}: it isn't only zenpilot's, so delete what you want from it yourself." for p in kept]
-    elif gone:
-        keeps.append(f"settings and logs in {', '.join(map(str, gone))} (--purge deletes them)")
+    else:
+        if gone:
+            keeps.append(f"settings and logs in {', '.join(map(str, gone))} (--purge deletes them)")
+        if kept:  # not zenpilot's own folders, so --purge leaves them too
+            keeps.append(f"tab ids, site grants and reports in {', '.join(map(str, kept))}")
 
     if steps:
         print("This removes:")
@@ -665,7 +691,8 @@ def config(args) -> int:
     """`zenpilot config path|get|set|edit`."""
     key = getattr(args, "key", None)
     if key is not None and key not in SETTINGS:
-        raise ValueError(unknown_setting(key))
+        print(f"✗ {unknown_setting(key)}")
+        return 1
     if args.action == "path":
         print(CONFIG_PATH)
     elif args.action == "get":
@@ -674,7 +701,11 @@ def config(args) -> int:
         for k in [key] if key else SETTINGS:
             print(f"{k} = {json.dumps(values[k])}" if k in values else f"{k} = (not set)")
     elif args.action == "set":
-        return _set(key, args.values)
+        try:
+            return _set(key, args.values)
+        except ValueError as e:  # a value that doesn't fit: said like allow says a bad site
+            print(f"✗ {e}")
+            return 1
     else:
         return _edit()
     return 0
