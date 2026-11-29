@@ -199,6 +199,14 @@ async def test_audit_names_the_element_a_ref_was(env):
     assert records(config)[-1]["params"] == {"ref": "r1", "element": 'button "Apply"'}
 
 
+async def test_audit_names_the_tab_a_call_worked_on(env):
+    config, _ = env
+    await server.read_page()
+    assert records(config)[-1]["tab"] == "t1"  # the default tab, which the arguments don't name
+    await server.list_tabs()
+    assert "tab" not in records(config)[-1]
+
+
 async def test_list_tabs_says_a_blocked_tab_can_be_asked_for(env):
     config, _ = env
     out = await server.list_tabs()
@@ -244,8 +252,12 @@ async def test_stop_refuses_once_then_asks_to_continue(env):
         await server.click(ref="r1")
     assert answers == []  # the first call after Stop is refused without asking
     answers.append("Keep Stopped")
-    with pytest.raises(server.ToolError, match="pressed Stop"):
+    with pytest.raises(server.ToolError, match="The user chose to keep zenpilot stopped"):
         await server.click(ref="r1")
+    answers.append(None)  # the popup timed out
+    with pytest.raises(server.ToolError, match="Nobody answered the popup") as e:
+        await server.click(ref="r1")
+    assert "pressed Stop" not in str(e.value) and server.browser.stopped
     answers.append("Continue")
     assert await server.click(ref="r1") == "Clicked r1."
     assert server.browser.stopped is False and server.browser.marked == "c1"
@@ -823,14 +835,20 @@ async def test_read_page_of_a_ref_on_a_blocked_site_is_refused(env):
     assert not hasattr(server.browser, "read") and not hasattr(server.browser, "text_args")
 
 
-async def test_resize_window_sets_and_resets_the_viewport_even_in_read_only_mode(env):
-    config, _ = env
-    config.read_only = True  # it changes how the page is laid out, not what's on it
+async def test_resize_window_sets_and_resets_the_viewport(env):
     assert await server.resize_window(width=390, height=844) == "Viewport of t1 is now 390x844."
     assert server.browser.viewport == ("t1", 390, 844)
     assert await server.resize_window() == "Viewport of t1 is now 1200x800 (normal size)."
     assert server.browser.viewport == ("t1", None, None)
     assert server.browser.actions[-1] == "Resized the page"
+
+
+async def test_read_only_mode_refuses_resize_window(env):
+    config, _ = env
+    config.read_only = True  # the size stays in the tab after zenpilot lets go, so it's acting
+    with pytest.raises(server.ToolError, match="read-only mode"):
+        await server.resize_window(width=390, height=844)
+    assert not hasattr(server.browser, "viewport")
 
 
 @pytest.mark.parametrize(
@@ -1149,8 +1167,8 @@ async def test_tools_the_config_turns_off_are_left_out_of_the_list(env):
     config.read_only = True
     reading = await listed()
     assert reading == everything - server.MUTATING
-    assert {"read_page", "screenshot", "resize_window", "report_limitation"} <= reading
-    assert {"click", "drag", "type", "navigate", "upload", "network_route"} & reading == set()
+    assert {"read_page", "screenshot", "scroll", "report_limitation"} <= reading
+    assert {"click", "drag", "type", "navigate", "upload", "network_route", "resize_window"} & reading == set()
 
 
 async def test_a_hidden_tool_still_explains_itself_when_called(env):

@@ -616,6 +616,54 @@ async def test_idle_release_lets_another_client_in(monkeypatch):
         await second.close()
 
 
+BADGES_JS = '() => document.querySelectorAll("zenpilot-badge").length'
+
+
+async def test_after_an_idle_release_the_badge_says_so_then_goes_by_itself(site, monkeypatch):
+    from zenpilot import browser as browser_mod
+
+    monkeypatch.setattr(browser_mod, "IDLE_RELEASE_SECONDS", 0.3)
+    monkeypatch.setattr(browser_mod, "RELEASED_SECONDS", 2)
+    b, observer = browser_mod.Browser(), browser_mod.Browser()
+    url = f"{site}/page2.html"
+
+    async def badges() -> int:
+        """zenpilot-badge elements in the page, seen from another session, as the first one let go."""
+        async with observer.session(PORT):
+            tab = next(t for t in await observer.tabs(probe=False) if t["url"] == url)
+            return await observer.run(tab["context"], BADGES_JS)
+
+    try:
+        async with b.session(PORT):
+            tab = await b.tab(await b.new_tab())
+            await b.navigate(tab, url)
+            await b.mark(tab["context"], "Read the page")
+        await asyncio.sleep(0.8)  # b lets go
+        assert not b.connected
+        assert await badges() == 1  # saying zenpilot let go
+        await observer.close()
+        await asyncio.sleep(2.5)
+        assert await badges() == 0  # its own timer removed it, though the session that made it had ended
+        await observer.close()
+
+        # Claude is back before it goes: one badge, which stays.
+        async with b.session(PORT):
+            tab = await b.tab(tab["id"])
+            await b.mark(tab["context"], "Read the page")
+        await asyncio.sleep(0.8)
+        async with b.session(PORT):
+            tab = await b.tab(tab["id"])
+            await b.mark(tab["context"], "Reading the page")
+            assert await b.run(tab["context"], BADGES_JS) == 1
+            await asyncio.sleep(2.5)
+            assert await b.run(tab["context"], BADGES_JS) == 1
+            assert await b._sandboxed(tab["context"], "() => globalThis.zenpilotBadge?.state") == "on"
+            await b.close_tab(tab)
+    finally:
+        await observer.close()
+        await b.close()
+
+
 async def test_combobox_options_and_select(site, config):
     async with zenpilot(config) as s, fixture_tab(s, f"{site}/index.html"):
         page = await s.ok("read_page")

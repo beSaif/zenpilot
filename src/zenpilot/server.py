@@ -144,6 +144,12 @@ STOPPED = (
     "The user pressed Stop on zenpilot's badge in Zen. Stop what you're doing and ask them how to go on. "
     "If they want you to continue, try again: zenpilot asks them to confirm."
 )
+# Answers to "Let Claude continue in Zen?", worded apart from STOPPED so Claude knows the user was asked.
+KEPT_STOPPED = "The user chose to keep zenpilot stopped. Don't try again; ask them what to do."
+STOP_UNANSWERED = (
+    "Nobody answered the popup asking whether Claude may continue after Stop (it closes after "
+    f"{dialogs.TIMEOUT}s), so zenpilot stays stopped. Ask the user how to go on; trying again asks them again."
+)
 PAUSE_WAIT_SECONDS = 40  # how far into a call an action waits for Resume; MCP clients give up after 60s
 PAUSED = (
     "The user paused zenpilot in Zen and didn't press Resume in time, so nothing was done. "
@@ -159,6 +165,7 @@ _cfg: ContextVar[Config] = ContextVar("cfg")
 _domain: ContextVar[str | None] = ContextVar("domain", default=None)
 _call: ContextVar[tuple[str, dict]] = ContextVar("call", default=("", {}))
 _marked: ContextVar[str | None] = ContextVar("marked", default=None)  # the tab context the badge shows this call on
+_tab_id: ContextVar[str | None] = ContextVar("tab_id", default=None)  # the tab this call worked on, for the log
 _holds: ContextVar[bool] = ContextVar("holds", default=False)  # this call acts on a page, so it waits out a pause
 _started: ContextVar[float] = ContextVar("started", default=0.0)  # time.monotonic() when this call began
 
@@ -344,6 +351,7 @@ def tool(mutates: bool = False, redact: tuple[str, ...] = ()):
             _domain.set(None)
             _call.set((fn.__name__, kwargs))
             _marked.set(None)
+            _tab_id.set(None)
             _started.set(time.monotonic())
             # Pause holds what acts on a page; opening a blank tab doesn't.
             _holds.set(mutates and (fn.__name__ != "new_tab" or bool(kwargs.get("url"))))
@@ -399,7 +407,7 @@ def tool(mutates: bool = False, redact: tuple[str, ...] = ()):
                     if kwargs.get(arg) and (element := browser.ref_key(kwargs[arg])):
                         params[name] = element
                 try:
-                    audit(cfg, fn.__name__, params, _domain.get(), ok, ms, error)
+                    audit(cfg, fn.__name__, params, _domain.get(), ok, ms, error, _tab_id.get())
                 except OSError as e:
                     print(f"zenpilot: audit log write failed: {e}", file=sys.stderr)
                 if finding and session_report.record_call(fn.__name__, _domain.get(), ms, error):
@@ -473,9 +481,9 @@ async def _after_stop(cfg: Config) -> None:
             f"The user pressed Stop on zenpilot's badge in Zen, and {NO_POPUPS} to ask whether to continue. "
             "Ask the user to install zenity, or to restart Claude to clear the Stop."
         )
-    stay = "Keep Stopped"
-    if cfg.prompts and await _popup(question, dialogs.ask, question + detail, [stay, go], stay) != go:
-        raise Blocked(STOPPED)
+    stay = "Keep Stopped"  # the default, so Enter keeps it stopped
+    if cfg.prompts and (answer := await _popup(question, dialogs.ask, question + detail, [stay, go], stay)) != go:
+        raise Blocked(STOP_UNANSWERED if answer is None else KEPT_STOPPED)
     browser.stopped, _stop_told, _doing = False, False, ""
 
 
@@ -542,6 +550,7 @@ async def _tab(tab_id: str | None, use: bool = True, site: bool = True) -> dict:
         # Before the allowlist check: while paused, the user may take the tab to another site.
         await _hold((await browser.tab(tab_id))["context"])
     tab = await browser.tab(tab_id)
+    _tab_id.set(tab["id"])
     if site:
         _domain.set(domain_of(tab["url"]))
         check_url(tab["url"], _cfg.get())
@@ -936,6 +945,7 @@ async def _ref_tab(key: str) -> dict:
     """The tab a ref is in, once the allowlist lets it through. Like a tab_id, it becomes the default."""
     await _check_ref(key)
     tab = await browser.tab(browser.ref(key).tab)
+    _tab_id.set(tab["id"])
     browser.use(tab["id"])
     return tab
 
@@ -1110,7 +1120,7 @@ async def scroll(
     return await browser.scroll(tab, direction, max(1, min(amount, 10_000)), ref)
 
 
-@tool()
+@tool(mutates=True)  # the size outlives the session, so read-only mode doesn't allow it
 async def resize_window(width: int | None = None, height: int | None = None, tab_id: str | None = None) -> str:
     """Set a tab's viewport to width x height CSS pixels (200 to 4000 each), e.g. to check a phone layout.
 

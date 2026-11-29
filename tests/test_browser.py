@@ -820,6 +820,70 @@ async def test_closing_removes_the_badge_and_saves_the_tabs():
         assert load_state("tabs-9222")["tabs"] == [["t1", f"https://x.com/{badge}"]]
 
 
+class ClosingBidi:
+    connected = True
+
+    async def close(self):
+        self.connected = False
+
+
+async def test_an_idle_release_leaves_the_badge_saying_so_and_without_buttons():
+    released = "zenpilot let go of Zen. It comes back when Claude acts again."
+    b = BadgeBrowser()
+    b.contexts, b._bidi = [ctx("a", "https://x.com/")], ClosingBidi()
+    await b.mark("a", "Read the page")
+    b._busy = 1  # a call is running: it isn't idle
+    await b._release_if_idle()
+    assert b._bidi.connected and b.shown[-1][1] == "on"
+    b._busy = 0
+    await b._release_if_idle()
+    # The last render: the page removes it on its own timer, as nothing can after the session ends.
+    assert b.shown[-1] == ("a", "released", released) and not b._bidi.connected
+    assert b._badge_tab is None
+
+
+@pytest.mark.parametrize(
+    "pressed, text",
+    [
+        ("pause", "zenpilot let go of Zen. It stays paused when Claude comes back."),
+        ("stop", "zenpilot let go of Zen. It stays stopped when Claude comes back."),
+    ],
+)
+async def test_pause_and_stop_outlive_an_idle_release(pressed, text):
+    b = BadgeBrowser()
+    b.contexts, b._bidi = [ctx("a", "https://x.com/")], ClosingBidi()
+    await b.mark("a", "Read the page")
+    b.press(pressed, [10, 700, 110, 900])
+    await b._release_if_idle()
+    assert b.shown[-1] == ("a", "released", text)
+    b.reconnect([ctx("a2", "https://x.com/")])  # Claude acts again: the badge comes back as it was
+    await b.mark("a2", None)
+    assert b.shown[-1][1] == ("paused" if pressed == "pause" else "stopped")
+
+
+async def test_an_idle_release_leaves_a_dismissed_badge_gone():
+    b = BadgeBrowser()
+    b.contexts, b._bidi = [ctx("a", "https://x.com/")], ClosingBidi()
+    await b.mark("a", "Read the page")
+    b.press("stop")
+    b.press("dismiss")
+    await asyncio.sleep(0)
+    await b._release_if_idle()
+    assert [s[1] for s in b.shown[-2:]] == ["off", "off"]  # not back to say it let go
+
+
+async def test_the_badge_is_told_how_long_to_linger_after_letting_go():
+    sent = []
+
+    class Calls(Browser):
+        async def call(self, method, params=None, timeout=30):
+            sent.append(params)
+
+    await Calls()._badge("a", "released", "zenpilot let go of Zen.")
+    assert sent[0]["arguments"][4] == {"type": "number", "value": browser_module.RELEASED_SECONDS * 1000}
+    assert 5 <= browser_module.RELEASED_SECONDS <= 15
+
+
 async def test_the_badge_lists_the_last_five_steps():
     b = BadgeBrowser()
     for n in range(7):

@@ -22,8 +22,8 @@ DEFAULT_CONFIG = """\
 # Sites zenpilot may read or act on. "example.com" also covers its subdomains.
 allowlist = ["localhost", "127.0.0.1"]
 
-# true lets Claude look but not act: the tools that click, type, navigate, open or
-# close tabs and the like are hidden from Claude, and refused if called. Reading,
+# true lets Claude look but not act: the tools that click, type, navigate, resize, open
+# or close tabs and the like are hidden from Claude, and refused if called. Reading,
 # scrolling, switching tabs and screenshots still work.
 read_only = false
 
@@ -374,7 +374,17 @@ def untrusted(text: str, source: str) -> str:
 _URL_TAIL = re.compile(r"([a-z]+://[^\s?#]*)[?#][^\s]*")
 
 
-def audit(cfg: Config, tool: str, params: dict, domain: str | None, ok: bool, ms: float, error: str | None = None):
+def audit(
+    cfg: Config,
+    tool: str,
+    params: dict,
+    domain: str | None,
+    ok: bool,
+    ms: float,
+    error: str | None = None,
+    tab: str | None = None,
+):
+    """Add a call to the audit log. tab is the tab id it worked on, which params may not name."""
     if cfg.audit_redact_urls:
         params = {k: _URL_TAIL.sub(r"\1", v) if isinstance(v, str) else v for k, v in params.items()}
         error = error and _URL_TAIL.sub(r"\1", error)
@@ -388,6 +398,8 @@ def audit(cfg: Config, tool: str, params: dict, domain: str | None, ok: bool, ms
     }
     if error:
         record["error"] = error
+    if tab:
+        record["tab"] = tab
     cfg.audit_log.parent.mkdir(parents=True, exist_ok=True)
     with cfg.audit_log.open("a") as f:
         f.write(json.dumps(record) + "\n")

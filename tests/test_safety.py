@@ -230,6 +230,9 @@ def test_audit_appends_jsonl(tmp_path):
     lines = [json.loads(line) for line in c.audit_log.read_text().splitlines()]
     assert [r["tool"] for r in lines] == ["click", "navigate"]
     assert lines[0]["ms"] == 12.3 and lines[1]["error"] == "blocked"
+    assert "tab" not in lines[0]
+    audit(c, "read_page", {"ref": None, "tab_id": None}, "example.com", True, 1, tab="t3")
+    assert json.loads(c.audit_log.read_text().splitlines()[-1])["tab"] == "t3"
 
 
 def test_uploads_are_off_until_folders_are_listed(tmp_path):
