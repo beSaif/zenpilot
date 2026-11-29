@@ -2,11 +2,13 @@
 
 import asyncio
 import time
+from types import SimpleNamespace
 
 import pytest
 
+from zenpilot import browser as browser_module
 from zenpilot.bidi import BiDiError
-from zenpilot.browser import DIALOG_CHARS, NETWORK_LIMIT, TAB_STATE_JS, Browser, BrowserError
+from zenpilot.browser import DIALOG_CHARS, NETWORK_LIMIT, TAB_STATE_JS, Browser, BrowserError, landed
 from zenpilot.tree import Item, Ref
 
 
@@ -1128,3 +1130,109 @@ async def test_a_ref_screenshot_of_a_gone_element_is_refused(box, message):
     with pytest.raises(BrowserError, match=message):
         await b.screenshot(await b.tab("t1"), key)
     assert b.calls == []
+
+
+class HistoryBrowser(FakeBrowser):
+    """Records history calls, answers readyState polls from self.states, and fails traverseHistory with error."""
+
+    def __init__(self, contexts, error=None, states=("complete",)):
+        super().__init__(contexts)
+        self.error, self.states, self.calls = error, list(states), []
+
+    async def call(self, method, params=None, timeout=30):
+        if method == "browsingContext.getTree":
+            return await super().call(method, params, timeout)
+        self.calls.append((method, params))
+        if method == "script.callFunction":
+            state = self.states.pop(0) if len(self.states) > 1 else self.states[0]
+            if isinstance(state, Exception):
+                raise state
+            return {"type": "success", "result": {"type": "string", "value": state}}
+        if self.error:
+            raise BiDiError(*self.error)
+        return {}
+
+
+async def test_back_and_forward_step_through_history_and_wait_for_the_load():
+    b = HistoryBrowser([ctx("a", "https://ok.com/one")], states=[BiDiError("no such frame", ""), "loading", "complete"])
+    tab = await b.tab("t1")
+    b.refs.add(Ref("t1", "a", "n1"))
+    assert await b.go(tab, "back") == ("https://ok.com/one", False)
+    assert b.calls[0] == ("browsingContext.traverseHistory", {"context": "a", "delta": -1})
+    assert len(b.calls) == 4  # polled readyState until the page loaded, past the switch between documents
+    assert b.refs.get("r1") is None and b._last_used == "t1"
+    b.calls.clear()
+    await b.go(tab, "forward")
+    assert b.calls[0] == ("browsingContext.traverseHistory", {"context": "a", "delta": 1})
+
+
+async def test_the_step_and_the_load_share_one_time_limit(monkeypatch):
+    clock = [100.0]
+    monkeypatch.setattr(browser_module, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    b = HistoryBrowser([ctx("a", "https://ok.com/one")])
+    tab = await b.tab("t1")
+    step, waits = b.call, []
+
+    async def slow_step(method, params=None, timeout=30):
+        clock[0] += 25  # Zen took 25s to take the step
+        return await step(method, params, timeout)
+
+    async def loaded(context, timeout=30):
+        waits.append(timeout)
+        return True
+
+    b.call, b._loaded = slow_step, loaded
+    await b.go(tab, "back")
+    assert waits == [5]
+
+
+async def test_reload_waits_for_the_load_itself():
+    b = HistoryBrowser([ctx("a", "https://ok.com/one")])
+    assert await b.go(await b.tab("t1"), "reload") == ("https://ok.com/one", False)
+    assert b.calls == [("browsingContext.reload", {"context": "a", "wait": "complete"})]
+
+
+async def test_going_back_with_no_history_is_explained():
+    b = HistoryBrowser([ctx("a", "https://ok.com/one")], error=("no such history entry", "delta -1"))
+    with pytest.raises(BrowserError, match="There's no page to go back to in t1"):
+        await b.go(await b.tab("t1"), "back")
+
+
+async def test_a_page_still_loading_after_the_step_is_reported():
+    b = HistoryBrowser([ctx("a", "https://ok.com/one")], states=["loading"])
+    tab = await b.tab("t1")
+    assert await b._loaded("a", timeout=0.05) is False
+    b._dialogs["a"] = confirm("a", "Leave?")  # an alert while loading holds the load: don't wait for it
+    b.calls.clear()
+    assert await b.go(tab, "back") == ("https://ok.com/one", True)
+    assert [m for m, _ in b.calls] == ["browsingContext.traverseHistory"]
+
+
+class SettleBrowser(FakeBrowser):
+    """Fires navigationStarted and load (when navigates) for _settle, and takes key presses."""
+
+    def __init__(self, contexts, navigates):
+        super().__init__(contexts)
+        self.navigates = navigates
+        self._bidi = self
+
+    def expect(self, method, predicate=None):
+        fut = asyncio.get_running_loop().create_future()
+        if self.navigates and method in ("browsingContext.navigationStarted", "browsingContext.load"):
+            fut.set_result({"context": "a"})
+        return fut
+
+    async def _keys(self, ref, keys):
+        pass
+
+
+@pytest.mark.parametrize("navigates", [True, False])
+async def test_an_input_action_that_loads_a_page_says_which_tab(navigates):
+    b = SettleBrowser([ctx("a", "https://ok.com/next")], navigates)
+    landed.set(None)
+    out = await b.press(await b.tab("t1"), "Enter")
+    if navigates:
+        assert out == "Pressed Enter. Page navigated to https://ok.com/next."
+        assert landed.get() == {"id": "t1", "context": "a"}
+    else:
+        assert landed.get() is None

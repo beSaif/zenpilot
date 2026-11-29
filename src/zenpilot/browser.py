@@ -6,6 +6,7 @@ import time
 from collections import Counter, deque
 from collections.abc import Awaitable, Callable, Iterable
 from contextlib import asynccontextmanager, suppress
+from contextvars import ContextVar
 from dataclasses import replace
 from http.client import responses
 from importlib.resources import files
@@ -56,6 +57,11 @@ NAMED_KEYS = {
 WAIT_TEXT_JS = '(t) => (document.body?.innerText || "").includes(t)'
 WAIT_VISIBLE_JS = "(el) => el.isConnected && el.getClientRects().length > 0"
 WAIT_POLL_SECONDS = 0.25
+READY_JS = "() => document.readyState"
+HISTORY_STEPS = {"back": -1, "forward": 1}
+# The tab ({"id", "context"}) an input action loaded a page in. Per call, since tool calls run
+# at the same time: each MCP request runs in its own task, with its own copy.
+landed: ContextVar[dict | None] = ContextVar("landed", default=None)
 # Firefox allows one BiDi session. Releasing it when idle lets Claude Desktop and
 # several Claude Code sessions take turns. Zen renames every tab and node in a new
 # session, so tabs get their old ids back by URL, and refs are found again by role and name.
@@ -1188,6 +1194,41 @@ class Browser:
             raise BrowserError(f"Navigation to {url} failed: {e.message or e.error}") from None
         return await self.url_of(tab["context"]), loading
 
+    async def go(self, tab: dict, where: str) -> tuple[str, bool]:
+        """Go "back" or "forward" in the tab's history, or "reload" it, and wait for load. Like navigate."""
+        self.refs.drop_tab(tab["id"])
+        self._last_used = tab["id"]
+        context = tab["context"]
+        try:
+            if where == "reload":
+                await self.call("browsingContext.reload", {"context": context, "wait": "complete"})
+                loading = False
+            else:
+                deadline = time.monotonic() + 30  # for the step and the load together, like navigate's
+                await self.call("browsingContext.traverseHistory", {"context": context, "delta": HISTORY_STEPS[where]})
+                loading = not await self._loaded(context, deadline - time.monotonic())
+        except BrowserTimeout:
+            loading = True
+        except BiDiError as e:
+            if e.error == "no such history entry":
+                raise BrowserError(f"There's no page to go {where} to in {tab['id']}.") from None
+            raise BrowserError(f"Couldn't go {where}: {e.message or e.error}") from None
+        return await self.url_of(context), loading
+
+    async def _loaded(self, context: str, timeout: float = 30) -> bool:
+        """Wait for the tab's page to finish loading, since traverseHistory returns once the step is taken."""
+        deadline = time.monotonic() + timeout
+        while not self._tab_dialogs(context):  # a dialog holds the load until it's answered
+            try:
+                if await self.run(context, READY_JS, timeout=2) == "complete":
+                    return True
+            except (BrowserTimeout, BiDiError):  # between two documents
+                pass
+            if time.monotonic() >= deadline:
+                break
+            await asyncio.sleep(0.1)
+        return False
+
     # -- page content -----------------------------------------------------
 
     async def _walk(self, context: str) -> tuple[list[tuple[Item, dict | None]], bool]:
@@ -1476,6 +1517,7 @@ class Browser:
                 try:
                     await asyncio.wait_for(loaded, 15)
                     notes.append(f"Page navigated to {await self.url_of(top)}")
+                    landed.set({"id": ref.tab, "context": top})
                 except TimeoutError:
                     notes.append("A navigation started and is still loading")
             if created.done() and not created.exception():

@@ -68,7 +68,7 @@
     },
     {
       "name": "new_tab",
-      "description": "Open a new tab, optionally loading url. It becomes active and the default for calls without tab_id."
+      "description": "Open a new tab, optionally loading url. It becomes active and the default for calls without tab_id. Returns the page's outline, like navigate."
     },
     {
       "name": "switch_tab",
@@ -80,7 +80,7 @@
     },
     {
       "name": "navigate",
-      "description": "Load url in a tab and wait for the page to finish loading."
+      "description": "Load url in a tab, or pass 'back', 'forward' or 'reload'. Waits for the page and returns its outline, so you don't need read_page next."
     },
     {
       "name": "read_page",
