@@ -94,6 +94,10 @@ class FakeBrowser:
     async def new_tab(self):
         return "t1"
 
+    async def go(self, tab, where):
+        self.went = (tab["id"], where)
+        return self.landing, False
+
     async def url_of(self, context):
         return self.landing  # the page the tab shows now
 
@@ -560,3 +564,51 @@ async def test_a_page_that_cant_be_read_doesnt_fail_the_navigation(env):
     server.browser.read_page = fails
     out = await server.navigate(url="https://ok.com/done")
     assert out == "Now at https://ok.com/done.\nCouldn't read the new page. Call read_page to see it."
+
+
+@pytest.mark.parametrize("where", ["back", "forward", "reload", " Back "])
+async def test_navigate_goes_back_forward_or_reloads(env, where):
+    config, _ = env
+    out = await server.navigate(url=where, tab_id="t1")
+    assert server.browser.went == ("t1", where.strip().lower())
+    assert out.startswith("Now at https://ok.com/done.\nTab t1\n") and 'r2 button "Next"' in out
+    assert records(config)[-1]["domain"] == "ok.com"  # where it ended up, not "back"
+
+
+async def test_the_badge_says_going_back(env):
+    await server.navigate(url="back")
+    assert server.browser.actions[-2:] == ["Going back", "Went back"]
+    await server.navigate(url="reload")
+    assert server.browser.actions[-1] == "Reloaded the page"
+
+
+async def test_going_back_to_a_blocked_site_asks_like_a_redirect(env):
+    config, answers = env
+    server.browser.landing = "https://mail.example.com/inbox"
+    answers.append("Don't Allow")
+    with pytest.raises(server.ToolError) as e:
+        await server.navigate(url="back")
+    assert "ended up on a site that isn't allowed" in str(e.value)
+    assert "untrusted_web_content" not in str(e.value)
+    assert records(config)[-1]["domain"] == "mail.example.com"
+    # Declined, so going forward and back again doesn't ask again, and shows nothing.
+    with pytest.raises(server.ToolError, match="didn't allow zenpilot to use 'mail.example.com'"):
+        await server.navigate(url="forward")
+    assert answers == []
+    answers.append("Allow for 12 Hours")
+    server.browser.landing = "https://other.example.org/"
+    assert "untrusted_web_content" in await server.navigate(url="back")
+
+
+async def test_navigate_back_from_a_blocked_tab_asks_first(env):
+    _, answers = env
+    answers.append("Don't Allow")
+    with pytest.raises(server.ToolError, match="didn't allow zenpilot to use 'mail.example.com'"):
+        await server.navigate(url="back", tab_id="t2")
+    assert not hasattr(server.browser, "went")
+
+
+async def test_press_key_points_browser_shortcuts_to_navigate():
+    tools = {t.name: t for t in await server.mcp.list_tools()}
+    assert "navigate('back')" in tools["press_key"].description
+    assert "'back', 'forward' or 'reload'" in tools["navigate"].description

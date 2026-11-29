@@ -46,7 +46,7 @@
     },
     {
       "name": "navigate",
-      "description": "Load url in a tab. Waits for the page and returns its outline, so you don't need read_page next."
+      "description": "Load url in a tab, or pass 'back', 'forward' or 'reload'. Waits for the page and returns its outline, so you don't need read_page next."
     },
     {
       "name": "read_page",

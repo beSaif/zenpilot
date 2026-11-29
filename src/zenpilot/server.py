@@ -89,6 +89,13 @@ VIEWPORT_MIN, VIEWPORT_MAX = 200, 4000
 SHOT_MIN = 320  # smallest max_size a screenshot takes
 OUTLINE_CHARS = 6000  # of the outline a page load returns; read_page shows more
 
+# What navigate takes instead of a URL, and what the badge says while and after doing it.
+HISTORY = {
+    "back": ("Going back", "Went back"),
+    "forward": ("Going forward", "Went forward"),
+    "reload": ("Reloading the page", "Reloaded the page"),
+}
+
 # What the badge says a tool is doing, then has done. {el} is the element's name, {site} the URL's site.
 ACTIONS = {
     "new_tab": ("Opening {site}", "Opened {site}"),
@@ -125,6 +132,8 @@ def _action(done: bool = False) -> str:
     name, kwargs = _call.get()
     if name not in ACTIONS:
         return ""
+    if name == "navigate" and (where := str(kwargs.get("url", "")).strip().lower()) in HISTORY:
+        return HISTORY[where][done]
     el = ""
     if key := kwargs.get("ref") and browser.ref_key(kwargs["ref"]):
         role, _, label = key.partition(" ")
@@ -420,14 +429,21 @@ async def _outline(tab: dict) -> str:
 
 @tool(mutates=True)
 async def navigate(url: str, tab_id: str | None = None, outline: bool = True) -> str:
-    """Load url in a tab. Waits for the page and returns its outline, so you don't need read_page next.
+    """Load url in a tab, or pass 'back', 'forward' or 'reload'. Waits for the page and returns
+    its outline, so you don't need read_page next.
 
-    outline=false leaves the outline out.
+    'back' and 'forward' move through the tab's history, which often keeps what the page held,
+    like a half-filled form, where loading its URL again would lose it. outline=false leaves
+    the outline out.
     """
     tab = await _tab(tab_id)
-    _domain.set(domain_of(url))
-    check_url(url, _cfg.get())
-    final, loading = await browser.navigate(tab, url)
+    if (where := url.strip().lower()) in HISTORY:
+        final, loading = await browser.go(tab, where)
+        _domain.set(domain_of(final))
+    else:
+        _domain.set(domain_of(url))
+        check_url(url, _cfg.get())
+        final, loading = await browser.navigate(tab, url)
     arrival = await _arrival(final, loading)
     return arrival + (await _outline(tab) if outline else "")
 
@@ -687,7 +703,8 @@ async def press_key(keys: str, tab_id: str | None = None) -> str:
 
     The keys go to the focused element, so click or type first. Reports a navigation,
     or what changed on the page, like click. Paste shortcuts are refused, to keep the
-    user's clipboard out of the page.
+    user's clipboard out of the page. Browser shortcuts (back, new tab, the address bar)
+    don't reach Zen: use navigate('back'), navigate('forward'), navigate('reload') or new_tab.
     """
     tab = await _tab(tab_id)
     return await browser.press(tab, keys)

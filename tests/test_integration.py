@@ -309,6 +309,39 @@ async def test_page_loads_return_the_outline(site, config):
             await s.call("close_tab", tab_id=tab)
 
 
+async def test_back_forward_and_reload(site, config):
+    async with zenpilot(config) as s, fixture_tab(s, f"{site}/index.html"):
+        await s.ok("navigate", url=f"{site}/page2.html")
+        back = await s.ok("navigate", url="back")
+        assert back.startswith(f"Now at {site}/index.html.\n") and ref(back, "link", "Second page")
+        await s.ok("click", ref=ref(back, "button", "Check trust"))  # the page works, refs and all
+        forward = await s.ok("navigate", url="forward")
+        assert forward.startswith(f"Now at {site}/page2.html.\n") and "You navigated here." in forward
+        assert "no page to go forward to" in await s.err("navigate", url="forward")
+        reloaded = await s.ok("navigate", url="reload")
+        assert reloaded.startswith(f"Now at {site}/page2.html.\n") and ref(reloaded, "link", "Back")
+
+        audit = [json.loads(line) for line in config.audit.read_text().splitlines()]
+        navigations = [r["params"]["url"] for r in audit if r["tool"] == "navigate"]
+        assert navigations[1:] == ["back", "forward", "forward", "reload"]
+        assert all(r["domain"] == "localhost" for r in audit if r["tool"] == "navigate")
+
+
+async def test_going_back_to_a_site_no_longer_allowed_shows_nothing_of_it(site, config):
+    config(allowlist=("localhost", "127.0.0.1"))
+    other = site.replace("localhost", "127.0.0.1")
+    async with zenpilot(config) as s, fixture_tab(s, f"{site}/index.html"):
+        await s.ok("navigate", url=f"{other}/page2.html")
+        await s.ok("navigate", url="back")
+        config(allowlist=("localhost",))
+        refused = await s.err("navigate", url="forward")
+        assert "ended up on a site that isn't allowed" in refused and "127.0.0.1" in refused
+        assert "You navigated here" not in refused and "untrusted_web_content" not in refused
+        assert "not on the zenpilot allowlist" in await s.err("navigate", url="back")  # the tab is off limits now
+        config(allowlist=("localhost", "127.0.0.1"))  # so the tab can go back and be closed
+        assert ref(await s.ok("navigate", url="back"), "link", "Second page")
+
+
 async def test_scroll(site, config):
     async with zenpilot(config) as s, fixture_tab(s, f"{site}/index.html"):
         # Smooth scrolling must have settled before the position is reported.
