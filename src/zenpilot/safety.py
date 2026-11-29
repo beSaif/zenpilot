@@ -192,11 +192,15 @@ def site_name(text: str) -> str | None:
         return str(ipaddress.ip_address(d.removeprefix("[").removesuffix("]")))
     except ValueError:
         pass
-    try:  # "github.com/beSaif" or "localhost:3000", without a scheme
+    try:  # "github.com/beSaif", "localhost:3000" or "127.0.0.1:8080", without a scheme
         d = (urlsplit("//" + d).hostname or "").strip(".")
         d = d if d.isascii() else d.encode("idna").decode()  # Zen gives such hostnames in punycode
     except (ValueError, UnicodeError):
         return None
+    try:
+        return str(ipaddress.ip_address(d))
+    except ValueError:
+        pass
     return d if d == "localhost" or _HOSTNAME.fullmatch(d) else None
 
 
