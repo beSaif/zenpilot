@@ -396,18 +396,25 @@ async def navigate(url: str, tab_id: str | None = None) -> str:
 
 
 @tool()
-async def read_page(tab_id: str | None = None) -> str:
-    """Outline of the page's visible interactive elements and text.
+async def read_page(ref: str | None = None, tab_id: str | None = None) -> str:
+    """Outline of the whole page, or of one section by ref: its interactive elements, headings and text.
 
-    Interactive elements get refs like r12 for click and type. Checkboxes, radios and
-    switches show checked or unchecked. "clickable" marks an element with a pointer
-    cursor but no role, often a custom toggle; its label is usually the text before it.
+    It covers the whole page, not only the part scrolled into view. Interactive elements get
+    refs like r12 for click and type. Sections (main, nav, aside, form, dialog, a named region)
+    get refs too: read_page(ref=...) outlines only that section, get_text(ref=...) reads its text.
+    Checkboxes, radios and switches show checked or unchecked. "clickable" marks an element with
+    a pointer cursor but no role, often a custom toggle; its label is usually the text before it.
     An open dropdown's options are listed under it, the first few only; select picks any.
-    Refs expire when you call read_page again or the page navigates. Refs that click, type
-    and select give for new controls count as this read_page's.
+    A long page is cut, and the note at the end names sections to read next.
+    Refs expire when you call read_page again without ref or the page navigates. Refs that click,
+    type and select give for new controls count as this read_page's. With ref, tab_id is ignored.
     """
-    tab = await _tab(tab_id)
-    outline = await browser.read_page(tab, _frame_reason)
+    if ref is not None:
+        await _check_ref(ref)
+        tab = await browser.tab(browser.ref(ref).tab)
+    else:
+        tab = await _tab(tab_id)
+    outline = await browser.read_page(tab, _frame_reason, key=ref)
     dialog = await browser.dialog_note(tab["context"])
     return f"Tab {tab['id']}\n" + untrusted(outline, tab["url"]) + (f"\n{dialog}" if dialog else "")
 

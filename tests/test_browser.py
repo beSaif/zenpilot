@@ -1,6 +1,7 @@
 """Tab ids and refs across reconnects, with getTree and the page walker faked."""
 
 import asyncio
+from dataclasses import replace
 
 import pytest
 
@@ -31,8 +32,13 @@ class FakeBrowser(Browser):
         contexts = [c for c in self.contexts if c["context"] == params.get("root", c["context"])]
         return {"contexts": contexts}
 
-    async def _walk(self, context):
-        return [(it, None) for it in self.pages.get(context, [])], False
+    async def _walk(self, context, root=None, count_to=0, max_items=600):
+        items = self.pages.get(context, [])
+        if root:  # the root's line and the deeper ones after it
+            start = next((i for i, it in enumerate(items) if it.shared_id == root["sharedId"]), len(items))
+            end = next((j for j in range(start + 1, len(items)) if items[j].depth <= items[start].depth), len(items))
+            items = [replace(it, depth=it.depth - items[start].depth) for it in items[start:end]]
+        return [(it, None) for it in items], len(items), []
 
 
 async def ids(b):
@@ -164,6 +170,64 @@ async def test_find_lists_only_matching_controls_with_usable_refs():
     assert out == 'r1 button "Save draft"'  # no plain text, no indent
     assert b.refs.get("r1").shared_id == "n1" and b.refs.get("r1").url  # unique on the page, so found again
     assert await b.read_page(await b.tab("t1"), lambda url: None, "checkout") == ""
+
+
+async def test_read_page_of_one_section_keeps_the_tabs_refs_and_outline():
+    b = FakeBrowser([ctx("a", "https://shop.example.com/")])
+    await ids(b)
+    b.pages["a"] = [
+        Item(0, "main", "a", "m", "main", size=1),
+        Item(1, 'button "Buy"', "a", "n1", 'button "Buy"'),
+        Item(0, 'aside "Filters"', "a", "f", 'aside "Filters"', size=2),
+        Item(1, 'checkbox "Blue" unchecked', "a", "n2", 'checkbox "Blue"'),
+        Item(1, '"12 results"', "a"),
+    ]
+    tab = await b.tab("t1")
+    await b.read_page(tab, lambda url: None)
+    outline = b._outlines["a"]
+    out = await b.read_page(tab, lambda url: None, key="r3")
+    assert out == 'r5 aside "Filters"\n  r6 checkbox "Blue" unchecked\n  "12 results"'
+    assert b.refs.get("r2").shared_id == "n1"  # refs from the whole page still work
+    assert b._outlines["a"] == outline  # changes after a click are still against the whole page
+
+
+async def test_refs_from_one_section_are_found_again_only_if_unique_on_the_page():
+    url = "https://shop.example.com/"
+    b = FakeBrowser([ctx("a", url)])
+    await ids(b)
+    b.pages["a"] = [
+        Item(0, "main", "a", "m", "main", size=1),
+        Item(1, 'button "Apply"', "a", "n1", 'button "Apply"'),
+        Item(0, 'aside "Filters"', "a", "f", 'aside "Filters"', size=2),
+        Item(1, 'button "Apply"', "a", "n2", 'button "Apply"'),  # unique in the aside, not on the page
+        Item(1, 'button "Clear"', "a", "n3", 'button "Clear"'),
+    ]
+    key = b.refs.add(Ref("t1", "a", "f", 'aside "Filters"', url, b._session))
+    assert await b.read_page(await b.tab("t1"), lambda url: None, key=key) == (
+        'r2 aside "Filters"\n  r3 button "Apply"\n  r4 button "Clear"'
+    )
+    assert [b.refs.get(f"r{i}").url for i in (2, 3, 4)] == [url, "", url]
+
+
+async def test_a_section_that_was_rendered_again_is_found_again():
+    url = "https://shop.example.com/"
+    b = FakeBrowser([ctx("a", url)])
+    await ids(b)
+    key = b.refs.add(Ref("t1", "a", "old", 'aside "Filters"', url, b._session))
+    b.pages["a"] = [
+        Item(0, 'aside "Filters"', "a", "f2", 'aside "Filters"', size=1),
+        Item(1, 'checkbox "Blue"', "a", "n"),
+    ]
+    walk = b._walk
+
+    async def stale_first(context, root=None, count_to=0, max_items=600):
+        if root == {"sharedId": "old"}:
+            raise BiDiError("no such node", "")
+        return await walk(context, root, count_to)
+
+    b._walk = stale_first
+    out = await b.read_page(await b.tab("t1"), lambda url: None, key=key)
+    assert out.splitlines()[:2] == [f'({key} was found again as aside "Filters")', 'r2 aside "Filters"']
 
 
 async def test_stop_on_the_badge_is_the_users_not_zenpilots_click():

@@ -1,5 +1,7 @@
 """Ref table, BiDi value unwrapping and read_page rendering."""
 
+import re
+
 from zenpilot import tree
 from zenpilot.tree import Item, Ref, Refs, mark_unique, render, unwrap
 
@@ -69,22 +71,118 @@ def test_render_truncates_tail(monkeypatch):
     refs = Refs()
     items = [Item(0, f'button "{i}"', "c", f"n{i}") for i in range(50)]
     out = render(items, refs, "t1")
-    assert len(out) < 200
-    assert out.endswith("[truncated: page has more elements than fit]")
-    # Refs are only assigned to lines that were actually shown.
+    assert len(out) < 220
     shown = out.count(" button ")
+    assert out.endswith(
+        f'[cut after {shown} of 50 lines. To see more, use find("…") for a control, or get_text for the text]'
+    )
+    assert "plain text omitted" not in out  # there was none
+    # Refs are only assigned to lines that were actually shown.
     assert refs.get(f"r{shown}") and refs.get(f"r{shown + 1}") is None
 
 
 def test_render_passes_through_page_truncation():
     out = render([Item(0, 'button "a"', "c", "n")], Refs(), "t1", truncated=True)
-    assert out.endswith("[truncated: page has more elements than fit]")
+    assert out.endswith('[cut after 1 of 1+ lines. To see more, use find("…") for a control, or get_text for the text]')
+    out = render([Item(0, 'button "a"', "c", "n")], Refs(), "t1", truncated=True, total=980)
+    assert "[cut after 1 of 980 lines." in out
+    out = render([Item(0, 'button "a"', "c", "n")], Refs(), "t1", truncated=True, total=tree.COUNT_TO)
+    assert f"[cut after 1 of {tree.COUNT_TO}+ lines." in out  # the walker stopped counting there
+
+
+def section(depth, line, size, node):
+    return Item(depth, line, "c", node, line, size=size)
+
+
+def shop(products=40):
+    """header > nav, main > (products list, region "Reviews"), aside "Filters", footer."""
+    items = [section(0, "header", 2, "h"), section(1, 'nav "Main"', 1, "nav"), Item(2, 'link "Home"', "c", "l")]
+    items += [section(0, "main", products + 4, "m"), Item(1, 'h1 "Mugs"', "c")]
+    items += [Item(1, f'button "Add to cart {i}"', "c", f"p{i}") for i in range(products)]
+    items += [section(1, 'region "Reviews"', 2, "rv"), Item(2, 'button "Helpful"', "c", "hp")]
+    items += [Item(2, '"Great mug"', "c")]
+    items += [section(0, 'aside "Filters"', 3, "f")] + [Item(1, f'checkbox "{c}"', "c", f"c{c}") for c in "RGB"]
+    items += [section(0, "footer", 1, "ft"), Item(1, '"Footer text"', "c")]
+    return items
+
+
+def test_sections_get_refs_and_fit_on_one_line():
+    refs = Refs()
+    out = render(shop(2), refs, "t1")
+    assert out.startswith('r1 header\n  r2 nav "Main"\n    r3 link "Home"\nr4 main\n')
+    assert '  r7 region "Reviews"\n' in out and 'r9 aside "Filters"' in out and "r13 footer" in out
+    assert refs.get("r9").key == 'aside "Filters"'  # found again by role and name, like a control
+    assert "cut after" not in out
+
+
+def shown(out: str) -> tuple[int, int]:
+    """How many outline lines out shows, and its last ref's number."""
+    lines = [line for line in out.splitlines() if not line.startswith("[")]
+    return len(lines), max(int(n) for n in re.findall(r"\br(\d+) ", "\n".join(lines)))
+
+
+def test_a_cut_outline_names_the_sections_that_show_what_was_left_out(monkeypatch):
+    monkeypatch.setattr(tree, "MAX_CHARS", 400)
+    refs = Refs()
+    items = shop()
+    out = render(items, refs, "t1")
+    n, last = shown(out)
+    note = out.splitlines()[-1]
+    # main started near the top, so reading it again would show little more; the rest would.
+    assert note == (
+        f"[cut after {n} of {len(items)} lines. To see more, read one section: "
+        f'read_page(ref=r{last + 1}) region "Reviews", read_page(ref=r{last + 2}) aside "Filters", '
+        f'read_page(ref=r{last + 3}) footer, or use find("…")]'
+    )
+    # Refs for sections that weren't shown work like any other.
+    assert refs.get(f"r{last + 2}").shared_id == "f"
+
+
+def test_a_partly_shown_section_is_named_when_reading_it_shows_much_more(monkeypatch):
+    monkeypatch.setattr(tree, "MAX_CHARS", 400)
+    items = [Item(0, f'button "Top {i}"', "c", f"t{i}") for i in range(10)] + shop()[3:]
+    out = render(items, Refs(), "t1")
+    note = out.splitlines()[-1]
+    # main starts 10 lines down: reading it shows those 10 more of its lines.
+    assert "read_page(ref=r11) main" in note  # its ref from the outline above
+    assert 'region "Reviews"' not in note  # inside main, picked already
+
+
+def test_sections_past_the_walkers_cut_are_named_too(monkeypatch):
+    monkeypatch.setattr(tree, "MAX_CHARS", 400)
+    refs = Refs()
+    items = [section(0, "main", 900, "m")] + [Item(1, f'button "Add {i}"', "c", f"p{i}") for i in range(599)]
+    later = [(950, section(0, "footer", 3, "ft")), (902, section(0, 'aside "Filters"', 40, "f"))]
+    out = render(items, refs, "t1", truncated=True, total=954, later=later)
+    n, last = shown(out)
+    assert out.splitlines()[-1] == (
+        f'[cut after {n} of 954 lines. To see more, read one section: read_page(ref=r{last + 1}) aside "Filters", '
+        f'read_page(ref=r{last + 2}) footer, or use find("…")]'
+    )
+    assert refs.get(f"r{last + 2}").key == "footer"
+
+
+def test_reading_one_section_doesnt_name_itself():
+    items = [section(0, "main", 900, "m")] + [Item(1, f'button "Add {i}"', "c", f"p{i}") for i in range(599)]
+    out = render(items, Refs(), "t1", truncated=True, total=900)
+    assert "read_page(ref=" not in out and "[cut after" in out
+
+
+def test_find_matches_get_a_note_of_their_own(monkeypatch):
+    monkeypatch.setattr(tree, "MAX_CHARS", 100)
+    items = [Item(0, f'button "Add {i}"', "c", f"p{i}") for i in range(20)]
+    out = render(items, Refs(), "t1", matches=True)
+    assert out.endswith(f"[cut after {shown(out)[0]} of 20 matches; try a longer query]")
+    out = render(items[:1], Refs(), "t1", truncated=True, matches=True)
+    assert out.endswith(
+        f"[only the first {tree.MAX_ITEMS} lines of the page were searched; read_page names the sections past them]"
+    )
 
 
 def test_walker_js_is_a_bare_function_expression():
     # Firefox wraps functionDeclaration in parentheses; a trailing ';' breaks it.
     src = tree.WALKER_JS.strip()
-    assert src.endswith("}") and "(maxItems) =>" in src
+    assert src.endswith("}") and "(maxItems, root, countTo) =>" in src
 
 
 def test_only_unique_top_frame_refs_can_be_found_again():

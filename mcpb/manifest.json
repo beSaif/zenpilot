@@ -50,7 +50,7 @@
     },
     {
       "name": "read_page",
-      "description": "Outline of the page's visible interactive elements and text."
+      "description": "Outline of the whole page, or of one section by ref: its interactive elements, headings and text."
     },
     {
       "name": "find",

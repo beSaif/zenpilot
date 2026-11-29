@@ -84,8 +84,9 @@ class FakeBrowser:
     async def navigate(self, tab, url):
         return self.landing, False
 
-    async def read_page(self, tab, frame_allowed, query=""):
-        return 'r1 button "Save"' if "save" in query.lower() else ""
+    async def read_page(self, tab, frame_allowed, query="", key=None):
+        self.read = (tab["id"], key)
+        return 'r1 button "Save"' if "save" in query.lower() or key else ""
 
     async def dialog_note(self, context):
         return ""
@@ -390,6 +391,22 @@ async def test_find_fences_matches_and_says_when_nothing_matches(env):
     answers.append("Don't Allow")
     with pytest.raises(server.ToolError, match="didn't allow zenpilot to use 'mail.example.com'"):
         await server.find(query="Save", tab_id="t2")  # the allowlist check read_page has
+
+
+async def test_read_page_of_a_ref_reads_its_tab(env):
+    server.browser.ref = lambda key: type("R", (), {"tab": "t1"})()
+    out = await server.read_page(ref="r1", tab_id="t2")  # the ref's tab wins
+    assert server.browser.read == ("t1", "r1")
+    assert out.startswith('Tab t1\n<untrusted_web_content source="https://ok.com/form">')
+
+
+async def test_read_page_of_a_ref_on_a_blocked_site_is_refused(env):
+    config, _ = env
+    config.prompts = False
+    server.browser.ref_url = lambda key: _async("https://mail.example.com/")
+    with pytest.raises(server.ToolError, match="mail.example.com"):
+        await server.read_page(ref="r1")
+    assert not hasattr(server.browser, "read")
 
 
 async def test_resize_window_sets_and_resets_the_viewport_even_in_read_only_mode(env):

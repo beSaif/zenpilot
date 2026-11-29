@@ -15,7 +15,7 @@ import websockets
 
 from .bidi import BiDi, BiDiError
 from .safety import load_state, save_state, untrusted
-from .tree import MAX_ITEMS, WALKER_JS, Item, Ref, Refs, mark_unique, render, unwrap
+from .tree import COUNT_TO, MAX_ITEMS, WALKER_JS, Item, Ref, Refs, mark_unique, render, unwrap
 
 # BiDi errors that mean "this node or frame no longer exists".
 STALE_ERRORS = {"no such node", "no such element", "stale element reference", "detached shadow root", "no such frame"}
@@ -946,26 +946,53 @@ class Browser:
 
     # -- page content -----------------------------------------------------
 
-    async def _walk(self, context: str) -> tuple[list[tuple[Item, dict | None]], bool]:
-        """One frame's outline: (item, child frame or None) pairs, and whether it was cut short."""
-        out, truncated = await self.run(context, WALKER_JS, MAX_ITEMS, timeout=20)
-        items = [(Item(d, line, context, node and node["sharedId"], key), frame) for d, line, node, frame, key in out]
-        return items, truncated
+    async def _walk(
+        self, context: str, root: dict | None = None, count_to: int = 0, max_items: int = MAX_ITEMS
+    ) -> tuple[list[tuple[Item, dict | None]], int, list[tuple[int, Item]]]:
+        """One frame's outline, or root's: (item, child frame or None) pairs, how many lines it has
+        (counted up to count_to), and the sections that start past the pairs, with their line numbers."""
+        out, total, later = await self.run(context, WALKER_JS, max_items, root, count_to, timeout=20)
+        items = [
+            (Item(d, line, context, node and node["sharedId"], key, size=size), frame)
+            for d, line, node, frame, key, size in out
+        ]
+        sections = [
+            (n, Item(d, line, context, node["sharedId"], key, size=size)) for d, line, node, key, size, n in later
+        ]
+        return items, total, sections
 
-    async def read_page(self, tab: dict, frame_allowed: Callable[[str], str | None], query: str = "") -> str:
-        """Outline of the page; frame_allowed(url) returns a reason string to skip a frame.
+    async def _section(self, key: str, ref: Ref):
+        """_walk from the ref's element."""
+        try:
+            walked = await self._walk(ref.context, {"sharedId": ref.shared_id}, COUNT_TO)
+        except BiDiError as e:
+            if e.error in STALE_ERRORS:
+                raise _stale(key) from None
+            raise
+        if not walked[0]:  # gone from the page, or hidden
+            raise StaleRef(f"Ref {key} is no longer visible. Call read_page again.")
+        return walked
 
-        With a query, only the interactive lines containing it, or "" if none do.
+    async def read_page(
+        self, tab: dict, frame_allowed: Callable[[str], str | None], query: str = "", key: str | None = None
+    ) -> str:
+        """Outline of the page, or of the ref key's element. frame_allowed(url) gives a reason to skip a frame.
+
+        With a query, only the interactive lines containing it, with where each is, or "" if none do.
         """
-        self.refs.drop_tab(tab["id"])
         items: list[Item] = []
-        truncated = False
+        later: list[tuple[int, Item]] = []
+        truncated, total = False, 0
 
-        async def collect(context: str, base: int):
-            nonlocal truncated
-            out, trunc = await self._walk(context)
-            self._outlines[context] = [item.line for item, _ in out]
-            truncated |= trunc
+        async def collect(context: str, base: int, walked=None):
+            nonlocal truncated, total
+            if walked is None:
+                walked = await self._walk(context, count_to=COUNT_TO)
+                self._outlines[context] = [item.line for item, _ in walked[0]]
+            out, lines, sections = walked
+            truncated |= lines > len(out)
+            total += lines
+            later.extend((n, replace(it, depth=it.depth + base)) for n, it in sections)
             for item, frame in out:
                 item.depth += base
                 items.append(item)
@@ -981,22 +1008,45 @@ class Browser:
                 except (BrowserError, BiDiError):
                     item.line += " [not readable]"
 
-        await collect(tab["context"], 0)
+        found = ""
+        if key:
+            # Only this part of the page: the tab's other refs stay, and so does the outline
+            # that actions report changes against.
+            ref, walked, found = await self._target(key, self._section)
+            await collect(ref.context, 0, walked)
+        else:
+            self.refs.drop_tab(tab["id"])
+            await collect(tab["context"], 0)
         # Single-page apps often render after the load event: give a near-empty page a moment.
-        for _ in range(READ_RETRIES):
+        for _ in range(0 if key else READ_RETRIES):
             if len(items) > 2:
                 break
             await asyncio.sleep(0.5)
             items.clear()
-            truncated = False
+            later.clear()
+            truncated, total = False, 0
             await collect(tab["context"], 0)
         mark_unique(items, tab["context"])
+        if key and ref.context == tab["context"]:
+            # Unique in the section isn't unique on the page. Refs are found again by a walk of the
+            # whole page, so only those it finds as the same element can be.
+            page: dict[str, list[str | None]] = {}
+            for it, _ in (await self._walk(tab["context"]))[0]:
+                page.setdefault(it.key, []).append(it.shared_id)
+            for it in items:
+                it.unique = it.unique and page.get(it.key) == [it.shared_id]
+        url = await self.url_of(tab["context"])  # where the refs were read, to find them again there only
         if query:
-            items = [replace(it, depth=0) for it in items if it.shared_id and query.lower() in it.line.lower()]
+            items = [
+                replace(it, depth=0)
+                for it in items
+                if it.shared_id and not it.size and query.lower() in it.line.lower()
+            ]
             if not items:
                 return ""
-        url = await self.url_of(tab["context"])  # where the refs were read, to find them again there only
-        return render(items, self.refs, tab["id"], truncated, url, self._session)
+            return render(items, self.refs, tab["id"], truncated, url, self._session, matches=True)
+        outline = render(items, self.refs, tab["id"], truncated, url, self._session, total, later)
+        return f"{found.strip()}\n{outline}" if found else outline
 
     async def get_text(self, tab: dict, max_chars: int) -> tuple[str, str]:
         title, length, text = await self.run(tab["context"], GET_TEXT_JS, max_chars)

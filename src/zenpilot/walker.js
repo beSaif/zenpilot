@@ -1,8 +1,12 @@
 // Runs in the page via script.callFunction. Walks the rendered tree (including
-// open shadow roots) and returns [items, truncated], where each item is
-// [depth, line, node|null, frameWindow|null, key|null]. Nodes come back as BiDi
-// sharedIds; key is a control's role and name, which find it again after a re-render.
-(maxItems) => {
+// open shadow roots) from root, or the body, and returns [items, total, later]:
+// items is the first maxItems lines, each [depth, line, node|null, frameWindow|null, key|null, size];
+// total counts all lines, up to countTo; later lists the sections that start past maxItems,
+// each [depth, line, node, key, size, line number]. size is how many lines a section holds, 0 for
+// other lines.
+// Nodes come back as BiDi sharedIds; key is a control's or section's role and name, which find it
+// again after a re-render.
+(maxItems, root, countTo) => {
   const INTERACTIVE = [
     "a[href]", "button", "input:not([type=hidden])", "select", "textarea", "summary",
     "[contenteditable='']", "[contenteditable=true]", "[onclick]", "[tabindex]:not([tabindex='-1'])",
@@ -13,6 +17,7 @@
   const LANDMARKS = new Set(["HEADER", "NAV", "MAIN", "ASIDE", "FOOTER", "FORM", "DIALOG", "FIELDSET"]);
   const LANDMARK_ROLES = new Set(["banner", "navigation", "main", "complementary", "contentinfo",
     "form", "dialog", "alertdialog", "search"]);
+  const MAX_LATER = 50;  // sections past maxItems to report
   const SKIP = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE", "HEAD", "svg", "math"]);
   const INPUT_ROLES = { checkbox: "checkbox", radio: "radio", button: "button", submit: "button",
     reset: "button", image: "button", range: "slider", search: "searchbox", file: "file" };
@@ -127,6 +132,11 @@
     }
     return clip(n, 80);
   };
+  const sectionName = (el) => {
+    const ids = el.getAttribute("aria-labelledby");
+    return el.getAttribute("aria-label") ||
+      (ids ? ids.split(/\s+/).map((id) => el.getRootNode().getElementById?.(id)?.textContent || "").join(" ") : "");
+  };
   const ident = (el, standIn) => {
     const n = name(el, standIn);
     return role(el) + (n ? " " + q(n) : "");
@@ -164,11 +174,16 @@
     return line;
   };
 
+  // Past maxItems, lines are only counted, so the note at the end can say how much is left
+  // and which sections hold it. Counting stops at countTo, which bounds the time on huge pages.
   const out = [];
-  let truncated = false;
-  const emit = (depth, line, node = null, frame = null, key = null) => {
-    if (out.length >= maxItems) { truncated = true; return false; }
-    out.push([depth, line, node, frame, key]);
+  const later = [];
+  let total = 0;
+  let truncated = false;  // stopped counting
+  const emit = (depth, line, node = null, frame = null, key = null, size = 0) => {
+    if (total >= Math.max(countTo || 0, maxItems)) { truncated = true; return false; }
+    total++;
+    if (out.length < maxItems) out.push([depth, line, node, frame, key, size]);
     return true;
   };
 
@@ -261,12 +276,21 @@
       return;
     }
     const roleAttr = el.getAttribute("role");
-    if (LANDMARKS.has(el.tagName) || LANDMARK_ROLES.has(roleAttr)) {
-      const label = clip(el.getAttribute("aria-label") || "", 40);
-      const at = out.length;
-      emit(depth, (roleAttr || el.tagName.toLowerCase()) + (label ? " " + q(label) : ""));
+    const label = clip(sectionName(el), 40);
+    // A named section or region is one too, unless it's short enough to be a single text line.
+    const region = (el.tagName === "SECTION" || roleAttr === "region") && label &&
+      (hasInner.has(el) || el.innerText.length > 200);
+    if (LANDMARKS.has(el.tagName) || LANDMARK_ROLES.has(roleAttr) || region) {
+      const line = (roleAttr || el.tagName.toLowerCase()) + (label ? " " + q(label) : "");
+      const at = out.length, before = total;
+      if (!emit(depth, line, el, null, line)) return;
       for (const c of children(el)) walk(c, depth + 1, named);
-      if (out.length === at + 1 && !truncated) out.pop(); // drop empty landmarks
+      const size = total - before - 1;
+      if (!size && !truncated) {  // drop empty landmarks
+        if (at < out.length) out.pop();
+        total--;
+      } else if (at < out.length) out[at][5] = size;
+      else if (size && later.length < MAX_LATER) later.push([depth, line, el, line, size, before]);
       return;
     }
     // Short containers without interactive content become one text line.
@@ -284,7 +308,7 @@
     for (const c of children(el)) walk(c, depth, named);
   };
 
-  walk(document.body || document.documentElement, 0);
-  for (const p of popupOwner.keys()) place(p, 0);  // popups whose combobox isn't shown
-  return [out, truncated];
+  walk(root || document.body || document.documentElement, 0);
+  for (const p of popupOwner.keys()) if (!root || root.contains(p)) place(p, 0);  // popups whose combobox isn't shown
+  return [out, total, later];
 }
