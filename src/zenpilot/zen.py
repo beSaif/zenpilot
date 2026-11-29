@@ -259,7 +259,7 @@ def launch(
         )
         if not (confirm_relaunch and confirm_relaunch(question)):
             raise ZenError(
-                f"Zen profile '{name}' is open without remote debugging, probably because Zen was restarted "
+                f"Zen profile '{name}' is open without remote control, probably because Zen was restarted "
                 "outside zenpilot (after an update, or from the Dock), and the user didn't agree to reopen it. "
                 f"Ask them to quit Zen ({quit_keys()}) and retry, or to run `zenpilot launch`."
             )

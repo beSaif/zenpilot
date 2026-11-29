@@ -125,11 +125,15 @@ blocker and so on), which would otherwise happen when remote control is on.
 | `zenpilot doctor` | Check your setup and say how to fix anything that's broken |
 | `zenpilot report` | Show the latest session report. `--issue` files it on GitHub, `--list` lists them all. |
 | `zenpilot log` | Show what Claude did lately. `-n 200` for more, `--errors` for failures only |
+| `zenpilot config` | Show or change settings: `get`, `set read_only true`, `edit`, `path` |
 
 ## Settings
 
 They live in `~/.config/zenpilot/config.toml`, and changes apply right away. See
 [all settings](https://github.com/beSaif/zenpilot/blob/main/docs/configuration.md).
+
+With the Claude Desktop extension, you can also allow sites, turn on read-only mode and pick
+upload folders in Claude Desktop under Settings → Extensions → zenpilot. These add to the file.
 
 ## Good to know
 

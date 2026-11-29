@@ -24,6 +24,7 @@ from .safety import (
     GRANT_HOURS,
     Blocked,
     Config,
+    allow_hint,
     audit,
     check_upload,
     check_url,
@@ -31,6 +32,7 @@ from .safety import (
     grant,
     grants,
     load_config,
+    report_hint,
     set_config_value,
     untrusted,
 )
@@ -260,13 +262,13 @@ async def _ask(domain: str, cfg: Config, url: str = "") -> None:
     if allowed is None:
         raise Blocked(
             f"Nobody answered the dialog asking to allow '{domain}' (it closes after {dialogs.TIMEOUT}s). "
-            "Ask the user to allow it: trying again shows the dialog again, or they can run "
-            f"`zenpilot allow {domain}`."
+            "Ask the user to allow it: trying again shows the dialog again, or they can "
+            f"{allow_hint(domain)}."
         ) from None
     if not allowed:
         raise Blocked(
             f"The user didn't allow zenpilot to use '{domain}'. Don't work around it. If you need it, ask them; "
-            f"if they agree, they can run `zenpilot allow {domain}`."
+            f"if they agree, they can {allow_hint(domain)}."
         ) from None
 
 
@@ -815,7 +817,7 @@ def _finish() -> None:
         n = session_report.problems
         dialogs.notify(
             f"Claude ran into {n} problem{'s' * (n != 1)} in Zen this session. "
-            "Run `zenpilot report --issue` to file them on GitHub.",
+            f"{report_hint().capitalize()} to file them on GitHub.",
             path.name,
         )
 
