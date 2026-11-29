@@ -4,7 +4,7 @@ import asyncio
 import base64
 import time
 from collections import Counter, deque
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from contextlib import asynccontextmanager, suppress
 from dataclasses import replace
 from http.client import responses
@@ -258,6 +258,7 @@ FILE_NAMES_JS = "(f) => [...f.files].map((x) => x.name)"
 RECT_JS = "(el) => JSON.stringify(el.getBoundingClientRect())"
 
 TAB_STATE_JS = "() => [document.title, document.visibilityState, document.hasFocus()]"
+USED_TABS = 20  # used tabs remembered, to fall back on when the latest one closes
 
 SCROLL_INFO_JS = """() => [innerWidth, innerHeight, scrollX, scrollY,
   document.documentElement.scrollWidth, document.documentElement.scrollHeight]"""
@@ -400,7 +401,9 @@ class Browser:
         self._state = ""  # state file with the tab ids, per port
         self._saved: dict = {}  # {"next": 5, "tabs": [[tab id, url], ...]} as last seen
         self._session = 0
-        self._last_used: str | None = None  # tab zenpilot last opened, switched to or navigated
+        # Tabs zenpilot used, latest last. Calls without tab_id go to the latest one still open, not
+        # to the tab the user is on: that can change mid-task, and finding it means probing every tab.
+        self._used: list[str] = []
         self._busy = 0
         self._idle_timer: asyncio.TimerHandle | None = None
         self._waiting_timer: asyncio.TimerHandle | None = None
@@ -835,6 +838,17 @@ class Browser:
                     orphans.remove(match)
                     self._tab_id(c["context"], match[0])
 
+    def use(self, tab_id: str) -> None:
+        """Make a tab the default for calls without tab_id."""
+        if tab_id in self._used:
+            self._used.remove(tab_id)
+        self._used = [*self._used, tab_id][-USED_TABS:]
+
+    def default(self, open_ids: Iterable[str]) -> str | None:
+        """The tab calls without tab_id go to: the one zenpilot used last that's still open."""
+        open_ids = set(open_ids)
+        return next((t for t in reversed(self._used) if t in open_ids), None)
+
     async def tabs(self, probe: bool = True) -> list[dict]:
         """Top-level tabs. With probe, also fetch titles and work out the active tab."""
         contexts = (await self.call("browsingContext.getTree", {"maxDepth": 0}))["contexts"]
@@ -864,8 +878,12 @@ class Browser:
                 save_state(self._state, state)
             except OSError:
                 pass  # ids still survive reconnects, just not restarts
-        if not probe or not tabs:
-            return tabs
+        if probe and tabs:
+            await self._probe(tabs)
+        return tabs
+
+    async def _probe(self, tabs: list[dict]) -> None:
+        """Fetch the tabs' titles and mark the one the user is on as active."""
 
         async def state(tab):
             try:
@@ -877,24 +895,29 @@ class Browser:
         windows = (await self.call("browser.getClientWindows"))["clientWindows"]
         focused_window = next((w["clientWindow"] for w in windows if w.get("active")), None)
 
+        default = self.default(t["id"] for t in tabs)
+
         # Zen has no "selected tab" API. Focus and visibility identify it while the window
         # is on screen; when it's covered they go stale, so the tab zenpilot last used breaks ties.
         def rank(t, state):
             _, visibility, focus = state
             visible = visibility == "visible"
             in_focused_window = visible and t["window"] == focused_window
-            return 4 * focus + 2 * visible + in_focused_window + 2.5 * (t["id"] == self._last_used)
+            return 4 * focus + 2 * visible + in_focused_window + 2.5 * (t["id"] == default)
 
         for t, state in zip(tabs, states, strict=True):
             t["title"] = state[0] or ""
         max(zip(tabs, states, strict=True), key=lambda ts: rank(*ts))[0]["active"] = True
-        return tabs
 
     async def tab(self, tab_id: str | None) -> dict:
-        tabs = await self.tabs(probe=tab_id is None)
+        """A tab by id, or with None the default: the tab zenpilot used last, else the user's."""
+        tabs = await self.tabs(probe=False)
         if tab_id is None:
             if not tabs:
                 raise BrowserError(NO_WINDOW)
+            if default := self.default(t["id"] for t in tabs):
+                return next(t for t in tabs if t["id"] == default)
+            await self._probe(tabs)  # nothing used yet, or all of it closed
             return next(t for t in tabs if t["active"])
         tab = next((t for t in tabs if t["id"] == tab_id.strip().lower()), None)
         if tab is None:
@@ -918,7 +941,7 @@ class Browser:
         return tab
 
     async def activate(self, tab: dict) -> None:
-        self._last_used = tab["id"]
+        self.use(tab["id"])
         try:
             # Selects the tab at once, but the reply waits on window focus and
             # visibility changes that a covered window never delivers.
@@ -926,15 +949,23 @@ class Browser:
         except BrowserTimeout:
             pass
 
-    async def close_tab(self, tab: dict) -> None:
+    async def close_tab(self, tab: dict) -> str:
+        """Close a tab. Returns where calls without tab_id go now if it was the default, else ""."""
+        was_default = self.default(self._contexts) == tab["id"]
         await self.call("browsingContext.close", {"context": tab["context"]})
         self.refs.drop_tab(tab["id"])
         self._forget_dialogs(tab["context"])
+        self._used = [t for t in self._used if t != tab["id"]]
+        if not was_default:
+            return ""
+        if default := self.default(t["id"] for t in await self.tabs(probe=False)):
+            return f"Calls without tab_id now go to {default}."
+        return "Calls without tab_id now go to the tab the user is on."
 
     async def navigate(self, tab: dict, url: str) -> tuple[str, bool]:
         """Navigate and wait for load. Returns (final url, still_loading)."""
         self.refs.drop_tab(tab["id"])
-        self._last_used = tab["id"]
+        self.use(tab["id"])
         try:
             await self.call("browsingContext.navigate", {"context": tab["context"], "url": url, "wait": "complete"})
             loading = False
@@ -1097,6 +1128,7 @@ class Browser:
     async def _target[T](self, key: str, check: Callable[[str, Ref], Awaitable[T]]) -> tuple[Ref, T, str]:
         """The ref's element, found again by role and name if needed. Returns (ref, check's result, note)."""
         ref = self.ref(key)
+        self.use(ref.tab)  # acting on a ref uses its tab, so press_key and the like go there next
         if ref.session == self._session:
             try:
                 return ref, await check(key, ref), ""
@@ -1190,8 +1222,10 @@ class Browser:
                 except TimeoutError:
                     notes.append("A navigation started and is still loading")
             if created.done() and not created.exception():
+                # The page opened it from zenpilot's action, so it's where the task goes on.
                 tab = self._tab_id(created.result()["context"])
-                notes.append(f"A new tab {tab} opened")
+                self.use(tab)
+                notes.append(f"A new tab {tab} opened; calls without tab_id now go to it")
             return ". ".join(notes)
         finally:
             for fut in (started, loaded, created):

@@ -5,7 +5,7 @@ import asyncio
 import pytest
 
 from zenpilot.bidi import BiDiError
-from zenpilot.browser import DIALOG_CHARS, NETWORK_LIMIT, Browser, BrowserError
+from zenpilot.browser import DIALOG_CHARS, NETWORK_LIMIT, TAB_STATE_JS, Browser, BrowserError
 from zenpilot.tree import Item, Ref
 
 
@@ -79,6 +79,96 @@ async def test_another_zenpilot_process_sees_the_same_ids():
     assert await ids(second) == {"a2": "t1", "b2": "t2", "c": "t3"}
     first.reconnect(second.contexts)
     assert await ids(first) == {"a2": "t1", "b2": "t2", "c": "t3"}  # and the first sees the second's new tab
+
+
+class TabsBrowser(FakeBrowser):
+    """Also finds the user's tab (self.user, a context) by probing, counts the probes, and closes tabs."""
+
+    def __init__(self, contexts, user):
+        super().__init__(contexts)
+        self.user, self.probes, self.opens = user, 0, None
+        self._bidi = self
+
+    def expect(self, method, predicate=None):
+        fut = asyncio.get_running_loop().create_future()
+        if method == "browsingContext.contextCreated" and self.opens:
+            fut.set_result({"context": self.opens, "parent": None})
+        return fut
+
+    async def call(self, method, params=None, timeout=30):
+        if method == "browser.getClientWindows":
+            self.probes += 1
+            return {"clientWindows": [{"clientWindow": "w1", "active": True}]}
+        if method == "browsingContext.activate":
+            self.user = params["context"]
+            return {}
+        if method == "browsingContext.close":
+            self.contexts = [c for c in self.contexts if c["context"] != params["context"]]
+            return {}
+        return await super().call(method, params, timeout)
+
+    async def run(self, context, fn, *args, timeout=15):
+        assert fn == TAB_STATE_JS
+        on = context == self.user
+        return [f"Tab {context}", "visible" if on else "hidden", on]
+
+
+async def test_calls_without_tab_id_stay_on_the_tab_zenpilot_used():
+    b = TabsBrowser([ctx("a", "https://x.com/"), ctx("b", "https://y.com/")], user="a")
+    # First call: nothing used yet, so the user's tab, found by probing every tab.
+    assert (await b.tab(None))["id"] == "t1" and b.probes == 1
+    await b.activate(await b.tab("t2"))  # switch_tab
+    b.user = "a"  # the user goes back to their tab mid-task (#26)
+    assert (await b.tab(None))["id"] == "t2"
+    assert b.probes == 1  # and no more probing
+    assert (await b.tab("t1"))["id"] == "t1" and b.default(["t1", "t2"]) == "t2"  # looking isn't using
+    b.use("t1")  # what a tool does once the allowlist lets the tab through
+    assert (await b.tab(None))["id"] == "t1"
+    # Acting on a ref uses its tab too, so press_key after a click goes where the click went.
+    key = b.refs.add(Ref("t2", "b", "n1", 'button "Go"', "", b._session))
+
+    async def check(key, ref):
+        return None
+
+    await b._target(key, check)
+    assert (await b.tab(None))["id"] == "t2"
+
+
+async def test_closing_the_default_tab_falls_back_to_the_one_used_before():
+    b = TabsBrowser([ctx("a", "https://x.com/"), ctx("b", "https://y.com/"), ctx("c", "https://z.com/")], user="c")
+    await ids(b)
+    b.use("t1")
+    b.use("t2")
+    assert await b.close_tab(await b.tab("t3")) == ""  # not the default: nothing moves
+    assert await b.close_tab(await b.tab("t2")) == "Calls without tab_id now go to t1."
+    assert (await b.tab(None))["id"] == "t1" and b.probes == 0
+    b.contexts.append(ctx("d", "https://w.com/"))
+    b.user = "d"
+    assert await b.close_tab(await b.tab("t1")) == "Calls without tab_id now go to the tab the user is on."
+    assert (await b.tab(None))["id"] == "t4" and b.probes == 1
+
+
+async def test_ids_and_the_default_survive_a_reconnect():
+    b = TabsBrowser([ctx("a", "https://x.com/"), ctx("b", "https://y.com/")], user="a")
+    await ids(b)
+    b.use("t2")
+    b.reconnect([ctx("a2", "https://x.com/"), ctx("b2", "https://y.com/")])  # an idle release and back
+    assert (await b.tab(None))["context"] == "b2" and b.probes == 0
+
+
+async def test_a_tab_the_page_opens_becomes_the_default():
+    b = TabsBrowser([ctx("a", "https://x.com/")], user="a")
+    await ids(b)
+    b.use("t1")
+    b.contexts.append(ctx("n", "https://x.com/help"))
+    b.opens = "n"
+
+    async def click():
+        pass
+
+    note = await b._settle(Ref("t1", "a", "n1"), click)
+    assert note == "A new tab t2 opened; calls without tab_id now go to it"
+    assert (await b.tab(None))["id"] == "t2"
 
 
 def page(context, *keys):
