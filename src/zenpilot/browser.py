@@ -230,7 +230,20 @@ NEAR_JS = """(...els) => {
     for (const o of own.map(norm).filter(Boolean)) t = t.replace(o, " ");
     return norm(t);
   };
-  const heads = [...document.querySelectorAll("h1,h2,h3,h4,h5,h6,[role=heading]")]
+  // A toolbar's text is only its buttons' names: "in Delete" would say nothing about where Edit is.
+  const CONTROL = "a[href], button, input, select, textarea, summary, [onclick], [contenteditable=''], " +
+    "[contenteditable=true], " + ["button", "link", "checkbox", "radio", "switch", "tab", "menuitem", "option"]
+      .map((r) => `[role=${r}]`).join(",");
+  const ownText = (a) => {
+    const w = document.createTreeWalker(a, NodeFilter.SHOW_TEXT);
+    for (let n = w.nextNode(); n; n = w.nextNode()) {
+      const p = n.parentElement;
+      const c = p && n.data.trim() && p.closest(CONTROL);
+      if (p && n.data.trim() && !(c && a.contains(c)) && p.checkVisibility()) return true;
+    }
+    return false;
+  };
+  const heads =[...document.querySelectorAll("h1,h2,h3,h4,h5,h6,[role=heading]")]
     .filter((h) => h.checkVisibility() && norm(h.innerText));
   const inDocument = (el) => {
     while (el.getRootNode() !== document && el.getRootNode().host) el = el.getRootNode().host;
@@ -251,7 +264,7 @@ NEAR_JS = """(...els) => {
     let a = parentOf(el);
     for (let i = 0; a instanceof Element && i < 6 && !a.matches(STOP); i++, a = parentOf(a)) {
       const t = rest(a, el);
-      if (t && (a.matches(ITEM) || t.length <= 150)) return ["in", clip(t)];
+      if (t && (a.matches(ITEM) || (t.length <= 150 && ownText(a)))) return ["in", clip(t)];
       if (t.length > 150) break;
     }
     const h = heading(el);

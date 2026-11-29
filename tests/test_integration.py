@@ -317,6 +317,8 @@ async def test_find_tells_same_named_controls_apart(site, config):
         helpful = await s.ok("find", query="helpful")
         assert helpful.count('button "Helpful" — in "Reviewer') == 20 and '— in "Reviewer 7 Too small"' in helpful
         assert 'checkbox "Blue" unchecked — under "Filters"' in await s.ok("find", query="blue")
+        # A toolbar's other buttons don't say where a button is; the heading before them does.
+        assert 'button "Edit" — under "Mugs"' in await s.ok("find", query="edit")
 
 
 async def test_a_huge_page_is_read_in_bounded_time(site, config):
