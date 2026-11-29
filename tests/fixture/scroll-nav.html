@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>zenpilot scroll navigation fixture</title></head>
+<body>
+<main>
+  <h1>Article</h1>
+  <div style="height: 3000px">Tall content</div>
+  <button id="now">Next article</button>
+  <div style="height: 3000px">More content</div>
+  <button id="later">Later article</button>
+</main>
+<script>
+  // Reaching a button loads the next article, as news sites do: one at once, one a moment later.
+  const delay = { now: 0, later: 550 };
+  const seen = new IntersectionObserver((entries) => {
+    for (const e of entries) {
+      if (e.isIntersecting) setTimeout(() => { location.href = "page2.html?from=" + e.target.id; }, delay[e.target.id]);
+    }
+  });
+  document.querySelectorAll("button").forEach((b) => seen.observe(b));
+</script>
+</body>
+</html>

@@ -954,3 +954,90 @@ async def test_the_badge_says_needs_you_while_a_site_popup_is_open(site, monkeyp
         if tab:
             await server.close_tab(tab_id=tab)
         await b.close()
+
+
+async def test_fill_form(site, config):
+    async with zenpilot(config) as s, fixture_tab(s, f"{site}/forms.html"):
+        page = await s.ok("read_page")
+        name, express = ref(page, "textbox", "Name"), ref(page, "radio", "Express")
+        fields = [
+            {"ref": name, "value": "Ada Lovelace"},
+            {"ref": ref(page, "select", "Size"), "value": "Large"},
+            {"ref": ref(page, "checkbox", "Gift wrap"), "value": "true"},
+            {"ref": express, "value": "true"},
+            {"ref": ref(page, "textbox", "Notes"), "value": "Leave at the door"},
+        ]
+        out = await s.ok("fill_form", fields=fields, submit_ref=ref(page, "button", "Order"))
+        assert f"Typed 12 characters into {name}." in out and "Selected 'Large'" in out
+        assert f"Checked {express}." in out and out.count("Page changes") == 1
+        log = await page_log(s)
+        assert "order:name=Ada+Lovelace&size=large&gift=on&delivery=express&notes=Leave+at+the+door" in log
+
+        assert "can't be unchecked" in await s.err("fill_form", fields=[{"ref": express, "value": "false"}])
+        refused = await s.err(
+            "fill_form", fields=[{"ref": name, "value": "Grace"}, {"ref": ref(page, "button", "Save"), "value": "x"}]
+        )
+        assert "not a field to fill: use click" in refused and "Nothing was filled" in refused
+        page = await s.ok("read_page")
+        assert 'textbox "Name" value="Ada Lovelace"' in page  # Grace wasn't typed
+        name = ref(page, "textbox", "Name")  # the read_page above expired the old one
+        stale = await s.err("fill_form", fields=[{"ref": name, "value": "Grace"}, {"ref": "r999999", "value": "x"}])
+        assert "Unknown ref 'r999999'" in stale
+
+        # A radio that submits its form: filling stops there, and the next page isn't reported as changes.
+        # The URL it went to holds the search typed before it, so the error leaves all but the site out.
+        page = await s.ok("read_page")
+        search, sort = ref(page, "textbox", "Search"), ref(page, "radio", "Sort by price")
+        name = ref(page, "textbox", "Name")
+        fields = [{"ref": search, "value": "Grace Hopper"}, {"ref": sort, "value": "true"}, {"ref": name, "value": "x"}]
+        stopped = await s.err("fill_form", fields=fields)
+        assert f"Field 2 of 3 ({sort}) was filled, then page navigated to {site}, so filling stopped there" in stopped
+        assert f"Filled: {search}, {sort}. Not done: {name}." in stopped, stopped
+        assert "Grace" not in stopped and "page2" not in stopped
+        assert "page2.html?q=Grace+Hopper&sort=price" in await s.ok("list_tabs")  # it did go there
+
+        audit = config.audit.read_text()
+        assert "Ada" not in audit and "Leave at the door" not in audit and "Grace" not in audit  # typed text
+
+
+async def test_wait_for_text_to_go_and_the_network_to_go_idle(site, config):
+    async with zenpilot(config) as s, fixture_tab(s, f"{site}/forms.html"):
+        page = await s.ok("read_page")
+        assert "Saving…" in await s.ok("click", ref=ref(page, "button", "Save"))
+        await s.ok("wait_for", text_gone="Saving…")
+        text = await page_log(s)
+        assert "Saved" in text and "Saving…" not in text
+
+        await s.ok("click", ref=ref(page, "button", "Fetch three times"))
+        # The requests come 200 ms apart, so the network only goes idle for 500 ms after the last.
+        await s.ok("wait_for", network_idle=True)
+        assert "all fetched" in await page_log(s)
+        timed_out = await s.err("wait_for", text_gone="Forms fixture", timeout_ms=300)
+        assert 'waiting for text "Forms fixture" to go away' in timed_out
+
+
+async def test_scroll_to_a_ref_and_inside_an_endless_list(site, config):
+    async with zenpilot(config) as s, fixture_tab(s, f"{site}/forms.html"):
+        page = await s.ok("read_page")
+        far = ref(page, "button", "Far button")
+        assert f"Scrolled {far} into view." in await s.ok("scroll", ref=far)
+        await s.ok("click", ref=far)
+        assert "far:true" in await page_log(s)
+
+        out = await s.ok("scroll", ref=ref(page, "button", "Item 1"), direction="down", amount=600)
+        assert re.search(r"its scroll area is now at y=[1-9]\d+ of \d+", out), out
+        assert re.search(r'\+ r\d+ button "Item 21"', out), out  # the list loaded more as it scrolled
+
+        page = await s.ok("read_page")
+        out = await s.ok("click", ref=ref(page, "button", "Open dialog"))
+        assert re.search(r'\+ in dialog "Confirm": r\d+ button "OK"', out), out
+
+
+async def test_scroll_that_navigates_reports_it_instead_of_page_changes(site, config):
+    async with zenpilot(config) as s, fixture_tab(s, f"{site}/scroll-nav.html"):
+        for name, which in [("Next article", "now"), ("Later article", "later")]:  # the later one lands after
+            page = await s.ok("read_page")  # _settle stopped looking
+            out = await s.ok("scroll", ref=ref(page, "button", name))
+            assert "Page changes" not in out, out
+            assert f"page2.html?from={which}" in out, out
+            await s.ok("navigate", url=f"{site}/scroll-nav.html")

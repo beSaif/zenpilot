@@ -3,6 +3,7 @@
 import asyncio
 import base64
 import json
+import re
 import time
 from collections import Counter, deque
 from collections.abc import Awaitable, Callable, Iterable
@@ -63,6 +64,7 @@ HISTORY_STEPS = {"back": -1, "forward": 1}
 # The tab ({"id", "context"}) an input action loaded a page in. Per call, since tool calls run
 # at the same time: each MCP request runs in its own task, with its own copy.
 landed: ContextVar[dict | None] = ContextVar("landed", default=None)
+NETWORK_IDLE_MS = 500  # with no request in flight for this long, wait_for's network_idle holds
 # Firefox allows one BiDi session. Releasing it when idle lets Claude Desktop and
 # several Claude Code sessions take turns. Zen renames every tab and node in a new
 # session, so tabs get their old ids back by URL, and refs are found again by role and name.
@@ -77,7 +79,8 @@ CONSOLE_CHARS = 2000  # of one entry's text or URL; pages can log strings of any
 NETWORK_LIMIT = 500  # requests kept per tab
 BODY_BYTES = 1_000_000  # Zen keeps response bodies up to this size for network_request
 SECRET_HEADERS = {"cookie", "set-cookie", "authorization", "proxy-authorization"}  # never kept
-MAX_ADDED, MAX_REMOVED = 15, 8  # lines of page changes shown after an action
+MAX_ADDED, MAX_REMOVED = 30, 8  # lines of page changes shown after an action; more removed ones become a count
+CONTEXT_CHARS = 40  # of the dialog or form name an added line is prefixed with
 DIALOG_CHARS = 1000  # of a dialog's message, which the page chooses
 # Without this, Zen dismisses alert, confirm and prompt dialogs by itself, so clicking "Delete"
 # behind a "Delete this?" confirm silently does nothing. Left open, they're answered with
@@ -422,6 +425,20 @@ CHOSEN_JS = """(el) => {
   return [(chosen || "").replace(/\\s+/g, " ").trim(), open];
 }"""
 
+# Whether a checkbox, radio or switch is checked, or null if it doesn't say. The ref may be
+# the label or wrapper standing in for a hidden input.
+CHECKED_JS = """(el) => {
+  const box = el.matches("input") ? el : el.control || el.querySelector("input[type=checkbox], input[type=radio]");
+  if (box) return box.checked;
+  const aria = el.closest("[aria-checked]") || el.querySelector("[aria-checked]");
+  return aria ? aria.getAttribute("aria-checked") === "true" : null;
+}"""
+
+# fill_form's fields by role: the rest (buttons, links, file inputs) aren't filled with a value.
+TOGGLE_ROLES = {"checkbox", "radio", "switch", "menuitemcheckbox", "menuitemradio"}
+CHOICE_ROLES = {"select", "listbox"}
+TEXT_ROLES = {"textbox", "searchbox", "combobox", "spinbutton", "slider"}
+
 # The file input a ref stands for: itself, one inside it, or its label's.
 FILE_INPUT_JS = """(el) => {
   if (!el.isConnected) return ["stale"];
@@ -443,25 +460,50 @@ SCROLL_INFO_JS = """() => [innerWidth, innerHeight, scrollX, scrollY,
 
 WHEEL_STEP = 200  # px per wheel tick, under the page Gecko clamps a tick to
 
-# Scroll offsets of the window and everything under the viewport's center.
-SCROLL_STATE_JS = """() => {
+# Scroll offsets of the window and el, or without el, everything under the viewport's center.
+SCROLL_STATE_JS = """(el) => {
   const out = [scrollX, scrollY];
-  for (let el = document.elementFromPoint(innerWidth / 2, innerHeight / 2); el; el = el.parentElement)
-    out.push(el.scrollLeft, el.scrollTop);
+  if (el) return out.concat(el.scrollLeft, el.scrollTop).join(",");
+  for (let e = document.elementFromPoint(innerWidth / 2, innerHeight / 2); e; e = e.parentElement)
+    out.push(e.scrollLeft, e.scrollTop);
   return out.join(",");
 }"""
 
-# Fallback for when wheel events don't scroll (Zen's window is hidden): scroll the
+# What has its own scrollbar for the element el in that direction: el or its nearest ancestor that
+# does. Brought into view, and returned with the center of its visible part, where the wheel goes.
+# null if only the page scrolls there.
+SCROLLER_JS = """(el, dx, dy) => {
+  const can = (e) => {
+    const s = getComputedStyle(e);
+    return (dy && /(auto|scroll)/.test(s.overflowY) && e.scrollHeight > e.clientHeight) ||
+      (dx && /(auto|scroll)/.test(s.overflowX) && e.scrollWidth > e.clientWidth);
+  };
+  let s = el;
+  while (s && s !== document.documentElement && s !== document.body && !can(s))
+    s = s.parentElement || s.getRootNode().host;
+  if (!s || s === document.documentElement || s === document.body) return null;
+  s.scrollIntoView({block: "nearest", inline: "nearest", behavior: "instant"});
+  const r = s.getBoundingClientRect();
+  const x = (Math.max(r.left, 0) + Math.min(r.right, innerWidth)) / 2;
+  const y = (Math.max(r.top, 0) + Math.min(r.bottom, innerHeight)) / 2;
+  return [s, Math.floor(x), Math.floor(y)];
+}"""
+
+# Where an element with its own scrollbar is, like SCROLL_INFO_JS for the page.
+SCROLLER_INFO_JS = "(e) => [e.clientWidth, e.clientHeight, e.scrollLeft, e.scrollTop, e.scrollWidth, e.scrollHeight]"
+
+# Fallback for when wheel events don't scroll (Zen's window is hidden): scroll el, or the
 # nearest scrollable ancestor of the viewport's center, like the wheel would.
-SCROLL_JS_FALLBACK = """(dx, dy) => {
-  let el = document.elementFromPoint(innerWidth / 2, innerHeight / 2);
-  for (; el && el !== document.documentElement; el = el.parentElement) {
-    const s = getComputedStyle(el);
-    const canY = dy && /(auto|scroll)/.test(s.overflowY) && el.scrollHeight > el.clientHeight;
-    const canX = dx && /(auto|scroll)/.test(s.overflowX) && el.scrollWidth > el.clientWidth;
+SCROLL_JS_FALLBACK = """(dx, dy, el) => {
+  if (el) return el.scrollBy({left: dx, top: dy, behavior: "instant"});
+  let e = document.elementFromPoint(innerWidth / 2, innerHeight / 2);
+  for (; e && e !== document.documentElement; e = e.parentElement) {
+    const s = getComputedStyle(e);
+    const canY = dy && /(auto|scroll)/.test(s.overflowY) && e.scrollHeight > e.clientHeight;
+    const canX = dx && /(auto|scroll)/.test(s.overflowX) && e.scrollWidth > e.clientWidth;
     if (canY || canX) break;
   }
-  const target = el && el !== document.documentElement ? el : document.scrollingElement;
+  const target = e && e !== document.documentElement ? e : document.scrollingElement;
   target.scrollBy({left: dx, top: dy, behavior: "instant"});
 }"""
 
@@ -568,6 +610,63 @@ def _headers(headers: list[dict] | None) -> list[tuple[str, str]]:
 
 def _site(url: str) -> str:
     return urlsplit(url).hostname or ""
+
+
+def _without_paths(nav: str) -> str:
+    """A navigation note from _settle with each URL cut to its scheme and host.
+
+    A GET form that submits on a change puts the values typed so far in the URL's query,
+    and typed text stays out of errors.
+    """
+    prefix = "Page navigated to "
+    notes = []
+    for note in nav.split(". "):  # how _settle joins them; URLs have no spaces
+        if note.startswith(prefix):
+            u = urlsplit(note.removeprefix(prefix))
+            host = u.netloc.rpartition("@")[2]  # never a user:password@ part
+            if host:
+                note = prefix + f"{u.scheme}://{host}"
+            elif u.scheme in ("about", "file"):
+                note = prefix + u._replace(query="", fragment="").geturl()
+            else:  # a data: URL holds the whole page
+                note = prefix + f"a {u.scheme}: URL"
+        notes.append(note)
+    return ". ".join(notes)
+
+
+def _contexts(items: list[Item]) -> dict[int, str]:
+    """For each item (by index) inside a dialog or a named form, a prefix like 'in dialog "Confirm": '.
+
+    A flat list of changes loses the outline's nesting, and an OK button means little without
+    knowing it's a dialog's. The innermost dialog wins over a form; an unnamed one is named by
+    its first heading. An unnamed form without a heading adds nothing worth the words.
+    """
+    out: dict[int, str] = {}
+    stack: list[tuple[int, str, str]] = []  # (depth, kind, prefix) of the containers around the current item
+    for i, it in enumerate(items):
+        while stack and stack[-1][0] >= it.depth:
+            stack.pop()
+        dialogs = [p for _, kind, p in stack if kind != "form"]
+        if inner := dialogs or [p for _, kind, p in stack if p]:
+            out[i] = inner[-1]
+        kind, _, name = it.line.partition(" ")
+        if kind in ("dialog", "alertdialog", "form") and not it.shared_id:
+            name = name or _heading(items, i)
+            if len(name) > CONTEXT_CHARS + 2:
+                name = name[: CONTEXT_CHARS + 1] + '\u2026"'
+            prefix = f"in {kind} {name}".rstrip() + ": " if name or kind != "form" else ""
+            stack.append((it.depth, kind, prefix))
+    return out
+
+
+def _heading(items: list[Item], i: int) -> str:
+    """The text of the first heading inside the container at items[i], quoted, or ""."""
+    for it in items[i + 1 :]:
+        if it.depth <= items[i].depth:
+            break
+        if re.match(r'h[1-6] "', it.line):
+            return it.line[3:]
+    return ""
 
 
 class Browser:
@@ -1010,6 +1109,21 @@ class Browser:
             self._network.pop(tab["context"], None)
         return picked
 
+    def network_quiet_ms(self, tab: dict) -> float:
+        """How long since the tab's last recorded request ended, in ms: 0 while one is in flight.
+
+        Only recorded requests count: one cleared by read_network_requests or dropped past NETWORK_LIMIT
+        while still in flight is forgotten, and an empty record reads as quiet since forever.
+        """
+        latest: dict[str, dict] = {}  # request id -> its last redirect hop; earlier hops may never finish
+        for e in self._network.get(tab["context"], {}).values():
+            latest[e["request"]] = e
+        if any(e["status"] is None and e["error"] is None for e in latest.values()):
+            return 0
+        # BiDi timestamps are milliseconds since the epoch, on this computer's clock.
+        ended = max((e["time"] + (e["ms"] or 0) for e in latest.values()), default=0)
+        return max(0, time.time() * 1000 - ended)
+
     def request(self, tab: dict, request_id: str) -> dict | None:
         return self._network.get(tab["context"], {}).get(request_id.strip())
 
@@ -1276,7 +1390,7 @@ class Browser:
     async def go(self, tab: dict, where: str) -> tuple[str, bool]:
         """Go "back" or "forward" in the tab's history, or "reload" it, and wait for load. Like navigate."""
         self.refs.drop_tab(tab["id"])
-        self._last_used = tab["id"]
+        self.use(tab["id"])
         context = tab["context"]
         try:
             if where == "reload":
@@ -1744,11 +1858,11 @@ class Browser:
         mark_unique(items, self.top_context(ref))
         left, now = Counter(old), Counter(it.line for it in items)
         added = []
-        for it in items:
+        for i, it in enumerate(items):
             if left[it.line]:
                 left[it.line] -= 1
             else:
-                added.append(it)
+                added.append(i)
         removed = []
         for line in old:
             if now[line]:
@@ -1758,15 +1872,20 @@ class Browser:
         if not added and not removed:
             return "\nThe page outline didn't change (yet)."
         lines = []
-        for it in added[:MAX_ADDED]:
+        where = _contexts(items)
+        for i in added[:MAX_ADDED]:
+            it, line = items[i], items[i].line
             if it.shared_id:
                 new = Ref(ref.tab, it.context, it.shared_id, it.key or "", url if it.unique else "", self._session)
-                lines.append(f"+ {self.refs.add(new)} {it.line}")
-            else:
-                lines.append(f"+ {it.line}")
-        lines += [f"- {line}" for line in removed[:MAX_REMOVED]]
-        if more := max(0, len(added) - MAX_ADDED) + max(0, len(removed) - MAX_REMOVED):
-            lines.append(f"[{more} more changes; read_page shows the whole page]")
+                line = f"{self.refs.add(new)} {line}"
+            lines.append(f"+ {where.get(i, '')}{line}")
+        if len(added) > MAX_ADDED:
+            lines.append(f"[{len(added) - MAX_ADDED} more lines appeared; read_page shows the whole page]")
+        # A long list of what went away (the old page of a wizard, say) says little; what's new matters.
+        if len(removed) > MAX_REMOVED:
+            lines.append(f"- [{len(removed)} lines went away]")
+        else:
+            lines += [f"- {line}" for line in removed]
         return "\nPage changes:\n" + untrusted("\n".join(lines), url)
 
     async def click(self, key: str) -> str:
@@ -1780,13 +1899,23 @@ class Browser:
         return result + await self._changes(ref)
 
     async def type(self, key: str, text: str, submit: bool) -> str:
+        ref, result = await self._type(key, text)
+        if submit and (nav := await self._settle(ref, lambda: self._keys(ref, [ENTER]))):
+            return result + f" Pressed Enter. {nav}."
+        if submit:
+            result += " Pressed Enter."
+        await asyncio.sleep(0.3)  # suggestion lists and validation messages show up as you type
+        return result + await self._changes(ref)
+
+    async def _type(self, key: str, text: str) -> tuple[Ref, str]:
+        """Replace the field's content with text. Errors never repeat the text: it's the user's."""
         ref, (tag, kind, _), note = await self._target(key, self._prepare)
         if kind in VALUE_INPUTS:
             value = await self.run(ref.context, SET_VALUE_JS, {"sharedId": ref.shared_id}, text)
             if value is None:
                 raise BrowserError(f"Ref {key} is disabled or read-only.")
             if text and not value:
-                raise BrowserError(f"{text!r} isn't a valid {kind} value. Use the format {VALUE_INPUTS[kind]}.")
+                raise BrowserError(f"That isn't a valid {kind} value for {key}. Use the format {VALUE_INPUTS[kind]}.")
             result = f"Set {key}{note} to {value!r}."
         else:
             if tag == "SELECT":
@@ -1799,12 +1928,7 @@ class Browser:
             result = f"Typed {len(text)} characters into {key}{note}."
             if ref.key.startswith("combobox"):
                 result += " If it offers a list, use select to pick an option; typing alone may not choose it."
-        if submit and (nav := await self._settle(ref, lambda: self._keys(ref, [ENTER]))):
-            return result + f" Pressed Enter. {nav}."
-        if submit:
-            result += " Pressed Enter."
-        await asyncio.sleep(0.3)  # suggestion lists and validation messages show up as you type
-        return result + await self._changes(ref)
+        return ref, result
 
     async def hover(self, key: str) -> str:
         ref, (_, _, cover), note = await self._target(key, self._prepare)
@@ -1835,7 +1959,16 @@ class Browser:
         return f"Pressed {spec}." + await self._changes(ref)
 
     async def wait_for(
-        self, tab: dict, *, text: str | None, key: str | None, url_contains: str | None, timeout_ms: int, allowed
+        self,
+        tab: dict,
+        *,
+        text: str | None,
+        key: str | None,
+        url_contains: str | None,
+        timeout_ms: int,
+        allowed,
+        text_gone: str | None = None,
+        network_idle: bool = False,
     ) -> bool:
         """Poll until every given condition holds, checking the site on every poll. Returns False on timeout."""
         ref = self.ref(key) if key is not None else None
@@ -1846,7 +1979,11 @@ class Browser:
                 raise BrowserError(
                     "The user pressed Stop on zenpilot's badge in Zen, so the wait ended. Ask them how to go on."
                 )
-            if await self._conditions_hold(tab, text, ref, url_contains, allowed):
+            if (
+                await self._conditions_hold(tab, text, ref, url_contains, allowed)
+                and (text_gone is None or not await self.run(tab["context"], WAIT_TEXT_JS, text_gone))
+                and (not network_idle or self.network_quiet_ms(tab) >= NETWORK_IDLE_MS)
+            ):
                 return True
             left = deadline - loop.time()
             if left <= 0:
@@ -1881,6 +2018,11 @@ class Browser:
         return found
 
     async def select(self, key: str, option: str) -> str:
+        ref, result, nav = await self._choose(key, option, repr(option))
+        return result + (f" {nav}." if nav else await self._changes(ref))
+
+    async def _choose(self, key: str, option: str, said: str) -> tuple[Ref, str, str]:
+        """Pick the option. Returns (ref, result, navigation note or ""). Errors name the option as said."""
         ref, (tag, _, _), note = await self._target(key, self._prepare)
         el = {"sharedId": ref.shared_id}
         found = await self._find_option(ref, option, 0)
@@ -1894,9 +2036,9 @@ class Browser:
         status, opt, names, total = found
         if status == "none":
             listed = f" Its options include: {', '.join(map(repr, names))}." if names else " No options showed up."
-            raise BrowserError(f"No option matching {option!r} in {key}.{listed}")
+            raise BrowserError(f"No option matching {said} in {key}.{listed}")
         if status == "ambiguous":
-            raise BrowserError(f"{option!r} matches several options in {key}: {', '.join(map(repr, names))}. Be exact.")
+            raise BrowserError(f"{said} matches several options in {key}: {', '.join(map(repr, names))}. Be exact.")
         nav = ""
         if tag == "SELECT":
             if not await self.run(ref.context, PICK_NATIVE_JS, el, opt):
@@ -1905,17 +2047,21 @@ class Browser:
             opt_ref = replace(ref, shared_id=opt["sharedId"])
             await self._wait_still(key, opt_ref)  # a click on a popup that's still animating open can miss
             nav = await self._settle(ref, lambda: self._click(opt_ref))
+            if not nav and self._tab_dialogs(self.top_context(ref)):
+                # Reading the page would wait for the dialog's answer.
+                return ref, f"Clicked the option {names[0]!r} in {key}{note}.", ""
         chosen, open_ = await self._chosen(ref)
         # Typeahead fills a combobox's text before anything is chosen, so it only counts once the list closes.
         if not open_ and (names[0].lower() in chosen.lower() or (chosen and chosen.lower() in names[0].lower())):
             result = f"Selected {names[0]!r} in {key}{note}."
         else:
-            state = "its list is still open" if open_ else f"it shows {chosen!r}"
+            shown = chosen if len(chosen) <= 80 else chosen[:79] + "…"  # a combobox's whole text, page-set
+            state = "its list is still open" if open_ else f"it shows {shown!r}"
             result = (
                 f"Clicked the option {names[0]!r} in {key}{note}, but {state}, so the choice may not have been "
                 "committed. Check with read_page or screenshot."
             )
-        return result + (f" {nav}." if nav else await self._changes(ref))
+        return ref, result, nav
 
     async def _wait_still(self, key: str, ref: Ref) -> None:
         """Scroll an option into view once, then wait (up to 2s) until it stops moving."""
@@ -1936,6 +2082,120 @@ class Browser:
             if not open_:
                 break
         return chosen, open_
+
+    async def _check(self, key: str, want: bool) -> tuple[Ref, str, str]:
+        """Check or uncheck a checkbox, radio or switch by clicking it, if it isn't already.
+
+        Returns (ref, result, navigation note or ""): some pages submit or reload when one changes.
+        """
+        ref, (_, _, cover), note = await self._target(key, self._prepare)
+        el = {"sharedId": ref.shared_id}
+        state = await self.run(ref.context, CHECKED_JS, el)
+        if state is None:
+            raise BrowserError(f"Ref {key} doesn't say whether it's checked. Use click for it.")
+        if state == want:
+            return ref, f"{key}{note} was already {'checked' if want else 'unchecked'}.", ""
+        if not want and ref.key.startswith(("radio", "menuitemradio")):
+            raise BrowserError(f"Radio {key} can't be unchecked by clicking it. Check another option in its group.")
+        if nav := await self._settle(ref, lambda: self._click(ref)):
+            return ref, f"Clicked {key}{note}.", nav  # the element is gone with the old page
+        if self._tab_dialogs(self.top_context(ref)):
+            return ref, f"Clicked {key}{note}.", ""  # reading the page would wait for the dialog's answer
+        for _ in range(5):  # frameworks may update it a moment later
+            await asyncio.sleep(0.1)
+            if (state := await self.run(ref.context, CHECKED_JS, el)) == want:
+                return ref, f"{'Checked' if want else 'Unchecked'} {key}{note}.", ""
+        covered = f" Its center was covered by <{cover}>, which received the click." if cover else ""
+        raise BrowserError(f"Clicked {key}{note}, but it's still {'checked' if state else 'unchecked'}.{covered}")
+
+    def _halted(self) -> str:
+        """Why an action that takes several steps should stop now, or ""."""
+        if self.stopped:
+            return "The user pressed Stop on zenpilot's badge in Zen. Ask them how to go on."
+        if self.paused:  # the badge's Pause
+            return "The user paused zenpilot in Zen. Ask them how to go on."
+        return ""
+
+    async def _is_text(self, key: str) -> bool:
+        """Whether the ref's element is an <input> or <textarea>, which take typing."""
+        _, (tag, _, _), _ = await self._target(key, self._prepare)
+        return tag in ("INPUT", "TEXTAREA")
+
+    async def fill_form(self, fields: list[tuple[str, str]], submit: str | None = None) -> str:
+        """Fill (ref, value) fields in order, click submit if given, then report the page changes once.
+
+        Values are what the user would type, so no message here repeats one.
+        """
+        plan = []
+        for i, (key, value) in enumerate(fields, 1):
+            role = self.ref(key).key.partition(" ")[0]
+            if role in TOGGLE_ROLES and value.strip().lower() not in ("true", "false"):
+                raise BrowserError(f'Field {i} ({key}) is a {role}: give "true" or "false". Nothing was filled.')
+            if role not in TOGGLE_ROLES | CHOICE_ROLES | TEXT_ROLES:
+                use = "upload" if role == "file" else "click"
+                raise BrowserError(
+                    f"Field {i} ({key}) is a {role or 'page element'}, not a field to fill: use {use} for it. "
+                    "Nothing was filled."
+                )
+            plan.append((key, value, role))
+        if submit is not None:
+            self.ref(submit)  # an unknown ref fails now, before anything is filled
+        done: list[str] = []
+        lines: list[str] = []
+
+        def progress(i: int) -> str:
+            rest = [k for k, _, _ in plan[i:]] + ([submit] if submit else [])
+            return f"Filled: {', '.join(done) or 'none'}. Not done: {', '.join(rest) or 'none'}."
+
+        ref = None
+        for i, (key, value, role) in enumerate(plan):
+            if why := self._halted():
+                raise BrowserError(f"{why} {progress(i)}")
+            nav = ""
+            try:
+                if role in TOGGLE_ROLES:
+                    ref, result, nav = await self._check(key, value.strip().lower() == "true")
+                elif role in CHOICE_ROLES or (role == "combobox" and not await self._is_text(key)):
+                    # A custom dropdown (a div with role combobox) takes no typing: pick its option.
+                    ref, result, nav = await self._choose(key, value, "the value given")
+                else:
+                    ref, result = await self._type(key, value)
+            except (BrowserError, BiDiError) as e:
+                raise BrowserError(f"Field {i + 1} of {len(plan)} ({key}) failed: {e} {progress(i)}") from None
+            done.append(key)
+            lines.append(result)
+            dialog = not nav and self._tab_dialogs(self.top_context(ref))
+            if (nav or dialog) and (i + 1 < len(plan) or submit):
+                # Not result: it can quote the option the value matched.
+                then = "the page opened a dialog" if dialog else _without_paths(nav)
+                then = then[0].lower() + then[1:]
+                raise BrowserError(
+                    f"Field {i + 1} of {len(plan)} ({key}) was filled, then {then}, so filling stopped there. "
+                    + ("Answer it with handle_dialog. " if dialog else "")
+                    + progress(i + 1)
+                )
+            if nav:
+                return "\n".join(lines) + f" {nav}."
+        if submit is not None:
+            if why := self._halted():
+                raise BrowserError(f"{why} {progress(len(plan))}")
+            try:
+                ref, (_, _, cover), note = await self._target(submit, self._prepare)
+            except BrowserError as e:
+                raise BrowserError(f"Couldn't click {submit}: {e} {progress(len(plan))}") from None
+            sref = ref
+            lines.append(f"Clicked {submit}{note}.")
+            if cover:
+                lines[-1] += f" Note: its center was covered by <{cover}>, which received the click."
+            try:
+                nav = await self._settle(sref, lambda: self._click(sref))
+            except (BrowserError, BiDiError) as e:
+                # It may have been clicked all the same, so it isn't listed as not done.
+                raise BrowserError(f"Clicking {submit} failed: {e} Filled: {', '.join(done)}.") from None
+            if nav:
+                return "\n".join(lines) + f" {nav}."
+        await asyncio.sleep(0.3)  # validation messages and dependent fields show up after input
+        return "\n".join(lines) + await self._changes(ref)
 
     async def _file_input(self, key: str, ref: Ref) -> dict:
         status, *rest = await self.run(ref.context, FILE_INPUT_JS, {"sharedId": ref.shared_id})
@@ -1962,16 +2222,96 @@ class Browser:
             raise BrowserError(f"Zen didn't take the files: {key} now holds {names or 'none'}.")
         return f"Attached {', '.join(names)} to {key}{note}."
 
-    async def scroll(self, tab: dict, direction: str, amount: int) -> str:
-        ctx = tab["context"]
-        w, h, *_ = await self.run(ctx, SCROLL_INFO_JS)
-        ux, uy = {"down": (0, 1), "up": (0, -1), "right": (1, 0), "left": (-1, 0)}[direction]
-        before = await self.run(ctx, SCROLL_STATE_JS)
+    async def scroll(self, tab: dict, direction: str | None, amount: int, key: str | None = None) -> str:
+        """Scroll the page, or with a ref, bring its element into view or scroll inside it.
+
+        Reports where it ended up and what changed, so an endless list's new items show up.
+        """
+        if key is None:
+            ref, note = Ref(tab["id"], tab["context"], ""), ""  # the tab itself, like press
+        else:
+            # Not _prepare, which scrolls: bringing an item of a list into view would scroll the list back to it.
+            ref, _, note = await self._target(key, self._box)
+        top = self.top_context(ref)
+        before = await self.url_of(top)
+        # A page can navigate on scroll, e.g. to the next article. Then the old page's changes mean nothing,
+        # and the new page may be on a site the user declined, so the navigation is reported instead. Watched
+        # until the changes are read, past _settle's short wait. A navigation event, not a new URL: endless
+        # lists often change the URL with history.pushState as they go.
+        started = self._bidi.expect("browsingContext.navigationStarted", lambda p: p["context"] == top)
+        try:
+            return await self._scroll(tab, ref, note, direction, amount, key, before, started)
+        finally:
+            started.cancel()
+
+    async def _scroll(
+        self,
+        tab: dict,
+        ref: Ref,
+        note: str,
+        direction: str | None,
+        amount: int,
+        key: str | None,
+        before: str,
+        started: asyncio.Future,
+    ) -> str:
+        """scroll's work, with started resolving if the tab navigates meanwhile."""
+        scroller = None
+        if direction is None and key is not None:
+            done = f"Scrolled {key}{note} into view"
+            nav = await self._settle(ref, lambda: self._prepare(key, ref))
+        else:
+            direction = direction or "down"
+            dx, dy = {"down": (0, 1), "up": (0, -1), "right": (1, 0), "left": (-1, 0)}[direction]
+            if key is not None:
+                scroller = await self.run(ref.context, SCROLLER_JS, {"sharedId": ref.shared_id}, dx, dy)
+            done = f"Scrolled {direction}{f' in {key}{note}' if scroller else ''}"
+            nav = await self._settle(ref, lambda: self._wheel(ref.context, scroller, dx * amount, dy * amount))
+        if nav:
+            return f"{done}. {nav}."
+        if direction is None:
+            await asyncio.sleep(0.3)  # what came into view may start loading more
+        await self._fetched(tab)
+        if started.done() and not started.exception():
+            url = await self.url_of(self.top_context(ref))
+            if url.split("#")[0] != before.split("#")[0]:
+                return f"{done}. Page navigated to {url}."
+            return f"{done}. A navigation to {started.result()['url']} started and is still loading."
+        if direction is None:
+            return f"{done}." + await self._changes(ref)
+        if scroller:
+            w, h, x, y, sw, sh = await self.run(ref.context, SCROLLER_INFO_JS, scroller[0])
+            result = f"Scrolled {direction} in {key}{note}: its scroll area is now at"
+        else:
+            w, h, x, y, sw, sh = await self.run(ref.context, SCROLL_INFO_JS)
+            result = f"Scrolled {direction}."
+            if key:
+                result += f" Nothing around {key}{note} has its own scrollbar, so the page scrolled."
+            result += " Viewport now at"
+        result += f" y={y:.0f} of {sh:.0f} (height {h:.0f}), x={x:.0f} of {sw:.0f}."
+        return result + await self._changes(ref)
+
+    async def _fetched(self, tab: dict) -> None:
+        """Wait (up to 2s) until no request has been in flight for 300ms, so an endless list's new items are in."""
+        for _ in range(20):
+            if self.network_quiet_ms(tab) >= 300:
+                return
+            await asyncio.sleep(0.1)
+
+    async def _wheel(self, ctx: str, scroller: list | None, dx: int, dy: int) -> None:
+        """Turn the mouse wheel by dx and dy pixels over SCROLLER_JS's [element, x, y], or the viewport's center."""
+        el = scroller and scroller[0]
+        before = await self.run(ctx, SCROLL_STATE_JS, el)
+        if scroller:
+            at = {"x": scroller[1], "y": scroller[2]}
+        else:
+            w, h, *_ = await self.run(ctx, SCROLL_INFO_JS)
+            at = {"x": int(w // 2), "y": int(h // 2)}
         # Gecko clamps one wheel event to about a page of its scroll target, so send
         # the amount as several small ticks.
+        amount, sx, sy = max(abs(dx), abs(dy)), (dx > 0) - (dx < 0), (dy > 0) - (dy < 0)
         steps = [WHEEL_STEP] * (amount // WHEEL_STEP) + [amount % WHEEL_STEP] * (amount % WHEEL_STEP > 0)
-        x, y = int(w // 2), int(h // 2)
-        ticks = [{"type": "scroll", "x": x, "y": y, "deltaX": ux * step, "deltaY": uy * step} for step in steps]
+        ticks = [{"type": "scroll", **at, "deltaX": sx * step, "deltaY": sy * step} for step in steps]
         await self.call(
             "input.performActions",
             {"context": ctx, "actions": [{"type": "wheel", "id": "wheel", "actions": ticks}]},
@@ -1981,14 +2321,12 @@ class Browser:
         state = before
         for i in range(20):
             await asyncio.sleep(0.1)
-            now = await self.run(ctx, SCROLL_STATE_JS)
+            now = await self.run(ctx, SCROLL_STATE_JS, el)
             if now == state and (now != before or i >= 3):
                 break
             state = now
         if state == before:
-            await self.run(ctx, SCROLL_JS_FALLBACK, ux * amount, uy * amount)
-        _, h, x, y, sw, sh = await self.run(ctx, SCROLL_INFO_JS)
-        return f"Scrolled {direction}. Viewport now at y={y:.0f} of {sh:.0f} (height {h:.0f}), x={x:.0f} of {sw:.0f}."
+            await self.run(ctx, SCROLL_JS_FALLBACK, dx, dy, el)
 
     async def set_viewport(self, tab: dict, width: int | None, height: int | None) -> tuple[int, int]:
         """Set the tab's viewport in CSS pixels, or reset it with None. Returns the page's new inner size."""

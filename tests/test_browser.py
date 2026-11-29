@@ -9,7 +9,7 @@ import pytest
 
 from zenpilot import browser as browser_module
 from zenpilot.bidi import BiDiError
-from zenpilot.browser import DIALOG_CHARS, NETWORK_LIMIT, TAB_STATE_JS, Browser, BrowserError, landed
+from zenpilot.browser import DIALOG_CHARS, NETWORK_LIMIT, TAB_STATE_JS, Browser, BrowserError, BrowserTimeout, landed
 from zenpilot.tree import Item, Ref
 
 
@@ -246,10 +246,56 @@ async def test_actions_report_what_changed_on_the_page():
         Item(1, 'button "Confirm"', "a", "n2", 'button "Confirm"'),
     ]
     out = await b._changes(ref)
-    assert "+ dialog" in out and '+ r2 button "Confirm"' in out and '- "Loading…"' in out
+    assert "+ dialog" in out and '+ in dialog: r2 button "Confirm"' in out and '- "Loading…"' in out
     assert 'button "Pay"' not in out.split("Page changes:")[1]  # unchanged lines are left out
     assert b.refs.get("r2").url == "https://shop.example.com/cart"  # unique, so it can be found again
     assert "didn't change" in await b._changes(ref)  # compared with the latest walk, not read_page's
+
+
+async def changes_after(before: list[Item], after: list[Item]) -> str:
+    b = FakeBrowser([ctx("a", "https://shop.example.com/cart")])
+    await ids(b)
+    b.pages["a"] = before
+    await b.read_page(await b.tab("t1"), lambda url: None)
+    b.pages["a"] = after
+    return await b._changes(Ref("t1", "a", ""))
+
+
+async def test_changes_name_the_dialog_or_form_an_added_line_is_in():
+    before = [Item(0, 'button "Delete"', "a", "n1", 'button "Delete"')] * 3
+    after = [
+        *before,
+        Item(0, 'form "Shipping"', "a"),
+        Item(1, 'textbox "Street"', "a", "n2", 'textbox "Street"'),
+        Item(1, "dialog", "a"),  # unnamed: its heading names it, and it wins over the form around it
+        Item(2, 'h2 "Delete this item?"', "a"),
+        Item(2, 'button "OK"', "a", "n3", 'button "OK"'),
+        Item(1, '"Saved"', "a"),  # back in the form
+        Item(0, "form", "a"),  # unnamed, no heading: no prefix
+        Item(1, 'button "Go"', "a", "n4", 'button "Go"'),
+        Item(0, 'alertdialog "' + "x" * 60 + '"', "a"),
+        Item(1, 'button "Close"', "a", "n5", 'button "Close"'),
+    ]
+    out = (await changes_after(before, after)).split("Page changes:\n")[1]
+    assert '+ in form "Shipping": r4 textbox "Street"' in out
+    assert '+ in dialog "Delete this item?": h2 "Delete this item?"' in out
+    assert '+ in dialog "Delete this item?": r5 button "OK"' in out
+    assert '+ in form "Shipping": "Saved"' in out
+    assert '+ r6 button "Go"' in out
+    assert '+ in alertdialog "' + "x" * 40 + '\u2026": r7 button "Close"' in out  # the page names it: capped
+
+
+async def test_many_removed_lines_become_a_count_and_added_ones_are_capped():
+    from zenpilot.browser import MAX_ADDED, MAX_REMOVED
+
+    before = [Item(0, f'"Step one, line {i}"', "a") for i in range(MAX_REMOVED + 5)]
+    after = [Item(0, f'button "Option {i}"', "a", f"n{i}", f'button "Option {i}"') for i in range(MAX_ADDED + 7)]
+    out = await changes_after(before, after)
+    assert f"- [{MAX_REMOVED + 5} lines went away]" in out and "Step one" not in out
+    assert f'button "Option {MAX_ADDED - 1}"' in out and f'button "Option {MAX_ADDED}"' not in out
+    assert "[7 more lines appeared; read_page shows the whole page]" in out
+    few = await changes_after(before[:MAX_REMOVED], [])
+    assert all(f'- "Step one, line {i}"' in few for i in range(MAX_REMOVED))  # few enough to list
 
 
 async def test_find_lists_only_matching_controls_with_usable_refs():
@@ -926,6 +972,67 @@ async def test_wait_for_url_and_timeout(monkeypatch):
     assert await fb.wait_for(tab, text=None, key=None, url_contains="login", timeout_ms=30, allowed=lambda u: None)
 
 
+async def test_wait_for_text_to_go_away(monkeypatch):
+    from zenpilot import browser as b
+
+    monkeypatch.setattr(b, "WAIT_POLL_SECONDS", 0.01)
+    fb = FakeBrowser([ctx("a", "https://ok.com/")])
+    on_page = iter([True, True, False])  # "Saving…" shows twice, then it's gone
+    asked = []
+
+    async def run(context, fn, *args, timeout=15):
+        asked.append(args)
+        return next(on_page)
+
+    async def url_of(context):
+        return "https://ok.com/"
+
+    fb.run, fb.url_of = run, url_of
+    tab = {"id": "t1", "context": "a"}
+    kw = {"text": None, "key": None, "url_contains": None, "allowed": lambda u: None}
+    assert await fb.wait_for(tab, text_gone="Saving…", timeout_ms=1000, **kw)
+    assert asked == [("Saving…",)] * 3
+
+
+def test_network_quiet_counts_from_the_last_request_and_is_zero_while_one_is_in_flight(monkeypatch):
+    from zenpilot import browser as b
+
+    fb = network_browser()
+    tab = {"context": "a"}
+    monkeypatch.setattr(b.time, "time", lambda: 2.0)  # 2000 ms since the epoch, on BiDi's clock
+    assert fb.network_quiet_ms(tab) == 2000  # nothing recorded: quiet since forever, as far as zenpilot knows
+    fb._on_request(sent("a", "1", "https://ok.com/api", t=1000))
+    assert fb.network_quiet_ms(tab) == 0
+    fb._on_response(done("a", "1", t=1300))
+    assert fb.network_quiet_ms(tab) == 700
+    # A redirect: the first hop may never get its own response; the last one counts.
+    fb._on_request(sent("a", "2", "https://ok.com/old", t=1400))
+    fb._on_request(sent("a", "2", "https://ok.com/new", hops=1, t=1450))
+    assert fb.network_quiet_ms(tab) == 0
+    fb._on_response(done("a", "2", hops=1, t=1600))
+    assert fb.network_quiet_ms(tab) == 400
+    fb._on_request(sent("b", "3", "https://bank.example/x", t=1900))  # not recorded: not allowlisted
+    assert fb.network_quiet_ms({"context": "b"}) == 2000
+
+
+async def test_wait_for_network_idle(monkeypatch):
+    from zenpilot import browser as b
+
+    monkeypatch.setattr(b, "WAIT_POLL_SECONDS", 0.01)
+    fb = network_browser()
+    quiet = iter([0, 100, 499, 500])
+    fb.network_quiet_ms = lambda tab: next(quiet)
+
+    async def url_of(context):
+        return "https://ok.com/app"
+
+    fb.url_of = url_of
+    tab = {"id": "t1", "context": "a"}
+    kw = {"text": None, "key": None, "url_contains": None, "allowed": lambda u: None}
+    assert await fb.wait_for(tab, network_idle=True, timeout_ms=1000, **kw)
+    assert next(quiet, "used up") == "used up"
+
+
 async def test_wait_for_ends_early_when_the_user_presses_stop(monkeypatch):
     from zenpilot import browser as b
 
@@ -1381,7 +1488,7 @@ async def test_back_and_forward_step_through_history_and_wait_for_the_load():
     assert await b.go(tab, "back") == ("https://ok.com/one", False)
     assert b.calls[0] == ("browsingContext.traverseHistory", {"context": "a", "delta": -1})
     assert len(b.calls) == 4  # polled readyState until the page loaded, past the switch between documents
-    assert b.refs.get("r1") is None and b._last_used == "t1"
+    assert b.refs.get("r1") is None and b.default(["t1"]) == "t1"
     b.calls.clear()
     await b.go(tab, "forward")
     assert b.calls[0] == ("browsingContext.traverseHistory", {"context": "a", "delta": 1})
@@ -1457,3 +1564,427 @@ async def test_an_input_action_that_loads_a_page_says_which_tab(navigates):
         assert landed.get() == {"id": "t1", "context": "a"}
     else:
         assert landed.get() is None
+
+
+class ScrollBrowser(FakeBrowser):
+    """A page 3000px tall in an 800px viewport; states are what SCROLL_STATE_JS reads, poll by poll.
+
+    The ref's element is in a list with its own scrollbar if scroller is SCROLLER_JS's answer, and box its position.
+    """
+
+    def __init__(self, states, scroller=None, box=None):
+        super().__init__([ctx("a", "https://shop.example.com/")])
+        self.states, self.scroller, self.box, self.calls, self.nav = iter(states), scroller, box, [], ""
+        self.key = self.refs.add(Ref("t1", "a", "item", 'button "Item 1"', "", self._session))
+        self._bidi, self.watching = self, []  # scroll's own wait for a navigation event
+
+    def expect(self, method, predicate):
+        fut = asyncio.get_running_loop().create_future()
+        self.watching.append((method, predicate, fut))
+        return fut
+
+    def navigate(self, url):
+        """The tab starts navigating to url, and commits it, after _settle stopped looking."""
+        for method, predicate, fut in self.watching:
+            if method == "browsingContext.navigationStarted" and predicate({"context": "a"}):
+                fut.set_result({"context": "a", "url": url})
+        self.contexts = [ctx("a", url)]
+
+    async def _settle(self, ref, action):
+        await action()
+        return self.nav
+
+    async def call(self, method, params=None, timeout=30):
+        if method == "browsingContext.getTree":
+            return await super().call(method, params, timeout)
+        self.calls.append((method, params))
+        return {}
+
+    async def run(self, context, fn, *args, timeout=15):
+        from zenpilot import browser as b
+
+        if fn == b.SCROLL_STATE_JS:
+            return next(self.states)
+        if fn == b.SCROLL_JS_FALLBACK:
+            self.calls.append(("fallback", args))
+        if fn == b.SCROLLER_JS:
+            return self.scroller
+        if fn == b.SCROLLER_INFO_JS:
+            return self.box
+        return [1200, 800, 0, 600, 1200, 3000]  # SCROLL_INFO_JS
+
+    async def _prepare(self, key, ref):
+        self.calls.append(("into view", key))
+        return "BUTTON", "", ""
+
+    async def _box(self, key, ref):
+        return [100, 40, 1]
+
+    async def _changes(self, ref):
+        return '\nPage changes:\n+ r9 button "Item 21"'
+
+
+async def test_scroll_turns_the_wheel_at_the_viewports_center_and_reports_changes():
+    b = ScrollBrowser(["0,0", "0,600", "0,600"])
+    out = await b.scroll(await b.tab("t1"), None, 500)
+    ((method, params),) = b.calls
+    ticks = params["actions"][0]["actions"]
+    assert method == "input.performActions" and [t["deltaY"] for t in ticks] == [200, 200, 100]
+    assert (ticks[0]["x"], ticks[0]["y"]) == (600, 400)
+    assert out.startswith("Scrolled down. Viewport now at y=600 of 3000 (height 800), x=0 of 1200.\nPage changes:")
+    assert out.endswith('+ r9 button "Item 21"')  # new content shows up, like after a click
+
+
+async def test_scroll_with_a_ref_brings_it_into_view_or_scrolls_what_it_is_in():
+    b = ScrollBrowser([])
+    tab = await b.tab("t1")
+    assert await b.scroll(tab, None, 600, b.key) == f'Scrolled {b.key} into view.\nPage changes:\n+ r9 button "Item 21"'
+    assert b.calls == [("into view", b.key)]
+
+    lst = {"sharedId": "list"}
+    b = ScrollBrowser(["0,0,0,0"] * 5, scroller=[lst, 150, 500], box=[300, 200, 0, 400, 300, 1200])
+    out = await b.scroll(tab, "down", 400, b.key)  # the wheel didn't move the list: Zen's window is hidden
+    ((_, params), fallback) = b.calls  # and the item wasn't brought into view, which would scroll the list back
+    assert [(t["x"], t["y"], t["deltaY"]) for t in params["actions"][0]["actions"]] == [(150, 500, 200)] * 2
+    assert fallback == ("fallback", (0, 400, lst))
+    assert out.startswith(
+        f"Scrolled down in {b.key}: its scroll area is now at y=400 of 1200 (height 200), x=0 of 300."
+    )
+    assert "Item 21" in out
+
+    b = ScrollBrowser(["0,0", "0,600", "0,600"])  # nothing around it has its own scrollbar
+    out = await b.scroll(tab, "down", 600, b.key)
+    assert out.startswith(
+        f"Scrolled down. Nothing around {b.key} has its own scrollbar, so the page scrolled. Viewport"
+    )
+
+
+async def test_a_scroll_that_navigates_reports_it_instead_of_the_new_pages_changes():
+    b = ScrollBrowser(["0,0", "0,600", "0,600"])
+    b.nav = "Page navigated to https://shop.example.com/page/2"
+    b._changes = None  # diffing the new page against the old one would fail the test
+    out = await b.scroll(await b.tab("t1"), "down", 600)
+    assert out == "Scrolled down. Page navigated to https://shop.example.com/page/2."
+    b = ScrollBrowser([])  # bringing a ref into view can navigate too
+    b.nav = "Page navigated to https://shop.example.com/page/2"
+    b._changes = None
+    out = await b.scroll(await b.tab("t1"), None, 600, b.key)
+    assert out == f"Scrolled {b.key} into view. Page navigated to https://shop.example.com/page/2."
+    assert b.calls == [("into view", b.key)]  # brought into view inside _settle's watch
+
+
+def navigating_while_fetching(b, url, commit=True):
+    """A network_quiet_ms whose first poll finds the tab navigating to url, after _settle stopped looking."""
+    polls = iter([True, False])
+
+    def quiet_ms(tab):
+        if not next(polls):
+            return 400
+        b.navigate(url)
+        if not commit:  # started, but the tab still shows the old page
+            b.contexts = [ctx("a", "https://shop.example.com/")]
+        return 0
+
+    return quiet_ms
+
+
+@pytest.mark.parametrize("by_ref", [False, True])
+async def test_a_navigation_while_scroll_waits_for_fetches_is_reported_too(by_ref):
+    done = "Scrolled r1 into view" if by_ref else "Scrolled down"
+    for commit, note in [
+        (True, "Page navigated to https://news.example.org/next#top."),
+        (False, "A navigation to https://news.example.org/next#top started and is still loading."),
+    ]:
+        b = ScrollBrowser(["0,0", "0,600", "0,600"])
+        b._changes = None  # the new page, maybe a declined site's, isn't diffed against the old one
+        b.network_quiet_ms = navigating_while_fetching(b, "https://news.example.org/next#top", commit)
+        out = await b.scroll(await b.tab("t1"), None if by_ref else "down", 600, b.key if by_ref else None)
+        assert out == f"{done}. {note}"
+
+
+async def test_an_endless_list_that_updates_the_url_still_reports_its_new_items():
+    b = ScrollBrowser(["0,0", "0,600", "0,600"])
+    tab = await b.tab("t1")
+    b.network_quiet_ms = lambda t: (setattr(b, "contexts", [ctx("a", "https://shop.example.com/?page=2")]), 400)[1]
+    out = await b.scroll(tab, "down", 600)  # history.pushState: no navigation event
+    assert out.endswith('+ r9 button "Item 21"')
+    assert all(fut.cancelled() for _, _, fut in b.watching)  # nothing is left listening
+
+
+async def test_scroll_waits_for_an_endless_lists_fetch_before_reporting():
+    b = ScrollBrowser(["0,0", "0,600", "0,600"])
+    quiet = iter([0, 0, 120, 400])  # a fetch starts as the list nears its end, then finishes
+    b.network_quiet_ms = lambda tab: next(quiet)
+    out = await b.scroll(await b.tab("t1"), "down", 600)
+    assert next(quiet, "all read") == "all read" and "Item 21" in out
+
+
+class FormBrowser(FakeBrowser):
+    """fill_form with each field's step faked: did records the steps, fail maps a ref to the error its step raises."""
+
+    def __init__(self, *keys):
+        super().__init__([ctx("a", "https://shop.example.com/checkout")])
+        self.did, self.fail, self.nav = [], {}, {}  # nav maps a ref to the navigation its step starts
+        self.keys = [self.refs.add(Ref("t1", "a", f"n{i}", k, "", self._session)) for i, k in enumerate(keys)]
+
+    def _step(self, *step):
+        self.did.append(step)
+        if err := self.fail.get(step[1]):
+            raise err
+        return Ref("t1", "a", "n", step[1])
+
+    async def _type(self, key, text):
+        return self._step("type", key, text), f"Typed {len(text)} characters into {key}."
+
+    async def _choose(self, key, option, said):
+        # The real format, which quotes the option the value matched.
+        return self._step("choose", key, option, said), f"Selected {option!r} in {key}.", self.nav.get(key, "")
+
+    async def _check(self, key, want):
+        return self._step("check", key, want), f"Checked {key}.", self.nav.get(key, "")
+
+    async def _prepare(self, key, ref):
+        return getattr(self, "tags", {}).get(key, "BUTTON"), "", ""
+
+    async def _settle(self, ref, action):
+        await action()
+        return ""
+
+    async def _click(self, ref):
+        self.did.append(("click", ref.shared_id))
+
+    async def _changes(self, ref):
+        self.did.append(("changes",))
+        return '\nPage changes:\n+ "Thanks!"'
+
+
+FORM = ('textbox "Name"', 'select "Size"', 'checkbox "Gift wrap"', 'radio "Express"', 'button "Order"')
+
+
+async def test_fill_form_fills_each_field_its_way_then_reports_the_changes_once():
+    b = FormBrowser(*FORM)
+    name, size, gift, express, order = b.keys
+    fields = [(name, "Ada Lovelace"), (size, "Large"), (gift, "TRUE"), (express, " false ")]
+    out = await b.fill_form(fields, order)
+    assert b.did == [
+        ("type", name, "Ada Lovelace"),
+        ("choose", size, "Large", "the value given"),  # how its errors name the option: not by its text
+        ("check", gift, True),
+        ("check", express, False),
+        ("click", "n4"),
+        ("changes",),
+    ]
+    assert out.startswith(f"Typed 12 characters into {name}.\nSelected 'Large' in {size}.\n")
+    assert out.count("Page changes") == 1 and f"Clicked {order}." in out
+
+
+@pytest.mark.parametrize(
+    ("role", "value", "message"),
+    [
+        ('checkbox "Gift wrap"', "yes", 'is a checkbox: give "true" or "false". Nothing was filled.'),
+        ('button "Order"', "x", "is a button, not a field to fill: use click for it"),
+        ('file "CV"', "/tmp/cv.pdf", "is a file, not a field to fill: use upload for it"),
+    ],
+)
+async def test_fill_form_checks_every_field_before_filling_any(role, value, message):
+    b = FormBrowser('textbox "Name"', role)
+    with pytest.raises(BrowserError, match=message) as e:
+        await b.fill_form([(b.keys[0], "Ada"), (b.keys[1], value)])
+    assert b.did == [] and value not in str(e.value)
+    with pytest.raises(BrowserError, match="Unknown ref 'r99'"):
+        await b.fill_form([(b.keys[0], "Ada")], "r99")
+    assert b.did == []
+
+
+async def test_fill_form_says_which_field_failed_and_which_were_filled_without_the_values():
+    b = FormBrowser(*FORM)
+    name, size, gift, _, order = b.keys
+    b.fail[size] = BrowserError("No option matching the value given in r2. Its options include: 'S', 'M'.")
+    with pytest.raises(BrowserError) as e:
+        await b.fill_form([(name, "Ada Lovelace"), (size, "Extra large"), (gift, "true")], order)
+    assert str(e.value) == (
+        f"Field 2 of 3 ({size}) failed: No option matching the value given in r2. Its options include: 'S', 'M'. "
+        f"Filled: {name}. Not done: {size}, {gift}, {order}."
+    )
+    assert "Ada" not in str(e.value) and "Extra" not in str(e.value)
+    b.did.clear()
+    b.fail = {name: BiDiError("no such node", "gone")}
+    with pytest.raises(BrowserError, match=rf"Field 1 of 1 \({name}\) failed: no such node: gone Filled: none\."):
+        await b.fill_form([(name, "Ada")])
+
+
+@pytest.mark.parametrize(("flag", "message"), [("stopped", "pressed Stop"), ("paused", "paused zenpilot")])
+async def test_fill_form_stops_between_fields_when_the_user_stops_or_pauses(flag, message):
+    b = FormBrowser(*FORM)
+    name, size, *_ = b.keys
+
+    async def type_then_halt(key, text):
+        setattr(b, flag, True)  # the user pressed it while the first field was typed
+        return Ref("t1", "a", "n", key), "Typed."
+
+    b._type = type_then_halt
+    with pytest.raises(BrowserError, match=rf"{message}.* Filled: {name}\. Not done: {size}\."):
+        await b.fill_form([(name, "Ada"), (size, "Large")])
+    assert b.did == []  # size was never chosen
+
+
+async def test_fill_form_stops_when_a_field_navigates_the_page():
+    b = FormBrowser(*FORM)
+    name, size, gift, *_ = b.keys
+    b.nav[size] = "Page navigated to https://shop.example.com/sizes"
+    with pytest.raises(BrowserError) as e:
+        await b.fill_form([(name, "Ada"), (size, "Large"), (gift, "true")])
+    assert str(e.value) == (
+        f"Field 2 of 3 ({size}) was filled, then page navigated to https://shop.example.com, "
+        f"so filling stopped there. Filled: {name}, {size}. Not done: {gift}."
+    )
+    assert "Large" not in str(e.value) and "Ada" not in str(e.value)  # errors go to the audit log
+    b.did.clear()
+    out = await b.fill_form([(size, "Large")])  # the last field: nothing was left to fill
+    assert out.endswith("Page navigated to https://shop.example.com/sizes.")
+    assert ("changes",) not in b.did  # the new page isn't diffed against the old one
+
+
+async def test_fill_form_stops_when_a_checkbox_navigates_the_page():
+    b = FormBrowser(*FORM)
+    name, size, gift, express, order = b.keys
+    b.nav[gift] = "A new tab t2 opened"
+    with pytest.raises(BrowserError) as e:
+        await b.fill_form([(name, "Ada Lovelace"), (gift, "true"), (size, "Large")], order)
+    assert str(e.value) == (
+        f"Field 2 of 3 ({gift}) was filled, then a new tab t2 opened, so filling stopped there. "
+        f"Filled: {name}, {gift}. Not done: {size}, {order}."
+    )
+    assert "Ada" not in str(e.value) and "Large" not in str(e.value)
+    assert [d[0] for d in b.did] == ["type", "check"]  # nothing after it, not even the submit
+    b.did.clear()
+    b.nav = {express: "Page navigated to https://shop.example.com/express"}
+    out = await b.fill_form([(name, "Ada"), (express, "true")])
+    assert out == (
+        f"Typed 3 characters into {name}.\nChecked {express}. Page navigated to https://shop.example.com/express."
+    )
+    assert ("changes",) not in b.did
+
+
+async def test_a_navigation_that_stops_fill_form_keeps_the_typed_values_in_its_url_out_of_the_error():
+    b = FormBrowser(*FORM)
+    name, size, gift, *_ = b.keys
+    # A GET search form that submits when its sort changes: the URL holds what was typed.
+    b.nav[size] = "Page navigated to https://ada:secret@shop.example.com:8443/s?q=Ada+Lovelace#Ada. A new tab t2 opened"
+    with pytest.raises(BrowserError) as e:
+        await b.fill_form([(name, "Ada Lovelace"), (size, "Large"), (gift, "true")])
+    assert "Ada" not in str(e.value) and "secret" not in str(e.value)
+    assert "then page navigated to https://shop.example.com:8443. A new tab t2 opened, so filling stopped" in str(
+        e.value
+    )
+    b.nav[size] = "Page navigated to data:text/html,Ada"
+    with pytest.raises(BrowserError, match="then page navigated to a data: URL, so") as e:
+        await b.fill_form([(size, "Large"), (gift, "true")])
+    assert "Ada" not in str(e.value)
+
+
+async def test_fill_form_stops_at_a_dialog_a_field_opened():
+    b = FormBrowser(*FORM)
+    name, size, gift, express, order = b.keys
+
+    async def check_opens_confirm(key, want):
+        b._dialogs["a"] = {"context": "a", "type": "confirm", "message": "Ada, really?"}
+        return Ref("t1", "a", "n", key), f"Clicked {key}.", ""
+
+    b._check = check_opens_confirm
+    with pytest.raises(BrowserError) as e:
+        await b.fill_form([(name, "Ada"), (gift, "true"), (size, "Large")], order)
+    assert str(e.value) == (
+        f"Field 2 of 3 ({gift}) was filled, then the page opened a dialog, so filling stopped there. "
+        f"Answer it with handle_dialog. Filled: {name}, {gift}. Not done: {size}, {order}."
+    )
+    assert "really" not in str(e.value)  # the page wrote the dialog's message: not for the audit log
+    b.did.clear()
+    b._dialogs.clear()  # the user answered it
+    out = await b.fill_form([(name, "Ada"), (express, "true")])  # the last field: its changes show the dialog
+    assert b.did == [("type", name, "Ada"), ("changes",)] and out.endswith('+ "Thanks!"')
+
+
+async def test_fill_form_picks_an_option_in_a_combobox_that_isnt_a_text_field():
+    b = FormBrowser('combobox "Country"', 'combobox "City"')
+    country, city = b.keys
+    b.tags = {city: "INPUT"}  # Country is a div with role combobox, as custom dropdowns are
+    await b.fill_form([(country, "Norway"), (city, "Oslo")])
+    assert b.did[:2] == [("choose", country, "Norway", "the value given"), ("type", city, "Oslo")]
+
+
+async def test_a_submit_click_that_fails_says_what_was_filled():
+    b = FormBrowser(*FORM)
+    name, *_, order = b.keys
+
+    async def times_out(ref, action):
+        raise BrowserTimeout("Zen didn't answer in time.")
+
+    b._settle = times_out
+    with pytest.raises(BrowserError) as e:
+        await b.fill_form([(name, "Ada")], order)
+    assert str(e.value) == f"Clicking {order} failed: Zen didn't answer in time. Filled: {name}."
+
+
+class CheckBrowser(FakeBrowser):
+    """A field whose run() answers states[0], and states[1] once it's clicked."""
+
+    def __init__(self, key, states, kind="checkbox", nav=""):
+        super().__init__([ctx("a", "https://shop.example.com/")])
+        self.states, self.kind, self.clicks, self.nav, self.reads = list(states), kind, 0, nav, 0
+        self.key = self.refs.add(Ref("t1", "a", "n1", key, "", self._session))
+
+    async def _prepare(self, key, ref):
+        return "INPUT", self.kind, ""
+
+    async def run(self, context, fn, *args, timeout=15):
+        self.reads += 1
+        return self.states[min(self.clicks, len(self.states) - 1)]
+
+    async def _click(self, ref):
+        self.clicks += 1
+
+    async def _settle(self, ref, action):
+        await action()
+        return self.nav
+
+
+async def test_checking_clicks_only_when_needed_and_checks_it_took():
+    b = CheckBrowser('checkbox "Gift wrap"', [False, True])
+    assert (await b._check(b.key, True))[1:] == (f"Checked {b.key}.", "")
+    assert b.clicks == 1
+    b = CheckBrowser('checkbox "Gift wrap"', [True])
+    assert (await b._check(b.key, True))[1:] == (f"{b.key} was already checked.", "")
+    assert b.clicks == 0
+    nav = "Page navigated to https://shop.example.com/?sort=price"
+    b = CheckBrowser('radio "Price"', [False], nav=nav)  # a sort radio that reloads the page
+    assert (await b._check(b.key, True))[1:] == (f"Clicked {b.key}.", nav)
+    assert b.clicks == 1 and b.reads == 1  # the old page's radio isn't polled
+    b = CheckBrowser('radio "Express"', [True])
+    with pytest.raises(BrowserError, match="can't be unchecked by clicking it. Check another option"):
+        await b._check(b.key, False)
+    b = CheckBrowser('checkbox "Gift wrap"', [False, False])  # a page that ignores the click
+    with pytest.raises(BrowserError, match="but it's still unchecked"):
+        await b._check(b.key, True)
+    b = CheckBrowser('switch "Dark"', [None])
+    with pytest.raises(BrowserError, match="doesn't say whether it's checked. Use click"):
+        await b._check(b.key, True)
+
+
+async def test_a_checkbox_that_opens_a_dialog_isnt_polled_while_the_dialog_blocks_the_page():
+    b = CheckBrowser('checkbox "Delete my data"', [False])
+
+    async def click_opens_confirm(ref):
+        b.clicks += 1
+        b._dialogs["a"] = {"context": "a", "type": "confirm", "message": "Sure?"}
+
+    b._click = click_opens_confirm
+    assert (await b._check(b.key, True))[1:] == (f"Clicked {b.key}.", "")
+    assert b.reads == 1  # only before the click
+
+
+async def test_a_bad_date_is_refused_without_repeating_it():
+    b = CheckBrowser('textbox "Birthday"', [""], kind="date")  # the page clears a value that isn't a date
+    with pytest.raises(BrowserError) as e:
+        await b._type(b.key, "my birthday 1815")
+    assert "isn't a valid date value" in str(e.value) and "1815" not in str(e.value)

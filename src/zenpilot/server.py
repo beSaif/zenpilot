@@ -9,7 +9,7 @@ import time
 from collections import Counter
 from contextvars import ContextVar
 from pathlib import Path
-from typing import Literal
+from typing import Literal, TypedDict
 from urllib.parse import urlsplit
 
 import anyio
@@ -129,6 +129,7 @@ ACTIONS = {
     "click": ("Clicking {el}", "Clicked {el}"),
     "type": ("Typing in {el}", "Typed in {el}"),
     "select": ("Choosing {option}", "Chose {option}"),
+    "fill_form": ("Filling in a form", "Filled in a form"),  # never the values: they're typed text
     "hover": ("Hovering {el}", "Hovered {el}"),
     "press_key": ("Pressing keys", "Pressed keys"),  # never the keys: they may be typed text
     "wait_for": ("Waiting for the page", "Waited for the page"),
@@ -213,8 +214,25 @@ async def _forget_missed() -> None:
         await browser.show_needs(None)
 
 
+def _redact(value, path: list[str]):
+    """value with the text at path replaced by its length: [] is value itself, ["value"] each item's "value"."""
+    if value is None:
+        return None
+    if isinstance(value, list):
+        return [_redact(v, path) for v in value]
+    if not path or not isinstance(value, dict):  # anything that isn't the expected shape goes whole
+        return {"chars": len(value if isinstance(value, str) else str(value))}
+    if path[0] not in value:
+        return value
+    return value | {path[0]: _redact(value[path[0]], path[1:])}
+
+
 def tool(mutates: bool = False, redact: tuple[str, ...] = ()):
-    """Register an MCP tool with config loading, read-only gating, error mapping and auditing."""
+    """Register an MCP tool with config loading, read-only gating, error mapping and auditing.
+
+    redact names the arguments that are typed text, which the audit log records as their length only.
+    "fields.value" is the "value" of each item in the fields list.
+    """
 
     def decorator(fn):
         @functools.wraps(fn)
@@ -274,7 +292,10 @@ def tool(mutates: bool = False, redact: tuple[str, ...] = ()):
                 raise
             finally:
                 ms = (time.perf_counter() - start) * 1000
-                params = {k: ({"chars": len(v)} if k in redact and v is not None else v) for k, v in kwargs.items()}
+                params = dict(kwargs)
+                for name, *path in (r.split(".") for r in redact):
+                    if name in params:
+                        params[name] = _redact(params[name], path)
                 if kwargs.get("ref") and (element := browser.ref_key(kwargs["ref"])):
                     params["element"] = element
                 try:
@@ -815,6 +836,40 @@ async def select(ref: str, option: str) -> str:
     return await browser.select(ref, option)
 
 
+class FormField(TypedDict):
+    ref: str
+    value: str | bool | int | float  # clients may send a checkbox's true or a number as JSON
+
+
+@tool(mutates=True, redact=("fields.value",))
+async def fill_form(fields: list[FormField], submit_ref: str | None = None, tab_id: str | None = None) -> str:
+    """Fill several fields of a form in one go, e.g. [{"ref": "r3", "value": "Ada"}, {"ref": "r5", "value": "true"}].
+
+    Text fields get their content replaced, like type (dates and times take type's formats). A <select>,
+    listbox or dropdown that isn't a text field gets the option whose text is value, like select. Checkboxes,
+    radios and switches take "true" or "false". Fields are filled in order; on a failure it stops and
+    says which were filled. submit_ref, if given, is clicked at the end, e.g. the form's submit button.
+    Reports what changed on the page once, at the end, like click. All refs must be from one tab (tab_id, if given).
+    """
+    if not fields:
+        raise BrowserError("Give at least one field to fill.")
+    keys = list(dict.fromkeys([f["ref"] for f in fields] + ([submit_ref] if submit_ref is not None else [])))
+    tabs = {browser.ref(k).tab for k in keys}
+    if tab_id is not None and tabs != {tab_id.strip().lower()}:
+        raise BrowserError(f"Some of these refs aren't from {tab_id}. Call read_page on that tab for its refs.")
+    if len(tabs) > 1:
+        raise BrowserError("These refs are from different tabs. fill_form fills one tab's fields at a time.")
+    for key in keys:
+        await _check_ref(key)
+    return await browser.fill_form([(f["ref"], _field_value(f["value"])) for f in fields], submit_ref)
+
+
+def _field_value(value: str | bool | int | float) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    return value if isinstance(value, str) else str(value)
+
+
 @tool(mutates=True)
 async def hover(ref: str) -> str:
     """Move the mouse over an element by ref, to open menus or show tooltips.
@@ -875,11 +930,23 @@ async def upload(ref: str, paths: list[str]) -> str:
 
 @tool()
 async def scroll(
-    direction: Literal["up", "down", "left", "right"] = "down", amount: int = 600, tab_id: str | None = None
+    direction: Literal["up", "down", "left", "right"] | None = None,
+    amount: int = 600,
+    ref: str | None = None,
+    tab_id: str | None = None,
 ) -> str:
-    """Scroll the page with the mouse wheel by amount pixels."""
-    tab = await _tab(tab_id)
-    return await browser.scroll(tab, direction, max(1, min(amount, 10_000)))
+    """Scroll the page with the mouse wheel by amount pixels (down if no direction is given).
+
+    With a ref and no direction, scrolls that element into view. With a ref and a direction, scrolls
+    inside it, e.g. a list or panel with its own scrollbar. With a ref, tab_id is ignored. Reports where
+    it ended up and what changed on the page, like click, so new items of an endless list show up with refs.
+    """
+    if ref is not None:
+        await _check_ref(ref)
+        tab = await browser.tab(browser.ref(ref).tab)
+    else:
+        tab = await _tab(tab_id)
+    return await browser.scroll(tab, direction, max(1, min(amount, 10_000)), ref)
 
 
 @tool()
@@ -933,16 +1000,22 @@ async def wait_for(
     text: str | None = None,
     ref: str | None = None,
     url_contains: str | None = None,
+    text_gone: str | None = None,
+    network_idle: bool = False,
     timeout_ms: int = 5000,
     tab_id: str | None = None,
 ) -> str:
     """Wait until everything given holds: text is on the page, the ref's element is visible, the URL has url_contains.
 
+    text_gone waits until that text is no longer on the page, e.g. "Loading…". network_idle waits until
+    no request has been in flight for 500 ms; it only works on allowed sites, sees only the tab's own
+    requests (not its iframes'), and never holds on a page that keeps a request open (streaming, long polling).
+    It holds at once if the request hasn't started yet, so pair it with text, text_gone or a ref when you can.
     Gives up after timeout_ms (100 to 30000). Use it after an action that loads or updates the page,
     instead of guessing a pause. Each poll checks the site, so a redirect to a blocked one ends the wait.
     """
-    if text is None and ref is None and url_contains is None:
-        raise BrowserError("Give text, ref or url_contains to wait for.")
+    if text is None and ref is None and url_contains is None and text_gone is None and not network_idle:
+        raise BrowserError("Give text, ref, url_contains, text_gone or network_idle to wait for.")
     timeout = max(WAIT_MIN_MS, min(timeout_ms, WAIT_MAX_MS))
     cfg = _cfg.get()
     tab = await _tab(tab_id)
@@ -955,6 +1028,8 @@ async def wait_for(
         url_contains=url_contains,
         timeout_ms=timeout,
         allowed=lambda url: check_url(url, cfg),
+        text_gone=text_gone,
+        network_idle=network_idle,
     ):
         conditions = []
         if text is not None:
@@ -963,6 +1038,10 @@ async def wait_for(
             conditions.append(f"ref {ref}")
         if url_contains is not None:
             conditions.append(f"URL containing {url_contains!r}")
+        if text_gone is not None:
+            conditions.append(f'text "{text_gone}" to go away')
+        if network_idle:
+            conditions.append("the network to go idle")
         raise BrowserError(f"Timed out after {timeout} ms waiting for {' and '.join(conditions)}.")
     return f"Condition met in {tab['id']}."
 
