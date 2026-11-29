@@ -70,6 +70,12 @@ class FakeBrowser:
     async def hover(self, key):
         return f"Hovered {key}."
 
+    async def fill_form(self, fields, submit=None):
+        self.filled = (fields, submit)
+        if error := getattr(self, "fill_error", None):
+            raise error
+        return f"Filled {len(fields)} fields."
+
     async def press(self, tab, spec):
         return f"Pressed {spec}."
 
@@ -203,6 +209,62 @@ async def test_wait_for_without_a_ref_returns_its_result_and_is_audited(env):
     # Through MCP, as a client calls it: the omitted ref reaches the wrapper as None.
     await server.mcp.call_tool("wait_for", {"text": "Saved"})
     assert records(config)[-1]["tool"] == "wait_for" and records(config)[-1]["ok"]
+
+
+def ref_in(tab):
+    return type("R", (), {"tab": tab})()
+
+
+async def test_fill_form_is_audited_with_its_values_redacted(env):
+    config, _ = env
+    server.browser.ref = lambda key: ref_in("t1")
+    fields = [{"ref": "r1", "value": "Ada Lovelace"}, {"ref": "r2", "value": "true"}]
+    # Through MCP, as a client calls it: the omitted submit_ref and tab_id reach the wrapper as None.
+    await server.mcp.call_tool("fill_form", {"fields": fields})
+    assert server.browser.filled == ([("r1", "Ada Lovelace"), ("r2", "true")], None)
+    record = records(config)[-1]
+    assert record["ok"] and record["params"] == {
+        "fields": [{"ref": "r1", "value": {"chars": 12}}, {"ref": "r2", "value": {"chars": 4}}],
+        "submit_ref": None,
+        "tab_id": None,
+    }
+    assert server.browser.actions[-2:] == ["Filling in a form", "Filled in a form"]
+
+    server.browser.fill_error = server.BrowserError("Field 1 of 1 (r1) failed: Ref r1 is stale. Filled: none.")
+    with pytest.raises(server.ToolError, match=r"Field 1 of 1 \(r1\) failed"):
+        await server.fill_form(fields=fields[:1], submit_ref="r2")
+    assert "Ada" not in config.audit_log.read_text()
+    assert records(config)[-1]["params"]["submit_ref"] == "r2"
+
+
+def test_redact_handles_odd_shapes_without_leaking():
+    assert server._redact("secret", []) == {"chars": 6}
+    assert server._redact(None, ["value"]) is None
+    assert server._redact([{"ref": "r1"}, "secret", {"ref": "r2", "value": None}], ["value"]) == [
+        {"ref": "r1"},  # nothing to hide
+        {"chars": 6},  # not the expected shape, so it goes whole
+        {"ref": "r2", "value": None},
+    ]
+
+
+async def test_fill_form_checks_its_refs_tab_and_site(env):
+    config, _ = env
+    config.prompts = False
+    tabs = {"r1": "t1", "r2": "t2"}
+    server.browser.ref = lambda key: ref_in(tabs[key])
+    with pytest.raises(server.ToolError, match="different tabs"):
+        await server.fill_form(fields=[{"ref": "r1", "value": "a"}], submit_ref="r2")
+    with pytest.raises(server.ToolError, match="Some of these refs aren't from t2"):
+        await server.fill_form(fields=[{"ref": "r1", "value": "a"}], tab_id="t2")
+    with pytest.raises(server.ToolError, match="Give at least one field"):
+        await server.fill_form(fields=[])
+    server.browser.ref_url = lambda key: _async("https://mail.example.com/")
+    with pytest.raises(server.ToolError, match="mail.example.com"):
+        await server.fill_form(fields=[{"ref": "r1", "value": "a"}])
+    assert not hasattr(server.browser, "filled")
+    config.read_only = True
+    with pytest.raises(server.ToolError, match="read-only mode"):
+        await server.fill_form(fields=[{"ref": "r1", "value": "a"}])
 
 
 async def test_hover_and_press_key_are_blocked_in_read_only_mode(env, monkeypatch):

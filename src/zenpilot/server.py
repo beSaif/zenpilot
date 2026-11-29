@@ -8,7 +8,7 @@ import sys
 import time
 from contextvars import ContextVar
 from pathlib import Path
-from typing import Literal
+from typing import Literal, TypedDict
 from urllib.parse import urlsplit
 
 import anyio
@@ -105,6 +105,7 @@ ACTIONS = {
     "click": ("Clicking {el}", "Clicked {el}"),
     "type": ("Typing in {el}", "Typed in {el}"),
     "select": ("Choosing {option}", "Chose {option}"),
+    "fill_form": ("Filling in a form", "Filled in a form"),  # never the values: they're typed text
     "hover": ("Hovering {el}", "Hovered {el}"),
     "press_key": ("Pressing keys", "Pressed keys"),  # never the keys: they may be typed text
     "wait_for": ("Waiting for the page", "Waited for the page"),
@@ -137,8 +138,25 @@ async def _mark(context: str) -> None:
     await browser.mark(context, _action())
 
 
+def _redact(value, path: list[str]):
+    """value with the text at path replaced by its length: [] is value itself, ["value"] each item's "value"."""
+    if value is None:
+        return None
+    if isinstance(value, list):
+        return [_redact(v, path) for v in value]
+    if not path or not isinstance(value, dict):  # anything that isn't the expected shape goes whole
+        return {"chars": len(value if isinstance(value, str) else str(value))}
+    if path[0] not in value:
+        return value
+    return value | {path[0]: _redact(value[path[0]], path[1:])}
+
+
 def tool(mutates: bool = False, redact: tuple[str, ...] = ()):
-    """Register an MCP tool with config loading, read-only gating, error mapping and auditing."""
+    """Register an MCP tool with config loading, read-only gating, error mapping and auditing.
+
+    redact names the arguments that are typed text, which the audit log records as their length only.
+    "fields.value" is the "value" of each item in the fields list.
+    """
 
     def decorator(fn):
         @functools.wraps(fn)
@@ -190,7 +208,10 @@ def tool(mutates: bool = False, redact: tuple[str, ...] = ()):
                 raise
             finally:
                 ms = (time.perf_counter() - start) * 1000
-                params = {k: ({"chars": len(v)} if k in redact and v is not None else v) for k, v in kwargs.items()}
+                params = dict(kwargs)
+                for name, *path in (r.split(".") for r in redact):
+                    if name in params:
+                        params[name] = _redact(params[name], path)
                 if kwargs.get("ref") and (element := browser.ref_key(kwargs["ref"])):
                     params["element"] = element
                 try:
@@ -632,6 +653,34 @@ async def select(ref: str, option: str) -> str:
     """
     await _check_ref(ref)
     return await browser.select(ref, option)
+
+
+class FormField(TypedDict):
+    ref: str
+    value: str
+
+
+@tool(mutates=True, redact=("fields.value",))
+async def fill_form(fields: list[FormField], submit_ref: str | None = None, tab_id: str | None = None) -> str:
+    """Fill several fields of a form in one go, e.g. [{"ref": "r3", "value": "Ada"}, {"ref": "r5", "value": "true"}].
+
+    Text fields get their content replaced, like type (dates and times take type's formats). A <select>
+    or listbox gets the option whose text is value, like select. Checkboxes, radios and switches take
+    "true" or "false". Fields are filled in order; on a failure it stops and says which were filled.
+    submit_ref, if given, is clicked at the end, e.g. the form's submit button. Reports what changed
+    on the page once, at the end, like click. All refs must be from one tab (tab_id, if given).
+    """
+    if not fields:
+        raise BrowserError("Give at least one field to fill.")
+    keys = list(dict.fromkeys([f["ref"] for f in fields] + ([submit_ref] if submit_ref is not None else [])))
+    tabs = {browser.ref(k).tab for k in keys}
+    if tab_id is not None and tabs != {tab_id.strip().lower()}:
+        raise BrowserError(f"Some of these refs aren't from {tab_id}. Call read_page on that tab for its refs.")
+    if len(tabs) > 1:
+        raise BrowserError("These refs are from different tabs. fill_form fills one tab's fields at a time.")
+    for key in keys:
+        await _check_ref(key)
+    return await browser.fill_form([(f["ref"], f["value"]) for f in fields], submit_ref)
 
 
 @tool(mutates=True)

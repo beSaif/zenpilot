@@ -246,6 +246,20 @@ CHOSEN_JS = """(el) => {
   return [(chosen || "").replace(/\\s+/g, " ").trim(), open];
 }"""
 
+# Whether a checkbox, radio or switch is checked, or null if it doesn't say. The ref may be
+# the label or wrapper standing in for a hidden input.
+CHECKED_JS = """(el) => {
+  const box = el.matches("input") ? el : el.control || el.querySelector("input[type=checkbox], input[type=radio]");
+  if (box) return box.checked;
+  const aria = el.closest("[aria-checked]") || el.querySelector("[aria-checked]");
+  return aria ? aria.getAttribute("aria-checked") === "true" : null;
+}"""
+
+# fill_form's fields by role: the rest (buttons, links, file inputs) aren't filled with a value.
+TOGGLE_ROLES = {"checkbox", "radio", "switch", "menuitemcheckbox", "menuitemradio"}
+CHOICE_ROLES = {"select", "listbox"}
+TEXT_ROLES = {"textbox", "searchbox", "combobox", "spinbutton", "slider"}
+
 # The file input a ref stands for: itself, one inside it, or its label's.
 FILE_INPUT_JS = """(el) => {
   if (!el.isConnected) return ["stale"];
@@ -1290,13 +1304,23 @@ class Browser:
         return result + await self._changes(ref)
 
     async def type(self, key: str, text: str, submit: bool) -> str:
+        ref, result = await self._type(key, text)
+        if submit and (nav := await self._settle(ref, lambda: self._keys(ref, [ENTER]))):
+            return result + f" Pressed Enter. {nav}."
+        if submit:
+            result += " Pressed Enter."
+        await asyncio.sleep(0.3)  # suggestion lists and validation messages show up as you type
+        return result + await self._changes(ref)
+
+    async def _type(self, key: str, text: str) -> tuple[Ref, str]:
+        """Replace the field's content with text. Errors never repeat the text: it's the user's."""
         ref, (tag, kind, _), note = await self._target(key, self._prepare)
         if kind in VALUE_INPUTS:
             value = await self.run(ref.context, SET_VALUE_JS, {"sharedId": ref.shared_id}, text)
             if value is None:
                 raise BrowserError(f"Ref {key} is disabled or read-only.")
             if text and not value:
-                raise BrowserError(f"{text!r} isn't a valid {kind} value. Use the format {VALUE_INPUTS[kind]}.")
+                raise BrowserError(f"That isn't a valid {kind} value for {key}. Use the format {VALUE_INPUTS[kind]}.")
             result = f"Set {key}{note} to {value!r}."
         else:
             if tag == "SELECT":
@@ -1309,12 +1333,7 @@ class Browser:
             result = f"Typed {len(text)} characters into {key}{note}."
             if ref.key.startswith("combobox"):
                 result += " If it offers a list, use select to pick an option; typing alone may not choose it."
-        if submit and (nav := await self._settle(ref, lambda: self._keys(ref, [ENTER]))):
-            return result + f" Pressed Enter. {nav}."
-        if submit:
-            result += " Pressed Enter."
-        await asyncio.sleep(0.3)  # suggestion lists and validation messages show up as you type
-        return result + await self._changes(ref)
+        return ref, result
 
     async def hover(self, key: str) -> str:
         ref, (_, _, cover), note = await self._target(key, self._prepare)
@@ -1391,6 +1410,11 @@ class Browser:
         return found
 
     async def select(self, key: str, option: str) -> str:
+        ref, result, nav = await self._choose(key, option, repr(option))
+        return result + (f" {nav}." if nav else await self._changes(ref))
+
+    async def _choose(self, key: str, option: str, said: str) -> tuple[Ref, str, str]:
+        """Pick the option. Returns (ref, result, navigation note or ""). Errors name the option as said."""
         ref, (tag, _, _), note = await self._target(key, self._prepare)
         el = {"sharedId": ref.shared_id}
         found = await self._find_option(ref, option, 0)
@@ -1404,9 +1428,9 @@ class Browser:
         status, opt, names, total = found
         if status == "none":
             listed = f" Its options include: {', '.join(map(repr, names))}." if names else " No options showed up."
-            raise BrowserError(f"No option matching {option!r} in {key}.{listed}")
+            raise BrowserError(f"No option matching {said} in {key}.{listed}")
         if status == "ambiguous":
-            raise BrowserError(f"{option!r} matches several options in {key}: {', '.join(map(repr, names))}. Be exact.")
+            raise BrowserError(f"{said} matches several options in {key}: {', '.join(map(repr, names))}. Be exact.")
         nav = ""
         if tag == "SELECT":
             if not await self.run(ref.context, PICK_NATIVE_JS, el, opt):
@@ -1425,7 +1449,7 @@ class Browser:
                 f"Clicked the option {names[0]!r} in {key}{note}, but {state}, so the choice may not have been "
                 "committed. Check with read_page or screenshot."
             )
-        return result + (f" {nav}." if nav else await self._changes(ref))
+        return ref, result, nav
 
     async def _wait_still(self, key: str, ref: Ref) -> None:
         """Scroll an option into view once, then wait (up to 2s) until it stops moving."""
@@ -1446,6 +1470,95 @@ class Browser:
             if not open_:
                 break
         return chosen, open_
+
+    async def _check(self, key: str, want: bool) -> tuple[Ref, str]:
+        """Check or uncheck a checkbox, radio or switch by clicking it, if it isn't already."""
+        ref, (_, _, cover), note = await self._target(key, self._prepare)
+        el = {"sharedId": ref.shared_id}
+        state = await self.run(ref.context, CHECKED_JS, el)
+        if state is None:
+            raise BrowserError(f"Ref {key} doesn't say whether it's checked. Use click for it.")
+        if state == want:
+            return ref, f"{key}{note} was already {'checked' if want else 'unchecked'}."
+        if not want and ref.key.startswith(("radio", "menuitemradio")):
+            raise BrowserError(f"Radio {key} can't be unchecked by clicking it. Check another option in its group.")
+        await self._click(ref)
+        for _ in range(5):  # frameworks may update it a moment later
+            await asyncio.sleep(0.1)
+            if (state := await self.run(ref.context, CHECKED_JS, el)) == want:
+                return ref, f"{'Checked' if want else 'Unchecked'} {key}{note}."
+        covered = f" Its center was covered by <{cover}>, which received the click." if cover else ""
+        raise BrowserError(f"Clicked {key}{note}, but it's still {'checked' if state else 'unchecked'}.{covered}")
+
+    def _halted(self) -> str:
+        """Why an action that takes several steps should stop now, or ""."""
+        if self.stopped:
+            return "The user pressed Stop on zenpilot's badge in Zen. Ask them how to go on."
+        if getattr(self, "paused", False):  # the badge's Pause, where this Browser has one
+            return "The user paused zenpilot in Zen. Ask them how to go on."
+        return ""
+
+    async def fill_form(self, fields: list[tuple[str, str]], submit: str | None = None) -> str:
+        """Fill (ref, value) fields in order, click submit if given, then report the page changes once.
+
+        Values are what the user would type, so no message here repeats one.
+        """
+        plan = []
+        for i, (key, value) in enumerate(fields, 1):
+            role = self.ref(key).key.partition(" ")[0]
+            if role in TOGGLE_ROLES and value.strip().lower() not in ("true", "false"):
+                raise BrowserError(f'Field {i} ({key}) is a {role}: give "true" or "false". Nothing was filled.')
+            if role not in TOGGLE_ROLES | CHOICE_ROLES | TEXT_ROLES:
+                use = "upload" if role == "file" else "click"
+                raise BrowserError(
+                    f"Field {i} ({key}) is a {role or 'page element'}, not a field to fill: use {use} for it. "
+                    "Nothing was filled."
+                )
+            plan.append((key, value, role))
+        if submit is not None:
+            self.ref(submit)  # an unknown ref fails now, before anything is filled
+        done: list[str] = []
+        lines: list[str] = []
+
+        def progress(i: int) -> str:
+            rest = [k for k, _, _ in plan[i:]] + ([submit] if submit else [])
+            return f"Filled: {', '.join(done) or 'none'}. Not done: {', '.join(rest) or 'none'}."
+
+        ref = None
+        for i, (key, value, role) in enumerate(plan):
+            if why := self._halted():
+                raise BrowserError(f"{why} {progress(i)}")
+            nav = ""
+            try:
+                if role in TOGGLE_ROLES:
+                    ref, result = await self._check(key, value.strip().lower() == "true")
+                elif role in CHOICE_ROLES:
+                    ref, result, nav = await self._choose(key, value, "the value given")
+                else:
+                    ref, result = await self._type(key, value)
+            except (BrowserError, BiDiError) as e:
+                raise BrowserError(f"Field {i + 1} of {len(plan)} ({key}) failed: {e} {progress(i)}") from None
+            done.append(key)
+            lines.append(result)
+            if nav:
+                if i + 1 < len(plan) or submit:
+                    raise BrowserError(f"{result} {nav}, so filling stopped there. {progress(i + 1)}")
+                return "\n".join(lines) + f" {nav}."
+        if submit is not None:
+            if why := self._halted():
+                raise BrowserError(f"{why} {progress(len(plan))}")
+            try:
+                ref, (_, _, cover), note = await self._target(submit, self._prepare)
+            except BrowserError as e:
+                raise BrowserError(f"Couldn't click {submit}: {e} {progress(len(plan))}") from None
+            sref = ref
+            lines.append(f"Clicked {submit}{note}.")
+            if cover:
+                lines[-1] += f" Note: its center was covered by <{cover}>, which received the click."
+            if nav := await self._settle(sref, lambda: self._click(sref)):
+                return "\n".join(lines) + f" {nav}."
+        await asyncio.sleep(0.3)  # validation messages and dependent fields show up after input
+        return "\n".join(lines) + await self._changes(ref)
 
     async def _file_input(self, key: str, ref: Ref) -> dict:
         status, *rest = await self.run(ref.context, FILE_INPUT_JS, {"sharedId": ref.shared_id})

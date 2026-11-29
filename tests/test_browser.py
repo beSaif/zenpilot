@@ -748,3 +748,164 @@ async def test_a_ref_screenshot_of_a_gone_element_is_refused(box, message):
     with pytest.raises(BrowserError, match=message):
         await b.screenshot(await b.tab("t1"), key)
     assert b.calls == []
+
+
+class FormBrowser(FakeBrowser):
+    """fill_form with each field's step faked: did records the steps, fail maps a ref to the error its step raises."""
+
+    def __init__(self, *keys):
+        super().__init__([ctx("a", "https://shop.example.com/checkout")])
+        self.did, self.fail, self.nav = [], {}, ""
+        self.keys = [self.refs.add(Ref("t1", "a", f"n{i}", k, "", self._session)) for i, k in enumerate(keys)]
+
+    def _step(self, *step):
+        self.did.append(step)
+        if err := self.fail.get(step[1]):
+            raise err
+        return Ref("t1", "a", "n", step[1])
+
+    async def _type(self, key, text):
+        return self._step("type", key, text), f"Typed {len(text)} characters into {key}."
+
+    async def _choose(self, key, option, said):
+        return self._step("choose", key, option, said), f"Selected {key}.", self.nav
+
+    async def _check(self, key, want):
+        return self._step("check", key, want), f"Checked {key}."
+
+    async def _prepare(self, key, ref):
+        return "BUTTON", "", ""
+
+    async def _settle(self, ref, action):
+        await action()
+        return ""
+
+    async def _click(self, ref):
+        self.did.append(("click", ref.shared_id))
+
+    async def _changes(self, ref):
+        self.did.append(("changes",))
+        return '\nPage changes:\n+ "Thanks!"'
+
+
+FORM = ('textbox "Name"', 'select "Size"', 'checkbox "Gift wrap"', 'radio "Express"', 'button "Order"')
+
+
+async def test_fill_form_fills_each_field_its_way_then_reports_the_changes_once():
+    b = FormBrowser(*FORM)
+    name, size, gift, express, order = b.keys
+    fields = [(name, "Ada Lovelace"), (size, "Large"), (gift, "TRUE"), (express, " false ")]
+    out = await b.fill_form(fields, order)
+    assert b.did == [
+        ("type", name, "Ada Lovelace"),
+        ("choose", size, "Large", "the value given"),  # how its errors name the option: not by its text
+        ("check", gift, True),
+        ("check", express, False),
+        ("click", "n4"),
+        ("changes",),
+    ]
+    assert out.startswith(f"Typed 12 characters into {name}.\nSelected {size}.\n")
+    assert out.count("Page changes") == 1 and f"Clicked {order}." in out
+
+
+@pytest.mark.parametrize(
+    ("role", "value", "message"),
+    [
+        ('checkbox "Gift wrap"', "yes", 'is a checkbox: give "true" or "false". Nothing was filled.'),
+        ('button "Order"', "x", "is a button, not a field to fill: use click for it"),
+        ('file "CV"', "/tmp/cv.pdf", "is a file, not a field to fill: use upload for it"),
+    ],
+)
+async def test_fill_form_checks_every_field_before_filling_any(role, value, message):
+    b = FormBrowser('textbox "Name"', role)
+    with pytest.raises(BrowserError, match=message) as e:
+        await b.fill_form([(b.keys[0], "Ada"), (b.keys[1], value)])
+    assert b.did == [] and value not in str(e.value)
+    with pytest.raises(BrowserError, match="Unknown ref 'r99'"):
+        await b.fill_form([(b.keys[0], "Ada")], "r99")
+    assert b.did == []
+
+
+async def test_fill_form_says_which_field_failed_and_which_were_filled_without_the_values():
+    b = FormBrowser(*FORM)
+    name, size, gift, _, order = b.keys
+    b.fail[size] = BrowserError("No option matching the value given in r2. Its options include: 'S', 'M'.")
+    with pytest.raises(BrowserError) as e:
+        await b.fill_form([(name, "Ada Lovelace"), (size, "Extra large"), (gift, "true")], order)
+    assert str(e.value) == (
+        f"Field 2 of 3 ({size}) failed: No option matching the value given in r2. Its options include: 'S', 'M'. "
+        f"Filled: {name}. Not done: {size}, {gift}, {order}."
+    )
+    assert "Ada" not in str(e.value) and "Extra" not in str(e.value)
+    b.did.clear()
+    b.fail = {name: BiDiError("no such node", "gone")}
+    with pytest.raises(BrowserError, match=rf"Field 1 of 1 \({name}\) failed: no such node: gone Filled: none\."):
+        await b.fill_form([(name, "Ada")])
+
+
+@pytest.mark.parametrize(("flag", "message"), [("stopped", "pressed Stop"), ("paused", "paused zenpilot")])
+async def test_fill_form_stops_between_fields_when_the_user_stops_or_pauses(flag, message):
+    b = FormBrowser(*FORM)
+    name, size, *_ = b.keys
+
+    async def type_then_halt(key, text):
+        setattr(b, flag, True)  # the user pressed it while the first field was typed
+        return Ref("t1", "a", "n", key), "Typed."
+
+    b._type = type_then_halt
+    with pytest.raises(BrowserError, match=rf"{message}.* Filled: {name}\. Not done: {size}\."):
+        await b.fill_form([(name, "Ada"), (size, "Large")])
+    assert b.did == []  # size was never chosen
+
+
+async def test_fill_form_stops_when_a_field_navigates_the_page():
+    b = FormBrowser(*FORM)
+    name, size, gift, *_ = b.keys
+    b.nav = "Page navigated to https://shop.example.com/large"
+    with pytest.raises(BrowserError, match=rf"/large, so filling stopped there\. Filled: {name}, {size}\. Not done"):
+        await b.fill_form([(name, "Ada"), (size, "Large"), (gift, "true")])
+    out = await b.fill_form([(size, "Large")])  # the last field: nothing was left to fill
+    assert out.endswith("Page navigated to https://shop.example.com/large.")
+
+
+class CheckBrowser(FakeBrowser):
+    """A field whose run() answers states[0], and states[1] once it's clicked."""
+
+    def __init__(self, key, states, kind="checkbox"):
+        super().__init__([ctx("a", "https://shop.example.com/")])
+        self.states, self.kind, self.clicks = list(states), kind, 0
+        self.key = self.refs.add(Ref("t1", "a", "n1", key, "", self._session))
+
+    async def _prepare(self, key, ref):
+        return "INPUT", self.kind, ""
+
+    async def run(self, context, fn, *args, timeout=15):
+        return self.states[min(self.clicks, len(self.states) - 1)]
+
+    async def _click(self, ref):
+        self.clicks += 1
+
+
+async def test_checking_clicks_only_when_needed_and_checks_it_took():
+    b = CheckBrowser('checkbox "Gift wrap"', [False, True])
+    assert (await b._check(b.key, True))[1] == f"Checked {b.key}."
+    assert b.clicks == 1
+    b = CheckBrowser('checkbox "Gift wrap"', [True])
+    assert (await b._check(b.key, True))[1] == f"{b.key} was already checked."
+    assert b.clicks == 0
+    b = CheckBrowser('radio "Express"', [True])
+    with pytest.raises(BrowserError, match="can't be unchecked by clicking it. Check another option"):
+        await b._check(b.key, False)
+    b = CheckBrowser('checkbox "Gift wrap"', [False, False])  # a page that ignores the click
+    with pytest.raises(BrowserError, match="but it's still unchecked"):
+        await b._check(b.key, True)
+    b = CheckBrowser('switch "Dark"', [None])
+    with pytest.raises(BrowserError, match="doesn't say whether it's checked. Use click"):
+        await b._check(b.key, True)
+
+
+async def test_a_bad_date_is_refused_without_repeating_it():
+    b = CheckBrowser('textbox "Birthday"', [""], kind="date")  # the page clears a value that isn't a date
+    with pytest.raises(BrowserError) as e:
+        await b._type(b.key, "my birthday 1815")
+    assert "isn't a valid date value" in str(e.value) and "1815" not in str(e.value)

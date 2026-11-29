@@ -93,6 +93,10 @@
       "description": "Choose an option in a dropdown (by ref): a <select>, a combobox or a listbox."
     },
     {
+      "name": "fill_form",
+      "description": "Fill several form fields (text, dropdowns, checkboxes, radios) in one go, then optionally submit."
+    },
+    {
       "name": "hover",
       "description": "Move the mouse over an element by ref, to open menus or show tooltips."
     },
