@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>zenpilot forms fixture</title>
+<style>
+  body { font-family: sans-serif; margin: 20px; }
+  #results { height: 200px; width: 300px; overflow: auto; border: 1px solid #999; }
+  #results button { display: block; width: 100%; height: 40px; }
+  #spacer { height: 2500px; background: linear-gradient(#fff, #ddd); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Forms fixture</h1>
+  <form id="order" aria-label="Order" onsubmit="event.preventDefault(); log('order:' + new URLSearchParams(new FormData(this)))">
+    <label for="name">Name</label> <input id="name" name="name" value="old value">
+    <select name="size" aria-label="Size"><option value="small">Small</option><option value="large">Large</option></select>
+    <label><input type="checkbox" name="gift"> Gift wrap</label>
+    <label><input type="radio" name="delivery" value="standard" checked> Standard</label>
+    <label><input type="radio" name="delivery" value="express"> Express</label>
+    <textarea name="notes" aria-label="Notes"></textarea>
+    <button type="submit">Order</button>
+  </form>
+  <button id="save" onclick="save()">Save</button> <span id="status"></span>
+  <button onclick="fetchThrice()">Fetch three times</button>
+  <button onclick="document.getElementById('confirm').show()">Open dialog</button>
+  <dialog id="confirm" aria-label="Confirm">
+    <p>Really?</p>
+    <button onclick="log('confirmed'); this.closest('dialog').close()">OK</button>
+  </dialog>
+  <!-- An endless list: scrolling near its end adds ten more items. -->
+  <div id="results"></div>
+  <pre id="log" aria-label="Log"></pre>
+  <div id="spacer">Tall content</div>
+  <button onclick="log('far:' + event.isTrusted)">Far button</button>
+</main>
+<script>
+  function log(msg) { document.getElementById("log").textContent += msg + "\n"; }
+  function save() {
+    const status = document.getElementById("status");
+    status.textContent = "Saving…";
+    setTimeout(() => { status.textContent = "Saved"; }, 1500);
+  }
+  // Requests 200 ms apart, so the network is never idle for 500 ms until the last one is done.
+  async function fetchThrice() {
+    for (let i = 0; i < 3; i++) {
+      await new Promise((done) => setTimeout(done, 200));
+      await fetch("/data.json?" + i);
+    }
+    log("all fetched");
+  }
+  const results = document.getElementById("results");
+  let count = 0;
+  function more() {
+    for (let i = 0; i < 10; i++) {
+      const b = document.createElement("button");
+      b.textContent = "Item " + ++count;
+      results.append(b);
+    }
+  }
+  more();
+  more();
+  results.addEventListener("scroll", () => {
+    if (results.scrollTop + results.clientHeight > results.scrollHeight - 100) more();
+  });
+</script>
+</body>
+</html>

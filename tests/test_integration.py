@@ -539,3 +539,67 @@ async def test_network_route_stubs_or_fails_a_request(site, config):
         await s.ok("network_unroute", route_id=re.search(r"Route (\S+):", routed).group(1))
         await s.ok("navigate", url=f"{site}/network.html")
         await s.ok("wait_for", text="fetched: hello from data.json")
+
+
+async def test_fill_form(site, config):
+    async with zenpilot(config) as s, fixture_tab(s, f"{site}/forms.html"):
+        page = await s.ok("read_page")
+        name, express = ref(page, "textbox", "Name"), ref(page, "radio", "Express")
+        fields = [
+            {"ref": name, "value": "Ada Lovelace"},
+            {"ref": ref(page, "select", "Size"), "value": "Large"},
+            {"ref": ref(page, "checkbox", "Gift wrap"), "value": "true"},
+            {"ref": express, "value": "true"},
+            {"ref": ref(page, "textbox", "Notes"), "value": "Leave at the door"},
+        ]
+        out = await s.ok("fill_form", fields=fields, submit_ref=ref(page, "button", "Order"))
+        assert f"Typed 12 characters into {name}." in out and "Selected 'Large'" in out
+        assert f"Checked {express}." in out and out.count("Page changes") == 1
+        log = await page_log(s)
+        assert "order:name=Ada+Lovelace&size=large&gift=on&delivery=express&notes=Leave+at+the+door" in log
+
+        assert "can't be unchecked" in await s.err("fill_form", fields=[{"ref": express, "value": "false"}])
+        refused = await s.err(
+            "fill_form", fields=[{"ref": name, "value": "Grace"}, {"ref": ref(page, "button", "Save"), "value": "x"}]
+        )
+        assert "not a field to fill: use click" in refused and "Nothing was filled" in refused
+        page = await s.ok("read_page")
+        assert 'textbox "Name" value="Ada Lovelace"' in page  # Grace wasn't typed
+        stale = await s.err("fill_form", fields=[{"ref": name, "value": "Grace"}, {"ref": "r999999", "value": "x"}])
+        assert "Unknown ref" in stale
+
+        audit = config.audit.read_text()
+        assert "Ada" not in audit and "Leave at the door" not in audit and "Grace" not in audit  # typed text
+
+
+async def test_wait_for_text_to_go_and_the_network_to_go_idle(site, config):
+    async with zenpilot(config) as s, fixture_tab(s, f"{site}/forms.html"):
+        page = await s.ok("read_page")
+        assert "Saving…" in await s.ok("click", ref=ref(page, "button", "Save"))
+        await s.ok("wait_for", text_gone="Saving…")
+        text = await page_log(s)
+        assert "Saved" in text and "Saving…" not in text
+
+        await s.ok("click", ref=ref(page, "button", "Fetch three times"))
+        # The requests come 200 ms apart, so the network only goes idle for 500 ms after the last.
+        await s.ok("wait_for", network_idle=True)
+        assert "all fetched" in await page_log(s)
+        timed_out = await s.err("wait_for", text_gone="Forms fixture", timeout_ms=300)
+        assert 'waiting for text "Forms fixture" to go away' in timed_out
+
+
+async def test_scroll_to_a_ref_and_inside_an_endless_list(site, config):
+    async with zenpilot(config) as s, fixture_tab(s, f"{site}/forms.html"):
+        page = await s.ok("read_page")
+        far = ref(page, "button", "Far button")
+        assert f"Scrolled {far} into view." in await s.ok("scroll", ref=far)
+        await s.ok("click", ref=far)
+        assert "far:true" in await page_log(s)
+
+        out = await s.ok("scroll", ref=ref(page, "button", "Item 1"), direction="down", amount=600)
+        assert re.search(r"its scroll area is now at y=[1-9]\d+ of \d+", out), out
+        assert re.search(r'\+ r\d+ button "Item 21"', out), out  # the list loaded more as it scrolled
+
+        page = await s.ok("read_page")
+        out = await s.ok("click", ref=ref(page, "button", "Open dialog"))
+        assert re.search(r'\+ in dialog "Confirm": r\d+ button "OK"', out), out
