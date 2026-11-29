@@ -332,9 +332,10 @@ def _grants() -> str:
     return ", ".join(f"{d} (until {until(ts)})" for d, ts in sorted(grants().items()))
 
 
-def _warn(cfg) -> None:
+def _warn(cfg, skip: str | None = None) -> None:
     for warning in cfg.warnings:
-        print(f"zenpilot: {warning} in {CONFIG_PATH}", file=sys.stderr)
+        if warning != skip:
+            print(f"zenpilot: {warning} in {CONFIG_PATH}", file=sys.stderr)
 
 
 def config(args) -> int:
@@ -367,7 +368,7 @@ def _set(key: str, values: list[str]) -> int:
     elif len(values) != 1:
         raise ValueError(f"{key} takes one value" + (", in quotes if it has spaces" if kind == "text" else ""))
     elif kind == "bool":
-        value = {"true": True, "false": False}.get(values[0].lower(), values[0])
+        value = {"true": True, "false": False}.get(values[0], values[0])
     elif kind == "port":
         value = int(values[0]) if values[0].isdigit() else values[0]
     else:
@@ -595,7 +596,8 @@ def main() -> None:
     try:
         if (command, getattr(args, "action", None)) != ("config", "edit"):  # edit checks after editing
             try:
-                _warn(load_config())
+                key = getattr(args, "key", None)  # `config get|set` says itself when it's unknown
+                _warn(load_config(), skip=key and unknown_setting(key))
             except (OSError, ValueError):
                 pass  # the command itself says what's wrong
         commands = {

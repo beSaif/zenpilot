@@ -266,6 +266,16 @@ def test_config_path_and_get(config, monkeypatch, capsys, tmp_path):
     assert "unknown setting 'reed_only' (did you mean 'read_only'?)" in capsys.readouterr().err
 
 
+def test_config_says_an_unknown_setting_once(config, monkeypatch, capsys):
+    config.write_text("reed_only = true\nprompt = false\n")
+    for action in ["get", "set"]:
+        assert zenpilot(monkeypatch, "config", action, "reed_only", *(["true"] if action == "set" else [])) == 1
+        assert capsys.readouterr().err.splitlines() == [
+            f"zenpilot: unknown setting 'prompt' (did you mean 'prompts'?) in {config}",  # still says the others
+            "zenpilot: unknown setting 'reed_only' (did you mean 'read_only'?)",
+        ]
+
+
 def test_config_set(config, monkeypatch, capsys):
     for argv, out in [
         (["read_only", "true"], "✓ read_only = true"),
@@ -288,6 +298,7 @@ def test_config_set(config, monkeypatch, capsys):
     "argv, error",
     [
         (["read_only", "yes"], 'read_only must be true or false (got "yes")'),
+        (["read_only", "True"], 'read_only must be true or false (got "True")'),
         (["read_only"], "read_only takes one value"),
         (["read_only", "true", "false"], "read_only takes one value"),
         (["port", "abc"], 'port must be a number from 1 to 65535 (got "abc")'),
