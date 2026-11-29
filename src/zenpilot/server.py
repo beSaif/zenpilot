@@ -707,8 +707,8 @@ async def drag(from_ref: str, to_ref: str, tab_id: str | None = None) -> str:
     It drags with the mouse. Where the page uses HTML drag and drop, which Zen doesn't finish for a
     mouse drag, zenpilot sends the drag events itself; the result says which ran. to_ref can be the
     drop area or any control inside it, like another card in the target list. Both refs must be on
-    the same page and fit on screen together. tab_id, if given, must be the refs' tab. Reports what
-    changed on the page, like click.
+    the same page and fit on screen together. The refs say which tab; tab_id, if given, only checks
+    that both are in it. Reports what changed on the page, like click.
     """
     if tab_id is not None:
         tab = await browser.tab(tab_id)

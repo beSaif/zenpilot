@@ -1482,7 +1482,13 @@ class Browser:
             nonlocal method
             if how == "mouse":
                 await self.run(src.context, DRAG_PROBE_JS, sandbox="zenpilot")
-                await self._actions(src, [self._drag_moves(src, dst, (sx, sy), (tx, ty))])
+                try:
+                    await self._actions(src, [self._drag_moves(src, dst, (sx, sy), (tx, ty))])
+                except Exception:
+                    if not self._tab_dialogs(top):  # take the probe off the page; a dialog blocks scripts
+                        with suppress(BrowserError, BiDiError):
+                            await self.run(src.context, DRAG_PROBE_RESULT_JS, sandbox="zenpilot")
+                    raise
                 if self._tab_dialogs(top):
                     return
                 started, dropped = 0, 0

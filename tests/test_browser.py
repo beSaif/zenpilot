@@ -845,6 +845,19 @@ async def test_a_drop_that_takes_the_frame_away_still_counts_as_dragged():
     assert (await b.drag(b.ref_for(0), b.ref_for(1))).startswith("Dragged r1 to r2 with the mouse.")
 
 
+async def test_a_failed_mouse_drag_takes_its_probe_off_the_page():
+    b = await input_browser()
+    b.answers[DRAG_VIEW_JS] = ["ok", "mouse", 40, 30, 240, 330]
+
+    async def times_out(ref, actions):
+        raise BrowserError("The action timed out.")
+
+    b._actions = times_out
+    with pytest.raises(BrowserError, match="timed out"):
+        await b.drag(b.ref_for(0), b.ref_for(1))
+    assert [fn for fn, _ in b.scripts][-2:] == [DRAG_PROBE_JS, DRAG_PROBE_RESULT_JS]
+
+
 @pytest.mark.parametrize("how", ["html", "mouse"])
 async def test_html_drag_and_drop_is_finished_by_zenpilots_own_script(how):
     b = await input_browser()
