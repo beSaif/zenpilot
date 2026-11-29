@@ -281,25 +281,50 @@ SCROLL_INFO_JS = """() => [innerWidth, innerHeight, scrollX, scrollY,
 
 WHEEL_STEP = 200  # px per wheel tick, under the page Gecko clamps a tick to
 
-# Scroll offsets of the window and everything under the viewport's center.
-SCROLL_STATE_JS = """() => {
+# Scroll offsets of the window and el, or without el, everything under the viewport's center.
+SCROLL_STATE_JS = """(el) => {
   const out = [scrollX, scrollY];
-  for (let el = document.elementFromPoint(innerWidth / 2, innerHeight / 2); el; el = el.parentElement)
-    out.push(el.scrollLeft, el.scrollTop);
+  if (el) return out.concat(el.scrollLeft, el.scrollTop).join(",");
+  for (let e = document.elementFromPoint(innerWidth / 2, innerHeight / 2); e; e = e.parentElement)
+    out.push(e.scrollLeft, e.scrollTop);
   return out.join(",");
 }"""
 
-# Fallback for when wheel events don't scroll (Zen's window is hidden): scroll the
+# What has its own scrollbar for the element el in that direction: el or its nearest ancestor that
+# does. Brought into view, and returned with the center of its visible part, where the wheel goes.
+# null if only the page scrolls there.
+SCROLLER_JS = """(el, dx, dy) => {
+  const can = (e) => {
+    const s = getComputedStyle(e);
+    return (dy && /(auto|scroll)/.test(s.overflowY) && e.scrollHeight > e.clientHeight) ||
+      (dx && /(auto|scroll)/.test(s.overflowX) && e.scrollWidth > e.clientWidth);
+  };
+  let s = el;
+  while (s && s !== document.documentElement && s !== document.body && !can(s))
+    s = s.parentElement || s.getRootNode().host;
+  if (!s || s === document.documentElement || s === document.body) return null;
+  s.scrollIntoView({block: "nearest", inline: "nearest", behavior: "instant"});
+  const r = s.getBoundingClientRect();
+  const x = (Math.max(r.left, 0) + Math.min(r.right, innerWidth)) / 2;
+  const y = (Math.max(r.top, 0) + Math.min(r.bottom, innerHeight)) / 2;
+  return [s, Math.floor(x), Math.floor(y)];
+}"""
+
+# Where an element with its own scrollbar is, like SCROLL_INFO_JS for the page.
+SCROLLER_INFO_JS = "(e) => [e.clientWidth, e.clientHeight, e.scrollLeft, e.scrollTop, e.scrollWidth, e.scrollHeight]"
+
+# Fallback for when wheel events don't scroll (Zen's window is hidden): scroll el, or the
 # nearest scrollable ancestor of the viewport's center, like the wheel would.
-SCROLL_JS_FALLBACK = """(dx, dy) => {
-  let el = document.elementFromPoint(innerWidth / 2, innerHeight / 2);
-  for (; el && el !== document.documentElement; el = el.parentElement) {
-    const s = getComputedStyle(el);
-    const canY = dy && /(auto|scroll)/.test(s.overflowY) && el.scrollHeight > el.clientHeight;
-    const canX = dx && /(auto|scroll)/.test(s.overflowX) && el.scrollWidth > el.clientWidth;
+SCROLL_JS_FALLBACK = """(dx, dy, el) => {
+  if (el) return el.scrollBy({left: dx, top: dy, behavior: "instant"});
+  let e = document.elementFromPoint(innerWidth / 2, innerHeight / 2);
+  for (; e && e !== document.documentElement; e = e.parentElement) {
+    const s = getComputedStyle(e);
+    const canY = dy && /(auto|scroll)/.test(s.overflowY) && e.scrollHeight > e.clientHeight;
+    const canX = dx && /(auto|scroll)/.test(s.overflowX) && e.scrollWidth > e.clientWidth;
     if (canY || canX) break;
   }
-  const target = el && el !== document.documentElement ? el : document.scrollingElement;
+  const target = e && e !== document.documentElement ? e : document.scrollingElement;
   target.scrollBy({left: dx, top: dy, behavior: "instant"});
 }"""
 
@@ -1610,16 +1635,50 @@ class Browser:
             raise BrowserError(f"Zen didn't take the files: {key} now holds {names or 'none'}.")
         return f"Attached {', '.join(names)} to {key}{note}."
 
-    async def scroll(self, tab: dict, direction: str, amount: int) -> str:
-        ctx = tab["context"]
-        w, h, *_ = await self.run(ctx, SCROLL_INFO_JS)
-        ux, uy = {"down": (0, 1), "up": (0, -1), "right": (1, 0), "left": (-1, 0)}[direction]
-        before = await self.run(ctx, SCROLL_STATE_JS)
+    async def scroll(self, tab: dict, direction: str | None, amount: int, key: str | None = None) -> str:
+        """Scroll the page, or with a ref, bring its element into view or scroll inside it.
+
+        Reports where it ended up and what changed, so an endless list's new items show up.
+        """
+        if direction is None and key is not None:
+            ref, _, note = await self._target(key, self._prepare)  # which scrolls it into view
+            return f"Scrolled {key}{note} into view." + await self._changes(ref)
+        direction = direction or "down"
+        dx, dy = {"down": (0, 1), "up": (0, -1), "right": (1, 0), "left": (-1, 0)}[direction]
+        scroller, note = None, ""
+        if key is None:
+            ref = Ref(tab["id"], tab["context"], "")  # the tab itself, like press
+        else:
+            # Not _prepare: bringing an item of a list into view would scroll the list back to it.
+            ref, _, note = await self._target(key, self._box)
+            scroller = await self.run(ref.context, SCROLLER_JS, {"sharedId": ref.shared_id}, dx, dy)
+        await self._wheel(ref.context, scroller, dx * amount, dy * amount)
+        if scroller:
+            w, h, x, y, sw, sh = await self.run(ref.context, SCROLLER_INFO_JS, scroller[0])
+            result = f"Scrolled {direction} in {key}{note}: its scroll area is now at"
+        else:
+            w, h, x, y, sw, sh = await self.run(ref.context, SCROLL_INFO_JS)
+            result = f"Scrolled {direction}."
+            if key:
+                result += f" Nothing around {key}{note} has its own scrollbar, so the page scrolled."
+            result += " Viewport now at"
+        result += f" y={y:.0f} of {sh:.0f} (height {h:.0f}), x={x:.0f} of {sw:.0f}."
+        return result + await self._changes(ref)
+
+    async def _wheel(self, ctx: str, scroller: list | None, dx: int, dy: int) -> None:
+        """Turn the mouse wheel by dx and dy pixels over SCROLLER_JS's [element, x, y], or the viewport's center."""
+        el = scroller and scroller[0]
+        before = await self.run(ctx, SCROLL_STATE_JS, el)
+        if scroller:
+            at = {"x": scroller[1], "y": scroller[2]}
+        else:
+            w, h, *_ = await self.run(ctx, SCROLL_INFO_JS)
+            at = {"x": int(w // 2), "y": int(h // 2)}
         # Gecko clamps one wheel event to about a page of its scroll target, so send
         # the amount as several small ticks.
+        amount, sx, sy = max(abs(dx), abs(dy)), (dx > 0) - (dx < 0), (dy > 0) - (dy < 0)
         steps = [WHEEL_STEP] * (amount // WHEEL_STEP) + [amount % WHEEL_STEP] * (amount % WHEEL_STEP > 0)
-        x, y = int(w // 2), int(h // 2)
-        ticks = [{"type": "scroll", "x": x, "y": y, "deltaX": ux * step, "deltaY": uy * step} for step in steps]
+        ticks = [{"type": "scroll", **at, "deltaX": sx * step, "deltaY": sy * step} for step in steps]
         await self.call(
             "input.performActions",
             {"context": ctx, "actions": [{"type": "wheel", "id": "wheel", "actions": ticks}]},
@@ -1629,14 +1688,12 @@ class Browser:
         state = before
         for i in range(20):
             await asyncio.sleep(0.1)
-            now = await self.run(ctx, SCROLL_STATE_JS)
+            now = await self.run(ctx, SCROLL_STATE_JS, el)
             if now == state and (now != before or i >= 3):
                 break
             state = now
         if state == before:
-            await self.run(ctx, SCROLL_JS_FALLBACK, ux * amount, uy * amount)
-        _, h, x, y, sw, sh = await self.run(ctx, SCROLL_INFO_JS)
-        return f"Scrolled {direction}. Viewport now at y={y:.0f} of {sh:.0f} (height {h:.0f}), x={x:.0f} of {sw:.0f}."
+            await self.run(ctx, SCROLL_JS_FALLBACK, dx, dy, el)
 
     async def set_viewport(self, tab: dict, width: int | None, height: int | None) -> tuple[int, int]:
         """Set the tab's viewport in CSS pixels, or reset it with None. Returns the page's new inner size."""

@@ -742,11 +742,23 @@ async def upload(ref: str, paths: list[str]) -> str:
 
 @tool()
 async def scroll(
-    direction: Literal["up", "down", "left", "right"] = "down", amount: int = 600, tab_id: str | None = None
+    direction: Literal["up", "down", "left", "right"] | None = None,
+    amount: int = 600,
+    ref: str | None = None,
+    tab_id: str | None = None,
 ) -> str:
-    """Scroll the page with the mouse wheel by amount pixels."""
-    tab = await _tab(tab_id)
-    return await browser.scroll(tab, direction, max(1, min(amount, 10_000)))
+    """Scroll the page with the mouse wheel by amount pixels (down if no direction is given).
+
+    With a ref and no direction, scrolls that element into view. With a ref and a direction, scrolls
+    inside it, e.g. a list or panel with its own scrollbar (tab_id is then ignored). Reports where it
+    ended up and what changed on the page, like click, so new items of an endless list show up with refs.
+    """
+    if ref is not None:
+        await _check_ref(ref)
+        tab = await browser.tab(browser.ref(ref).tab)
+    else:
+        tab = await _tab(tab_id)
+    return await browser.scroll(tab, direction, max(1, min(amount, 10_000)), ref)
 
 
 @tool()

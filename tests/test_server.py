@@ -70,6 +70,10 @@ class FakeBrowser:
     async def hover(self, key):
         return f"Hovered {key}."
 
+    async def scroll(self, tab, direction, amount, key=None):
+        self.scrolled = (tab["id"], direction, amount, key)
+        return "Scrolled."
+
     async def fill_form(self, fields, submit=None):
         self.filled = (fields, submit)
         if error := getattr(self, "fill_error", None):
@@ -236,6 +240,20 @@ async def test_fill_form_is_audited_with_its_values_redacted(env):
         await server.fill_form(fields=fields[:1], submit_ref="r2")
     assert "Ada" not in config.audit_log.read_text()
     assert records(config)[-1]["params"]["submit_ref"] == "r2"
+
+
+async def test_scroll_goes_to_a_refs_tab_after_checking_its_site(env):
+    config, _ = env
+    await server.mcp.call_tool("scroll", {})
+    assert server.browser.scrolled == ("t1", None, 600, None)
+    server.browser.ref = lambda key: ref_in("t1")
+    await server.scroll(ref="r1", direction="up", amount=99_999, tab_id="t2")  # the ref's tab wins
+    assert server.browser.scrolled == ("t1", "up", 10_000, "r1")
+    assert records(config)[-1]["params"]["element"] == 'button "Apply"'
+    config.prompts = False
+    server.browser.ref_url = lambda key: _async("https://mail.example.com/")
+    with pytest.raises(server.ToolError, match="mail.example.com"):
+        await server.scroll(ref="r1")
 
 
 def test_redact_handles_odd_shapes_without_leaking():

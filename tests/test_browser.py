@@ -811,6 +811,82 @@ async def test_a_ref_screenshot_of_a_gone_element_is_refused(box, message):
     assert b.calls == []
 
 
+class ScrollBrowser(FakeBrowser):
+    """A page 3000px tall in an 800px viewport; states are what SCROLL_STATE_JS reads, poll by poll.
+
+    The ref's element is in a list with its own scrollbar if scroller is SCROLLER_JS's answer, and box its position.
+    """
+
+    def __init__(self, states, scroller=None, box=None):
+        super().__init__([ctx("a", "https://shop.example.com/")])
+        self.states, self.scroller, self.box, self.calls = iter(states), scroller, box, []
+        self.key = self.refs.add(Ref("t1", "a", "item", 'button "Item 1"', "", self._session))
+
+    async def call(self, method, params=None, timeout=30):
+        if method == "browsingContext.getTree":
+            return await super().call(method, params, timeout)
+        self.calls.append((method, params))
+        return {}
+
+    async def run(self, context, fn, *args, timeout=15):
+        from zenpilot import browser as b
+
+        if fn == b.SCROLL_STATE_JS:
+            return next(self.states)
+        if fn == b.SCROLL_JS_FALLBACK:
+            self.calls.append(("fallback", args))
+        if fn == b.SCROLLER_JS:
+            return self.scroller
+        if fn == b.SCROLLER_INFO_JS:
+            return self.box
+        return [1200, 800, 0, 600, 1200, 3000]  # SCROLL_INFO_JS
+
+    async def _prepare(self, key, ref):
+        self.calls.append(("into view", key))
+        return "BUTTON", "", ""
+
+    async def _box(self, key, ref):
+        return [100, 40, 1]
+
+    async def _changes(self, ref):
+        return '\nPage changes:\n+ r9 button "Item 21"'
+
+
+async def test_scroll_turns_the_wheel_at_the_viewports_center_and_reports_changes():
+    b = ScrollBrowser(["0,0", "0,600", "0,600"])
+    out = await b.scroll(await b.tab("t1"), None, 500)
+    ((method, params),) = b.calls
+    ticks = params["actions"][0]["actions"]
+    assert method == "input.performActions" and [t["deltaY"] for t in ticks] == [200, 200, 100]
+    assert (ticks[0]["x"], ticks[0]["y"]) == (600, 400)
+    assert out.startswith("Scrolled down. Viewport now at y=600 of 3000 (height 800), x=0 of 1200.\nPage changes:")
+    assert out.endswith('+ r9 button "Item 21"')  # new content shows up, like after a click
+
+
+async def test_scroll_with_a_ref_brings_it_into_view_or_scrolls_what_it_is_in():
+    b = ScrollBrowser([])
+    tab = await b.tab("t1")
+    assert await b.scroll(tab, None, 600, b.key) == f'Scrolled {b.key} into view.\nPage changes:\n+ r9 button "Item 21"'
+    assert b.calls == [("into view", b.key)]
+
+    lst = {"sharedId": "list"}
+    b = ScrollBrowser(["0,0,0,0"] * 5, scroller=[lst, 150, 500], box=[300, 200, 0, 400, 300, 1200])
+    out = await b.scroll(tab, "down", 400, b.key)  # the wheel didn't move the list: Zen's window is hidden
+    ((_, params), fallback) = b.calls  # and the item wasn't brought into view, which would scroll the list back
+    assert [(t["x"], t["y"], t["deltaY"]) for t in params["actions"][0]["actions"]] == [(150, 500, 200)] * 2
+    assert fallback == ("fallback", (0, 400, lst))
+    assert out.startswith(
+        f"Scrolled down in {b.key}: its scroll area is now at y=400 of 1200 (height 200), x=0 of 300."
+    )
+    assert "Item 21" in out
+
+    b = ScrollBrowser(["0,0", "0,600", "0,600"])  # nothing around it has its own scrollbar
+    out = await b.scroll(tab, "down", 600, b.key)
+    assert out.startswith(
+        f"Scrolled down. Nothing around {b.key} has its own scrollbar, so the page scrolled. Viewport"
+    )
+
+
 class FormBrowser(FakeBrowser):
     """fill_form with each field's step faked: did records the steps, fail maps a ref to the error its step raises."""
 
