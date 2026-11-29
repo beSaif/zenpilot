@@ -189,4 +189,4 @@ def _cut_note(shown: int, total: str, sections: list[str]) -> str:
 def _find_note(shown: int, matches: int) -> str:
     if shown < matches:
         return f"[cut after {shown} of {matches} matches; try a longer query]"
-    return f"[only the first {MAX_ITEMS} lines of the page were searched; read_page names the sections past them]"
+    return f"[only the first {COUNT_TO} lines of the page were searched]"

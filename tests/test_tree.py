@@ -174,9 +174,7 @@ def test_find_matches_get_a_note_of_their_own(monkeypatch):
     out = render(items, Refs(), "t1", matches=True)
     assert out.endswith(f"[cut after {shown(out)[0]} of 20 matches; try a longer query]")
     out = render(items[:1], Refs(), "t1", truncated=True, matches=True)
-    assert out.endswith(
-        f"[only the first {tree.MAX_ITEMS} lines of the page were searched; read_page names the sections past them]"
-    )
+    assert out.endswith(f"[only the first {tree.COUNT_TO} lines of the page were searched]")
 
 
 def test_walker_js_is_a_bare_function_expression():

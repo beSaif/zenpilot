@@ -424,7 +424,9 @@ async def find(query: str, tab_id: str | None = None) -> str:
     """List only the interactive elements whose read_page line contains query, ignoring case.
 
     Cheaper than read_page on a long page when you need one control, e.g. find("save") or
-    find("email"). Its refs work with click, type and select, and replace earlier refs like read_page's.
+    find("email"). Each match says where it is, to tell same-named ones apart: the rest of its list
+    item, table row or card (— in "Blue mug, 12 CHF"), or else the heading before it (— under "Reviews").
+    Its refs work with click, type and select, and replace earlier refs like read_page's.
     """
     tab = await _tab(tab_id)
     outline = await browser.read_page(tab, _frame_reason, query)

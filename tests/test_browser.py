@@ -166,10 +166,50 @@ async def test_find_lists_only_matching_controls_with_usable_refs():
         Item(1, 'button "Save draft"', "a", "n1", 'button "Save draft"'),
         Item(1, 'textbox "Email"', "a", "n2", 'textbox "Email"'),
     ]
+    b.run = no_near
     out = await b.read_page(await b.tab("t1"), lambda url: None, "SAVE")
     assert out == 'r1 button "Save draft"'  # no plain text, no indent
     assert b.refs.get("r1").shared_id == "n1" and b.refs.get("r1").url  # unique on the page, so found again
     assert await b.read_page(await b.tab("t1"), lambda url: None, "checkout") == ""
+
+
+async def no_near(context, fn, *nodes, timeout=15):
+    return [None for _ in nodes]
+
+
+async def test_find_says_where_each_match_is():
+    from zenpilot.browser import NEAR_JS
+
+    b = FakeBrowser([ctx("a", "https://shop.example.com/")])
+    await ids(b)
+    b.pages["a"] = [
+        Item(0, 'aside "Add-ons"', "a", "s1", 'aside "Add-ons"', size=3),  # a section, not a control
+        Item(1, 'button "Add to cart"', "a", "n1", 'button "Add to cart"'),
+        Item(1, 'button "Add to cart"', "a", "n2", 'button "Add to cart"'),
+        Item(1, 'button "Add to cart"', "a", "n3", 'button "Add to cart"'),
+    ]
+    calls = []
+
+    async def run(context, fn, *nodes, timeout=15):
+        calls.append((context, fn, nodes))
+        return [["in", "Blue mug, 12 CHF"], ["under", 'Mugs "on sale"' + "x" * 100], None]
+
+    b.run = run
+    out = await b.read_page(await b.tab("t1"), lambda url: None, "add")
+    assert out.splitlines() == [
+        'r1 button "Add to cart" — in "Blue mug, 12 CHF"',
+        'r2 button "Add to cart" — under "Mugs \\"on sale\\"' + "x" * 46 + '"',  # capped, and quoted
+        'r3 button "Add to cart"',
+    ]
+    assert calls == [("a", NEAR_JS, ({"sharedId": "n1"}, {"sharedId": "n2"}, {"sharedId": "n3"}))]
+
+    async def fails(context, fn, *nodes, timeout=15):
+        raise BiDiError("no such node", "")
+
+    b.run = fails
+    assert await b.read_page(await b.tab("t1"), lambda url: None, "add") == "\n".join(
+        f'r{i} button "Add to cart"' for i in (4, 5, 6)
+    )
 
 
 async def test_read_page_of_one_section_keeps_the_tabs_refs_and_outline():
@@ -207,6 +247,24 @@ async def test_refs_from_one_section_are_found_again_only_if_unique_on_the_page(
         'r2 aside "Filters"\n  r3 button "Apply"\n  r4 button "Clear"'
     )
     assert [b.refs.get(f"r{i}").url for i in (2, 3, 4)] == [url, "", url]
+
+
+async def test_find_searches_past_what_read_page_shows():
+    from zenpilot.tree import COUNT_TO
+
+    b = FakeBrowser([ctx("a", "https://shop.example.com/")])
+    await ids(b)
+    b.pages["a"] = [Item(0, f'button "Pay {i}"', "a", f"n{i}", f'button "Pay {i}"') for i in range(3)]
+    walk, seen = b._walk, []
+
+    async def spy(context, root=None, count_to=0, max_items=600):
+        seen.append(max_items)
+        return await walk(context, root, count_to, max_items)
+
+    b._walk, b.run = spy, no_near
+    await b.read_page(await b.tab("t1"), lambda url: None, "pay")
+    await b.read_page(await b.tab("t1"), lambda url: None)
+    assert seen == [COUNT_TO, 600]
 
 
 async def test_a_section_that_was_rendered_again_is_found_again():

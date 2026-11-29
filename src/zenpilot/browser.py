@@ -2,6 +2,7 @@
 
 import asyncio
 import base64
+import json
 import time
 from collections import Counter, deque
 from collections.abc import Awaitable, Callable
@@ -62,6 +63,8 @@ WAIT_POLL_SECONDS = 0.25
 IDLE_RELEASE_SECONDS = 120
 WAITING_SECONDS = 8  # with no tool call for this long, the badge says Claude may be waiting for the user
 READ_RETRIES = 3  # extra read_page attempts, 0.5s apart, while the page is near-empty
+MAX_NEAR = 400  # find matches that get where they are added, about as many as fit in its result
+NEAR_CHARS = 60  # of each match's where
 CONSOLE_LIMIT = 200  # console entries kept per tab
 CONSOLE_CHARS = 2000  # of one entry's text or URL; pages can log strings of any size
 NETWORK_LIMIT = 500  # requests kept per tab
@@ -204,6 +207,54 @@ GET_TEXT_JS = """(max, offset, el) => {
   let end = Math.min(offset + max, text.length);
   if (end > offset + 1 && end < text.length && /[\\uD800-\\uDBFF]/.test(text[end - 1])) end--;
   return [document.title, text.length, text.slice(offset, end), end];
+}"""
+
+# Where each control is, so same-named ones can be told apart: the rest of the text of its list
+# item, table row or small card ["in", text], else the heading before it ["under", text], or null.
+NEAR_JS = """(...els) => {
+  const norm = (s) => (s || "").replace(/\\s+/g, " ").trim();
+  const clip = (s) => (s.length > 60 ? s.slice(0, 59) + "…" : s);
+  const parentOf = (el) => el.assignedSlot || el.parentElement || el.getRootNode().host || null;
+  const ITEM = "li, tr, dd, article, [role=row], [role=listitem], [role=article]";
+  // Past these an ancestor's text is about more than this control.
+  const STOP = "body, main, nav, aside, header, footer, form, dialog, fieldset, section, ul, ol, table, " +
+    ["main", "navigation", "complementary", "banner", "contentinfo", "form", "dialog", "region", "list",
+     "table", "grid", "tree", "menu", "tablist"].map((r) => `[role=${r}]`).join(",");
+  const rest = (a, el) => {
+    let t = norm(a.innerText);
+    const labels = [...(el.labels || [])].map((l) => l.innerText);
+    const own = [el.innerText, el.getAttribute("aria-label"), el.value, ...labels];
+    for (const o of own.map(norm).filter(Boolean)) t = t.replace(o, " ");
+    return norm(t);
+  };
+  const heads = [...document.querySelectorAll("h1,h2,h3,h4,h5,h6,[role=heading]")]
+    .filter((h) => h.checkVisibility() && norm(h.innerText));
+  const inDocument = (el) => {
+    while (el.getRootNode() !== document && el.getRootNode().host) el = el.getRootNode().host;
+    return el;
+  };
+  const heading = (el) => {
+    const t = inDocument(el);
+    let lo = 0, hi = heads.length;  // heads before lo come before t
+    while (lo < hi) {
+      const m = (lo + hi) >> 1;
+      if (heads[m].compareDocumentPosition(t) & Node.DOCUMENT_POSITION_FOLLOWING) lo = m + 1;
+      else hi = m;
+    }
+    for (let i = lo - 1; i >= 0; i--) if (!heads[i].contains(t)) return heads[i];
+    return null;
+  };
+  const near = (el) => {
+    let a = parentOf(el);
+    for (let i = 0; a instanceof Element && i < 6 && !a.matches(STOP); i++, a = parentOf(a)) {
+      const t = rest(a, el);
+      if (t && (a.matches(ITEM) || t.length <= 150)) return ["in", clip(t)];
+      if (t.length > 150) break;
+    }
+    const h = heading(el);
+    return h ? ["under", clip(norm(h.innerText))] : null;
+  };
+  return els.map((el) => (el instanceof Element ? near(el) : null));
 }"""
 
 # The option to pick in a <select>, an ARIA combobox's popup or a listbox: an exact match,
@@ -993,8 +1044,9 @@ class Browser:
         async def collect(context: str, base: int, walked=None):
             nonlocal truncated, total
             if walked is None:
-                walked = await self._walk(context, count_to=COUNT_TO)
-                self._outlines[context] = [item.line for item, _ in walked[0]]
+                # find looks further than read_page shows, so it reaches what a cut outline left out.
+                walked = await self._walk(context, count_to=COUNT_TO, max_items=COUNT_TO if query else MAX_ITEMS)
+                self._outlines[context] = [item.line for item, _ in walked[0][:MAX_ITEMS]]
             out, lines, sections = walked
             truncated |= lines > len(out)
             total += lines
@@ -1050,9 +1102,25 @@ class Browser:
             ]
             if not items:
                 return ""
+            await self._near(items)
             return render(items, self.refs, tab["id"], truncated, url, self._session, matches=True)
         outline = render(items, self.refs, tab["id"], truncated, url, self._session, total, later)
         return f"{found.strip()}\n{outline}" if found else outline
+
+    async def _near(self, items: list[Item]) -> None:
+        """Add where each control is to its line, e.g. 'button "Add to cart" — in "Blue mug, 12 CHF"'."""
+        by_context: dict[str, list[Item]] = {}
+        for it in items[:MAX_NEAR]:
+            by_context.setdefault(it.context, []).append(it)
+        for context, group in by_context.items():
+            try:
+                near = await self.run(context, NEAR_JS, *[{"sharedId": it.shared_id} for it in group])
+            except (BrowserError, BiDiError):
+                continue  # the lines are still usable without it
+            for it, n in zip(group, near if isinstance(near, list) else [], strict=False):
+                if isinstance(n, list) and len(n) == 2 and isinstance(n[1], str) and n[1]:
+                    where = "in" if n[0] == "in" else "under"
+                    it.line += f" — {where} {json.dumps(n[1][:NEAR_CHARS], ensure_ascii=False)}"
 
     async def get_text(self, tab: dict, max_chars: int, offset: int = 0, key: str | None = None) -> tuple[str, str]:
         """The page's main text, or the ref key's element's, from offset. Returns (title, text)."""
