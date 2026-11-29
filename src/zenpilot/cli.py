@@ -9,6 +9,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import webbrowser
 from datetime import datetime
 from pathlib import Path
 
@@ -395,28 +396,37 @@ def report(args) -> int:
     if path is None:
         print("No session reports yet. zenpilot writes one when Claude runs into trouble.")
         return 0
-    text = path.read_text()
+    try:
+        text = path.read_text()
+    except FileNotFoundError:
+        print(f"No report at {path}")
+        return 1
     if not args.issue:
         print(f"{path}\n\n{text}", end="")
         return 0
     url, fits = reports.issue_url(text)
+    print(f"Filing {path} as a GitHub issue. Check it for anything private before you submit.")
     if not fits:
-        if _copy(text):
-            print("The report is too long for a link, so it's on your clipboard: paste it into the issue.")
-        else:
-            print("The report is too long for a link: paste it into the issue from the file above.")
-    print(f"Opening a new GitHub issue for {path}. Check it for anything private before you submit.")
-    subprocess.run(["open" if zen.MAC else "xdg-open", url], check=True)
+        where = "it's on your clipboard: paste it" if _copy(text) else f"paste it from {path}"
+        print(f"The report is too long for a link, so {where} into the issue.")
+    try:
+        opened = webbrowser.open(url)
+    except webbrowser.Error:
+        opened = False
+    print(("Opened the issue in your browser:" if opened else "Couldn't open a browser. Open this link:") + f"\n{url}")
     return 0
 
 
 def _copy(text: str) -> bool:
-    """Put text on the clipboard. False if this machine has no tool for it."""
+    """Put text on the clipboard. False if this machine has no tool for it, or it failed."""
     tools = [["pbcopy"]] if zen.MAC else [["wl-copy"], ["xclip", "-selection", "clipboard"], ["xsel", "-ib"]]
     for cmd in tools:
         if shutil.which(cmd[0]):
-            subprocess.run(cmd, input=text, text=True, check=True)
-            return True
+            try:
+                subprocess.run(cmd, input=text, text=True, check=True, timeout=5)
+                return True
+            except (OSError, subprocess.SubprocessError):
+                continue  # e.g. wl-copy outside Wayland: try the next one
     return False
 
 

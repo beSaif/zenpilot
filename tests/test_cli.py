@@ -374,6 +374,70 @@ def test_register_desktop_keeps_other_settings(tmp_path):
     assert "not installed" in cli.register_desktop(["x"], tmp_path / "missing/config.json")
 
 
+@pytest.fixture
+def browser_and_clipboard(monkeypatch):
+    """webbrowser.open and the clipboard tools, faked. Set "browser" to False for a machine without one."""
+    env = {"browser": True, "clipboard": True, "opened": [], "copied": []}
+
+    def open_url(url):
+        env["opened"].append(url)
+        if env["browser"] is None:
+            raise cli.webbrowser.Error("no browser")
+        return env["browser"]
+
+    def run(cmd, input=None, **kw):
+        if not env["clipboard"]:
+            raise subprocess.CalledProcessError(1, cmd)
+        env["copied"].append(input)
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(cli.webbrowser, "open", open_url)
+    monkeypatch.setattr(cli.subprocess, "run", run)
+    monkeypatch.setattr(cli.shutil, "which", lambda name: f"/usr/bin/{name}")
+    return env
+
+
+def report(file, issue=True):
+    return cli.report(argparse.Namespace(list=False, file=str(file), issue=issue))
+
+
+def test_report_issue_opens_the_link_and_prints_it(config, tmp_path, browser_and_clipboard, capsys):
+    (tmp_path / "r.md").write_text("### 1. upload a file\nno tool\n")
+    assert report(tmp_path / "r.md") == 0
+    url = browser_and_clipboard["opened"][0]
+    out = capsys.readouterr().out
+    assert url.startswith("https://github.com/beSaif/zenpilot/issues/new?title=Couldn%27t%3A%20upload%20a%20file")
+    assert out.endswith(f"Opened the issue in your browser:\n{url}\n") and "anything private" in out
+    assert browser_and_clipboard["copied"] == []
+
+
+@pytest.mark.parametrize("browser", [False, None])  # webbrowser.open said no, or raised
+def test_report_issue_without_a_browser_prints_the_link(config, tmp_path, browser_and_clipboard, capsys, browser):
+    browser_and_clipboard["browser"] = browser
+    (tmp_path / "r.md").write_text("### 1. upload a file\nno tool\n")
+    assert report(tmp_path / "r.md") == 0
+    assert capsys.readouterr().out.endswith(
+        f"Couldn't open a browser. Open this link:\n{browser_and_clipboard['opened'][0]}\n"
+    )
+
+
+def test_report_issue_too_long_for_a_link(config, tmp_path, browser_and_clipboard, capsys):
+    long = "### 1. upload a file\n" + "x" * 10_000 + "\n"
+    (tmp_path / "r.md").write_text(long)
+    assert report(tmp_path / "r.md") == 0
+    assert browser_and_clipboard["copied"] == [long]
+    assert "so it's on your clipboard: paste it into the issue." in capsys.readouterr().out
+    browser_and_clipboard["clipboard"] = False  # every clipboard tool fails
+    assert report(tmp_path / "r.md") == 0
+    out = capsys.readouterr().out
+    assert f"so paste it from {tmp_path / 'r.md'} into the issue." in out and "issues/new?" in out
+
+
+def test_report_of_a_missing_file(config, tmp_path, capsys):
+    assert report(tmp_path / "nope.md", issue=False) == 1
+    assert capsys.readouterr().out == f"No report at {tmp_path / 'nope.md'}\n"
+
+
 def test_log_prints_a_timeline(tmp_path, monkeypatch, capsys):
     path = tmp_path / "config.toml"
     log = tmp_path / "audit.jsonl"
