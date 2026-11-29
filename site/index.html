@@ -4,16 +4,26 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>zenpilot: let Claude use your Zen browser</title>
-<meta name="description" content="Let Claude Desktop and Claude Code use your Zen browser. No extension, only sites you allow.">
+<meta name="description" content="Like Claude in Chrome, but for Zen. Claude Desktop and Claude Code can open tabs, read pages, click and type, only on sites you allow.">
 <link rel="canonical" href="https://zenpilot.codesaif.dev/">
+<meta property="og:type" content="website">
 <meta property="og:url" content="https://zenpilot.codesaif.dev/">
-<meta property="og:title" content="zenpilot">
-<meta property="og:description" content="Let Claude use your Zen browser. No extension, only sites you allow.">
-<meta property="og:image" content="https://raw.githubusercontent.com/beSaif/zenpilot/main/docs/demo.gif">
+<meta property="og:title" content="zenpilot: let Claude use your Zen browser">
+<meta property="og:description" content="Like Claude in Chrome, but for Zen. Claude Desktop and Claude Code can open tabs, read pages, click and type, only on sites you allow.">
+<meta property="og:image" content="https://zenpilot.codesaif.dev/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="zenpilot: let Claude use your Zen browser">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="zenpilot: let Claude use your Zen browser">
+<meta name="twitter:description" content="Like Claude in Chrome, but for Zen. Claude Desktop and Claude Code can open tabs, read pages, click and type, only on sites you allow.">
+<meta name="twitter:image" content="https://zenpilot.codesaif.dev/og.png">
 <link rel="icon" href="logo.svg" type="image/svg+xml">
-<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preload" as="image" href="demo-poster.jpg" fetchpriority="high">
+<!-- The code font is a nice-to-have, so it loads without holding up the page. -->
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&display=swap" media="print" onload="this.media='all'">
+<noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&display=swap"></noscript>
 <style>
   :root {
     --bg: #fbf6ee;
@@ -22,8 +32,13 @@
     --line: #ddd3c3;
     --accent: #e8603c;
     --accent-ink: #b8431f;
+    /* White on --accent is only 3.4:1, so buttons use a deeper orange (4.6:1). */
+    --btn: #c4502b;
+    --btn-hover: #a83d1b;
     --code-bg: #1f1d1a;
     --code-ink: #fbf6ee;
+    --code-line: #7a7168;
+    --box: #f3ebdd;
   }
   @media (prefers-color-scheme: dark) {
     :root {
@@ -33,73 +48,129 @@
       --line: #35302b;
       --accent-ink: #f08a6a;
       --code-bg: #0d0c0b;
+      --box: #201d1a;
     }
   }
   * { box-sizing: border-box; }
-  html { -webkit-text-size-adjust: 100%; scroll-behavior: smooth; }
+  html { -webkit-text-size-adjust: 100%; }
+  @media (prefers-reduced-motion: no-preference) {
+    html { scroll-behavior: smooth; }
+  }
   body {
     margin: 0; background: var(--bg); color: var(--ink);
     font: 16px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
   }
   a { color: var(--accent-ink); text-underline-offset: 3px; }
+  :focus-visible { outline: 2px solid var(--accent-ink); outline-offset: 3px; }
   h1, h2, h3 { margin: 0; line-height: 1.15; }
-  code, pre, .mono { font-family: "JetBrains Mono", ui-monospace, monospace; }
+  code, pre, .mono { font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  /* JetBrains Mono would turn the "-<" in "zenpilot-<version>" into an arrow. */
+  code, pre, .mono { font-variant-ligatures: none; }
   code { font-size: .9em; }
   .wrap { max-width: 960px; margin: 0 auto; padding: 0 24px; }
+  .sr-only {
+    position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden;
+    clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+  }
 
   .nav .wrap { display: flex; align-items: center; justify-content: space-between; height: 64px; border-bottom: 1px solid var(--line); }
   .nav img { height: 24px; display: block; image-rendering: pixelated; }
   .nav nav { display: flex; gap: 24px; font-size: 15px; }
   .nav nav a { color: var(--ink); text-decoration: none; }
-  .nav nav a:hover { color: var(--accent); }
+  .nav nav a:hover { color: var(--accent-ink); }
 
   .hero { padding: 40px 0 0; }
   .hero h1 { font-size: clamp(32px, 5vw, 48px); font-weight: 700; letter-spacing: -0.02em; }
   .hero h1 em { font-style: normal; color: var(--accent); }
-  .hero p { font-size: 18px; color: var(--muted); margin: 12px 0 24px; max-width: 600px; }
-  .cta { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px; }
+  .hero .sub { font-size: 18px; color: var(--muted); margin: 12px 0 0; max-width: 620px; }
+  .meta { font-size: 14px; color: var(--muted); margin: 18px 0 0; }
+
   .btn {
-    display: inline-block; padding: 11px 20px; font-weight: 600; font-size: 15px; text-decoration: none;
-    background: var(--accent); color: #fff; border: 0;
+    display: inline-flex; align-items: center; gap: 8px; padding: 11px 20px; font-weight: 600; font-size: 15px;
+    text-decoration: none; background: var(--btn); color: #fff; border: 0;
   }
-  .btn:hover { color: #fff; filter: brightness(1.07); }
-  .cta .note { font-size: 14px; color: var(--muted); }
+  .btn:hover { color: #fff; background: var(--btn-hover); }
 
-  /* The same orange glow zenpilot draws around a page Claude is using. */
-  .demo { margin: 32px 0 0; }
-  .demo img {
-    display: block; width: 100%; height: auto; aspect-ratio: 16 / 9;
-    box-shadow: 0 0 0 2px var(--accent), 0 0 28px 2px rgba(232, 96, 60, .4);
-  }
-
-  section { padding: 72px 0 0; }
-  section h2 { font-size: 26px; letter-spacing: -0.01em; padding-bottom: 14px; border-bottom: 1px solid var(--line); }
-
-  .list { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); column-gap: 32px; }
-  .list div { padding: 20px 0; border-bottom: 1px solid var(--line); }
-  .list h3 { font-size: 16px; margin-bottom: 4px; }
-  .list p { margin: 0; color: var(--muted); font-size: 15px; }
-
-  .tabs { display: flex; gap: 24px; margin: 20px 0 16px; }
+  .tabs { display: flex; gap: 24px; margin: 24px 0 14px; border-bottom: 1px solid var(--line); }
   .tabs button {
-    font: inherit; font-weight: 600; color: var(--muted); background: none; border: 0; padding: 0 0 6px;
-    border-bottom: 2px solid transparent; cursor: pointer;
+    font: inherit; font-weight: 600; color: var(--muted); background: none; border: 0; padding: 0 0 8px;
+    margin-bottom: -1px; border-bottom: 2px solid transparent; cursor: pointer;
   }
+  .tabs button small { font-weight: 400; font-size: 13px; }
   .tabs button[aria-selected="true"] { color: var(--ink); border-color: var(--accent); }
   .panel[hidden] { display: none; }
-  .panel p { margin: 0 0 14px; }
-  .cmd { position: relative; }
+  .panel p { margin: 0; }
+  .panel .row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; }
+  .panel .note { font-size: 15px; color: var(--muted); }
+
+  .cmd { position: relative; max-width: 620px; }
   .cmd pre {
-    margin: 0; background: var(--code-bg); color: var(--code-ink); padding: 16px 18px; padding-right: 72px;
+    margin: 0; background: var(--code-bg); color: var(--code-ink); padding: 14px 18px; padding-right: 76px;
     overflow-x: auto; line-height: 1.8; font-size: 14px;
   }
   .cmd .p { color: var(--accent); user-select: none; }
   .copy {
-    position: absolute; top: 12px; right: 12px; font: 600 12px "JetBrains Mono", monospace;
-    background: none; color: var(--code-ink); border: 1px solid #4a453f; padding: 4px 8px; cursor: pointer;
+    position: absolute; top: 50%; transform: translateY(-50%); right: 12px; font: 600 12px "JetBrains Mono", ui-monospace, monospace;
+    background: var(--code-bg); color: var(--code-ink); border: 1px solid var(--code-line); padding: 4px 8px; cursor: pointer;
   }
   .copy:hover { border-color: var(--accent); color: var(--accent); }
-  .after { color: var(--muted); margin: 16px 0 0; }
+
+  /* The same orange glow zenpilot draws around a page Claude is using. */
+  .demo { margin: 32px 0 0; }
+  .demo .frame { position: relative; }
+  .demo video {
+    display: block; width: 100%; height: auto; aspect-ratio: 16 / 9; background: #1f1d1a;
+    box-shadow: 0 0 0 2px var(--accent), 0 0 28px 2px rgba(232, 96, 60, .4);
+  }
+  .demo .play {
+    position: absolute; right: 12px; bottom: 12px; display: inline-flex; align-items: center; gap: 6px;
+    font: 600 13px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+    padding: 8px 12px; color: #fbf6ee; background: rgba(31, 29, 26, .85); border: 1px solid #7a7168; cursor: pointer;
+  }
+  .demo .play:hover { border-color: var(--accent); }
+  .demo .play svg { width: 12px; height: 12px; fill: currentColor; }
+  .demo figcaption { font-size: 14px; color: var(--muted); margin-top: 12px; }
+
+  section { padding: 72px 0 0; }
+  section h2 { font-size: 26px; letter-spacing: -0.01em; padding-bottom: 14px; border-bottom: 1px solid var(--line); }
+  section > .lead { color: var(--muted); margin: 16px 0 0; max-width: 680px; }
+
+  .list { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); column-gap: 32px; }
+  .list > div { padding: 20px 0; border-bottom: 1px solid var(--line); }
+  .list h3 { font-size: 16px; margin-bottom: 4px; }
+  .list p { margin: 0; color: var(--muted); font-size: 15px; }
+  .list ul { margin: 0; padding: 0; list-style: none; color: var(--muted); font-size: 15px; }
+  .list li { padding: 2px 0; }
+
+  .steps { counter-reset: step; }
+  .steps h3::before {
+    counter-increment: step; content: counter(step); display: inline-block; width: 24px; height: 24px; margin-right: 8px;
+    font-size: 13px; line-height: 24px; text-align: center; color: #fff; background: var(--btn); vertical-align: 1px;
+  }
+
+  .control { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 32px; }
+  .control > div { padding: 20px 0; border-bottom: 1px solid var(--line); }
+  .control h3 { font-size: 16px; margin-bottom: 4px; }
+  .control p { margin: 0; color: var(--muted); font-size: 15px; }
+  .control .wide { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 12px 32px; }
+  .control .wide > div { flex: 1 1 320px; }
+  .control .wide img { display: block; width: 252px; max-width: 100%; height: auto; border-radius: 15px; }
+
+  .worth { margin: 28px 0 0; padding: 18px 22px; background: var(--box); border-left: 3px solid var(--accent); }
+  .worth h3 { font-size: 16px; margin-bottom: 6px; }
+  .worth ul { margin: 0; padding-left: 20px; color: var(--muted); font-size: 15px; }
+  .worth li { padding: 2px 0; }
+
+  .ways { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 32px; margin-top: 20px; }
+  .ways h3 { font-size: 16px; margin-bottom: 8px; }
+  .ways h3 small { font-weight: 400; font-size: 14px; color: var(--muted); }
+  .ways p { margin: 0 0 14px; color: var(--muted); font-size: 15px; }
+  .ways .then { margin: 14px 0 0; }
+  .needs h3 { font-size: 16px; margin: 32px 0 6px; }
+  .needs ul { margin: 0; padding-left: 20px; color: var(--muted); font-size: 15px; max-width: 720px; }
+  .needs li { padding: 2px 0; }
+  .tip { margin: 20px 0 0; color: var(--muted); font-size: 15px; }
+  .tip strong { color: var(--ink); }
 
   .faq details { border-bottom: 1px solid var(--line); }
   .faq summary { cursor: pointer; padding: 16px 0; font-weight: 600; }
@@ -114,15 +185,19 @@
   footer a { color: var(--muted); }
 
   @media (max-width: 760px) {
-    .list { grid-template-columns: 1fr; }
+    .list, .control, .ways { grid-template-columns: 1fr; }
+    .ways { gap: 8px; }
   }
   @media (max-width: 640px) {
     .wrap { padding: 0 16px; }
+    .nav nav { gap: 18px; }
     .nav nav a.hide-sm { display: none; }
     .hero { padding-top: 28px; }
-    .hero p { font-size: 17px; }
-    .demo { margin-top: 24px; }
+    .hero .sub { font-size: 17px; }
+    .demo { margin-top: 28px; }
+    .demo .play { right: 8px; bottom: 8px; padding: 6px 10px; }
     section { padding-top: 56px; }
+    .worth { padding: 16px 18px; }
   }
 </style>
 </head>
@@ -133,11 +208,12 @@
     <a href="./" aria-label="zenpilot home">
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="logo-wordmark-dark.svg">
-        <img src="logo-wordmark.svg" alt="zenpilot">
+        <img src="logo-wordmark.svg" alt="zenpilot" width="87" height="24">
       </picture>
     </a>
-    <nav>
+    <nav aria-label="Main">
       <a href="#install">Install</a>
+      <a href="#control" class="hide-sm">Safety</a>
       <a href="#faq" class="hide-sm">FAQ</a>
       <a href="https://github.com/beSaif/zenpilot">GitHub</a>
     </nav>
@@ -147,52 +223,179 @@
 <main class="wrap">
   <div class="hero">
     <h1>Let Claude use your <em>Zen</em> browser</h1>
-    <p>Like Claude in Chrome, but for Zen. Works with Claude Desktop and Claude Code, without a browser extension.</p>
-    <div class="cta">
-      <a class="btn" href="#install">Install</a>
-      <span class="note">Alpha. macOS and Linux. MIT licensed.</span>
+    <p class="sub">Like Claude in Chrome, but for Zen. Claude Desktop and Claude Code can open tabs, read pages,
+      click and type, only on sites you allow.</p>
+
+    <div class="tabs" role="tablist" aria-label="Install for">
+      <button role="tab" aria-selected="true" aria-controls="p-desktop" id="t-desktop" tabindex="0">Claude Desktop <small>macOS</small></button>
+      <button role="tab" aria-selected="false" aria-controls="p-code" id="t-code" tabindex="-1">Claude Code</button>
     </div>
+    <div class="panel" role="tabpanel" id="p-desktop" aria-labelledby="t-desktop">
+      <div class="row">
+        <a class="btn" href="https://github.com/beSaif/zenpilot/releases/latest">
+          <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M7 1h2v8.6l2.8-2.8 1.4 1.4L8 13.4 2.8 8.2l1.4-1.4L7 9.6zM2 14h12v2H2z"/></svg>
+          Download the .mcpb</a>
+        <p class="note">Open it, and Claude Desktop installs it.</p>
+      </div>
+    </div>
+    <div class="panel" role="tabpanel" id="p-code" aria-labelledby="t-code" hidden>
+      <div class="cmd">
+        <pre><span class="p">$ </span>uv tool install zenpilot && zenpilot setup</pre>
+        <button class="copy" data-copy="uv tool install zenpilot && zenpilot setup" aria-label="Copy the install command">copy</button>
+      </div>
+    </div>
+    <p class="meta">Alpha · macOS and Linux · MIT · Not made by Anthropic or Zen</p>
+
     <figure class="demo">
-      <img src="https://raw.githubusercontent.com/beSaif/zenpilot/main/docs/demo.gif" width="960" height="540"
-           alt="zenpilot demo: Claude fills in a Mozilla job application in Zen from a CV, then stops before Submit" fetchpriority="high">
+      <div class="frame">
+        <video id="demo" autoplay muted loop playsinline poster="demo-poster.jpg" width="1280" height="720"
+               aria-label="zenpilot demo: Claude fills in a Mozilla job application in Zen from a CV, then stops before Submit">
+          <source src="demo.mp4" type="video/mp4">
+        </video>
+        <script>
+          // Decide before the video starts: with reduced motion it waits for a click.
+          if (matchMedia("(prefers-reduced-motion: reduce)").matches) {
+            const v = document.getElementById("demo");
+            v.removeAttribute("autoplay");
+            v.preload = "none";
+          }
+        </script>
+        <button class="play" type="button" hidden></button>
+      </div>
+      <figcaption>Claude fills in a job application from a CV, then stops before Submit.</figcaption>
     </figure>
   </div>
 
-  <section>
-    <h2>What it does</h2>
+  <section id="how">
+    <h2>How it works</h2>
+    <div class="list steps">
+      <div><h3>Install it.</h3><p>Open the extension in Claude Desktop, or run <code>zenpilot setup</code> for Claude Code.</p></div>
+      <div><h3>Allow a site.</h3><p>The first time Claude wants a site, a popup asks you. Only you see it, not Claude.</p></div>
+      <div><h3>Ask Claude.</h3><p>Say what you want done in Zen. Claude opens a tab and does it while you watch.</p></div>
+    </div>
+    <p class="lead">There's no browser extension. zenpilot starts Zen with remote control on and talks to it directly.
+      Claude Desktop and Claude Code can both use it, taking turns.</p>
+  </section>
+
+  <section id="control">
+    <h2>You stay in control</h2>
+    <div class="control">
+      <div>
+        <h3>Only sites you allow</h3>
+        <p>Claude works only on sites you've allowed, for 12 hours or for good. Change the list any time with <code>zenpilot allow</code>.</p>
+      </div>
+      <div>
+        <h3>A separate profile</h3>
+        <p>The <code>zenpilot</code> profile is logged out of everything, so Claude can't act as you.</p>
+      </div>
+      <div class="wide">
+        <div>
+          <h3>You can see it, and stop it</h3>
+          <p>An orange glow goes around every page Claude uses, and a badge in the corner says what it's doing.
+            Press Pause or Stop on it and Claude waits for you.</p>
+        </div>
+        <img src="badge.png" width="504" height="59" alt="The zenpilot badge on a page: Typing in “Last Name”, with a Stop button">
+      </div>
+      <div>
+        <h3>A log of what it did</h3>
+        <p><code>zenpilot log</code> shows what Claude clicked and typed into. The text it typed isn't logged, only its length.</p>
+      </div>
+      <div>
+        <h3>Read-only mode</h3>
+        <p>Set <code>read_only = true</code> and Claude can look but not click or type.</p>
+      </div>
+    </div>
+    <aside class="worth" aria-labelledby="worth-h">
+      <h3 id="worth-h">Worth knowing</h3>
+      <ul>
+        <li>On your own profile, a shady page could try to trick Claude into doing things in your accounts. Only allow sites you trust.</li>
+        <li>While Zen runs with remote control on, other apps on your computer could connect to it too.</li>
+        <li>Quit Zen when you're done, and open it normally next time.</li>
+      </ul>
+    </aside>
+  </section>
+
+  <section id="tools">
+    <h2>What Claude can do</h2>
     <div class="list">
-      <div><h3>No extension</h3><p>zenpilot starts Zen with remote control on and talks to it directly.</p></div>
-      <div><h3>Desktop and Code</h3><p>Both can use it. They take turns.</p></div>
-      <div><h3>Web dev tools</h3><p>Console errors, network requests, HAR export, phone-sized viewports.</p></div>
-      <div><h3>Allowlist</h3><p>Claude only works on sites you allow, for 12 hours or for good.</p></div>
-      <div><h3>Stop button</h3><p>An orange glow marks the page Claude is using. Press Stop and it asks you what to do.</p></div>
-      <div><h3>Audit log</h3><p><code>zenpilot log</code> shows what it clicked. Typed text isn't logged, only its length.</p></div>
+      <div>
+        <h3>Browse</h3>
+        <ul>
+          <li>Open, switch and close tabs</li>
+          <li>Go to a URL, back and forward</li>
+          <li>Read the page</li>
+          <li>Find a button or field by name</li>
+        </ul>
+      </div>
+      <div>
+        <h3>Act</h3>
+        <ul>
+          <li>Click and type</li>
+          <li>Fill in forms, pick options</li>
+          <li>Upload files from folders you choose</li>
+          <li>Press keys, drag and drop</li>
+          <li>Answer a page's alerts and prompts</li>
+        </ul>
+      </div>
+      <div>
+        <h3>Debug</h3>
+        <ul>
+          <li>Console errors</li>
+          <li>Network requests and responses</li>
+          <li>Save them as a HAR file</li>
+          <li>Mock a request (off by default)</li>
+          <li>Phone and tablet sizes</li>
+        </ul>
+      </div>
     </div>
   </section>
 
   <section id="install">
     <h2>Install</h2>
-    <div class="tabs" role="tablist">
-      <button role="tab" aria-selected="true" aria-controls="p-code" id="t-code">Claude Code</button>
-      <button role="tab" aria-selected="false" aria-controls="p-desktop" id="t-desktop">Claude Desktop</button>
-    </div>
-    <div class="panel" role="tabpanel" id="p-code" aria-labelledby="t-code">
-      <p>With <a href="https://docs.astral.sh/uv/">uv</a> installed:</p>
-      <div class="cmd">
-        <pre><span class="p">$ </span>uv tool install zenpilot
+    <div class="ways">
+      <div>
+        <h3>Claude Desktop <small>macOS</small></h3>
+        <p>Download <code>zenpilot-&lt;version&gt;.mcpb</code> from the
+          <a href="https://github.com/beSaif/zenpilot/releases/latest">latest release</a> and open it.
+          Claude Desktop installs it.</p>
+      </div>
+      <div>
+        <h3>Claude Code <small>macOS and Linux</small></h3>
+        <p>With <a href="https://docs.astral.sh/uv/">uv</a> installed, run:</p>
+        <div class="cmd">
+          <pre><span class="p">$ </span>uv tool install zenpilot
 <span class="p">$ </span>zenpilot setup</pre>
-        <button class="copy" data-copy="uv tool install zenpilot && zenpilot setup">copy</button>
+          <button class="copy" data-copy="uv tool install zenpilot && zenpilot setup" aria-label="Copy the install commands">copy</button>
+        </div>
+        <p class="then">Setup asks which Zen profile to use and which sites Claude may visit, then connects
+          zenpilot to Claude Code (and Claude Desktop, if you have it).</p>
       </div>
     </div>
-    <div class="panel" role="tabpanel" id="p-desktop" aria-labelledby="t-desktop" hidden>
-      <p>Download <code>zenpilot-&lt;version&gt;.mcpb</code> from the
-        <a href="https://github.com/beSaif/zenpilot/releases/latest">latest release</a> and open it.</p>
+    <div class="needs">
+      <h3>You need</h3>
+      <ul>
+        <li><a href="https://zen-browser.app">Zen</a> installed: in <code>/Applications</code> on a Mac, or on Linux on your
+          <code>PATH</code>, in <code>/opt/zen</code>, <code>~/.local/share/zen</code> or as the Flatpak.</li>
+        <li>For Claude Code: <a href="https://docs.astral.sh/uv/">uv</a>.</li>
+        <li>Claude Desktop is macOS only. On Linux, use Claude Code.</li>
+        <li>On Linux: <code>zenity</code> or <code>kdialog</code>, and <code>notify-send</code>, for the popups.</li>
+      </ul>
     </div>
-    <p class="after">Setup asks which Zen profile to use and which sites Claude may visit. Then ask Claude to do something in Zen.</p>
+    <p class="tip"><strong>Something not working?</strong> Run <code>zenpilot doctor</code>. It checks your setup and says how to fix what's broken.</p>
   </section>
 
   <section id="faq" class="faq">
     <h2>FAQ</h2>
+    <details>
+      <summary>How is this different from Claude in Chrome?</summary>
+      <p>It does a similar job, but in Zen. There's no browser extension: zenpilot starts Zen with remote control on and
+        talks to it directly. Both Claude Desktop and Claude Code can use it.</p>
+    </details>
+    <details>
+      <summary>Does anything leave my computer?</summary>
+      <p>zenpilot runs on your computer. What Claude reads from a page goes to Claude as part of your conversation.
+        The audit log and reports stay on your computer. A report is only sent if you file it.</p>
+    </details>
     <details>
       <summary>Is this made by Anthropic or Zen?</summary>
       <p>No. It's an independent open source project.</p>
@@ -203,7 +406,8 @@
     </details>
     <details>
       <summary>Can Claude see my passwords or cookies?</summary>
-      <p>No. It can't touch cookies, passwords or downloads, and it can't run its own JavaScript. On a profile you're
+      <p>No. It can't read cookies, passwords or the files it downloads, and unless you turn on request mocking it
+        can't put its own JavaScript in a page. On a profile you're
         logged into it can act as you on the sites you allow, so use the logged-out <code>zenpilot</code> profile if you can.</p>
     </details>
     <details>
@@ -221,7 +425,7 @@
 <footer>
   <div class="wrap">
     <span>Not affiliated with Anthropic or Zen.</span>
-    <nav>
+    <nav aria-label="Footer">
       <a href="https://github.com/beSaif/zenpilot">GitHub</a>
       <a href="https://pypi.org/project/zenpilot/">PyPI</a>
       <a href="https://github.com/beSaif/zenpilot#readme">Docs</a>
@@ -229,18 +433,62 @@
   </div>
 </footer>
 
+<p class="sr-only" aria-live="polite" id="status"></p>
+
 <script>
+  const live = document.getElementById("status");
+  // Clear first so saying the same thing twice is still announced.
+  const say = text => { live.textContent = ""; setTimeout(() => live.textContent = text, 50); };
+
   document.querySelectorAll(".copy").forEach(b => b.addEventListener("click", async () => {
-    try { await navigator.clipboard.writeText(b.dataset.copy); b.textContent = "copied"; }
-    catch { b.textContent = "select it"; }
+    try { await navigator.clipboard.writeText(b.dataset.copy); b.textContent = "copied"; say("Copied"); }
+    catch { b.textContent = "select it"; say("Couldn't copy. Select the text instead."); }
     setTimeout(() => b.textContent = "copy", 1500);
   }));
-  const tabs = document.querySelectorAll('[role="tab"]');
-  tabs.forEach(t => t.addEventListener("click", () => tabs.forEach(o => {
+
+  // Tabs: one tab stop for the group, arrow keys move between tabs.
+  const tabs = [...document.querySelectorAll('[role="tab"]')];
+  const pick = t => tabs.forEach(o => {
     const on = o === t;
     o.setAttribute("aria-selected", on);
+    o.tabIndex = on ? 0 : -1;
     document.getElementById(o.getAttribute("aria-controls")).hidden = !on;
-  })));
+  });
+  tabs.forEach((t, i) => {
+    t.addEventListener("click", () => pick(t));
+    t.addEventListener("keydown", e => {
+      const n = tabs.length;
+      const to = { ArrowRight: (i + 1) % n, ArrowLeft: (i - 1 + n) % n, Home: 0, End: n - 1 }[e.key];
+      if (to === undefined) return;
+      e.preventDefault();
+      pick(tabs[to]);
+      tabs[to].focus();
+    });
+  });
+
+  // A visible pause/play control for the demo.
+  const video = document.getElementById("demo");
+  const play = document.querySelector(".demo .play");
+  const icons = {
+    pause: '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 1h3v10H2zM7 1h3v10H7z"/></svg>',
+    play: '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 1l9 5-9 5z"/></svg>',
+  };
+  const sync = () => {
+    const running = !video.paused || video.autoplay;
+    play.innerHTML = running ? icons.pause + "Pause" : icons.play + "Play demo";
+    play.setAttribute("aria-label", running ? "Pause the demo" : "Play the demo");
+  };
+  const toggle = () => {
+    if (video.paused) video.play(); else { video.autoplay = false; video.pause(); }
+  };
+  play.addEventListener("click", toggle);
+  video.addEventListener("click", toggle);
+  video.addEventListener("play", sync);
+  video.addEventListener("pause", () => { video.autoplay = false; sync(); });
+  play.hidden = false;
+  sync();
+  // If the browser blocks autoplay, show Play instead of a Pause that does nothing.
+  if (video.autoplay) video.play().catch(() => { video.autoplay = false; sync(); });
 </script>
 </body>
 </html>
