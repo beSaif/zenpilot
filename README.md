@@ -83,7 +83,8 @@ a popup asks whether to let it continue.
 - **Stick to the `zenpilot` profile if you can.** It's logged out of everything. On your main
   profile, a shady page could try to trick Claude into doing stuff in your accounts, so only
   allow sites you trust.
-- **Read-only mode.** Set `read_only = true` and Claude can look but not click or type.
+- **Read-only mode.** Set `read_only = true` and Claude can look but not click, type or resize
+  the page.
 - **Log.** Everything Claude does is written to `~/.local/state/zenpilot/audit.jsonl`, with
   what it clicked. Typed text isn't logged, only its length. `zenpilot log` shows it as a timeline.
 - **Remote control is open while Zen runs this way.** Other apps on your computer could connect
@@ -96,7 +97,7 @@ a popup asks whether to let it continue.
 ## What Claude can do
 
 - **Browse:** open, switch and close tabs; go to a URL, back, forward or reload; read the
-  page or one part of it; find a control by name; scroll; wait for text, a URL or a quiet
+  page or one part of it; find a control or some text; scroll; wait for text, a URL or a quiet
   network; take screenshots.
 - **Act:** click (double and right click too), type, fill in a whole form, pick from dropdowns,
   hover, drag and drop, press keys and answer a page's alerts and prompts. It can upload files,

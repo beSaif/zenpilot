@@ -7,7 +7,7 @@ says where it is.
 
 ```toml
 allowlist = ["localhost", "127.0.0.1"]   # "example.com" covers its subdomains too
-read_only = false                        # true: Claude can look but not click or type
+read_only = false                        # true: Claude can look but not click, type or resize
 profile = "zenpilot"                     # which Zen profile Claude uses
 auto_launch = true                       # open Zen when Claude needs it
 prompts = true                           # show the popups described in the README
