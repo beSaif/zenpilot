@@ -50,6 +50,87 @@ def test_ensure_prefs_is_idempotent(zen_dir):
     assert zen.prefs(profile) == {"zen.welcome-screen.seen": "true", "remote.prefs.recommended": "false"}
 
 
+BLOCK = (
+    "// zenpilot begin\n"
+    "// Kept up to date by zenpilot. `zenpilot uninstall` removes it.\n"
+    'user_pref("remote.prefs.recommended", false);\n'
+    'user_pref("zen.welcome-screen.seen", true);\n'
+    "// zenpilot end\n"
+)
+
+
+def test_ensure_prefs_writes_one_marked_block(tmp_path):
+    (tmp_path / "user.js").write_text('// mine\nuser_pref("a.b", 1);\n')
+    assert zen.ensure_prefs(tmp_path, [zen.SAFE_PREF, zen.WELCOME_PREF]) == [zen.SAFE_PREF[0], zen.WELCOME_PREF[0]]
+    assert (tmp_path / "user.js").read_text() == '// mine\nuser_pref("a.b", 1);\n\n' + BLOCK
+    assert zen.ensure_prefs(tmp_path, [zen.SAFE_PREF]) == []
+    assert (tmp_path / "user.js").read_text() == '// mine\nuser_pref("a.b", 1);\n\n' + BLOCK
+
+
+def test_ensure_prefs_updates_its_block_in_place(tmp_path):
+    before, after = '// top\nuser_pref("a.b", 1);\n\n', '\n// later, by hand\nuser_pref("c.d", "x");'
+    (tmp_path / "user.js").write_text(before + BLOCK + after)
+    assert zen.ensure_prefs(tmp_path, [zen.DIALOG_PREF, zen.SAFE_PREF]) == [zen.DIALOG_PREF[0]]
+    text = (tmp_path / "user.js").read_text()
+    assert text.startswith(before) and text.endswith(after)  # everything else byte for byte
+    assert text.count("// zenpilot begin") == 1
+    assert zen.own_prefs(tmp_path) == {
+        "remote.prefs.recommended": "false",
+        "zen.welcome-screen.seen": "true",
+        "dom.successive_dialog_time_limit": "0",
+    }
+
+
+def test_ensure_prefs_moves_its_block_below_a_line_that_overrides_it(tmp_path):
+    (tmp_path / "user.js").write_text(BLOCK + 'user_pref("remote.prefs.recommended", true);\n')
+    assert zen.ensure_prefs(tmp_path, [zen.SAFE_PREF]) == [zen.SAFE_PREF[0]]
+    assert (tmp_path / "user.js").read_text() == 'user_pref("remote.prefs.recommended", true);\n\n' + BLOCK
+    assert zen.is_safe(tmp_path)
+
+
+def test_ensure_prefs_merges_old_unmarked_blocks(tmp_path):
+    mine = '// mine\nuser_pref("a.b", 1);\n'
+    (tmp_path / "user.js").write_text(
+        f'{mine}\n// zenpilot\nuser_pref("remote.prefs.recommended", false);\n'
+        'user_pref("zen.welcome-screen.seen", true);\n'
+        '\n// zenpilot\nuser_pref("dom.file.createInChild", true);\n'
+        '// zenpilot\nuser_pref("some.user.pref", 2);\n'  # not one of zenpilot's: the user's own
+    )
+    assert zen.ensure_prefs(tmp_path, [zen.SAFE_PREF]) == []
+    text = (tmp_path / "user.js").read_text()
+    assert text == (
+        f"{mine}\n"
+        + BLOCK.replace("// zenpilot end", 'user_pref("dom.file.createInChild", true);\n// zenpilot end')
+        + '// zenpilot\nuser_pref("some.user.pref", 2);\n'
+    )
+
+
+def test_a_stray_begin_line_never_swallows_the_users_prefs(tmp_path):
+    text = '// zenpilot begin\nuser_pref("a.b", 1);\n// a note\nuser_pref("c.d", 2);\nfoo();\n'
+    (tmp_path / "user.js").write_text(text)
+    assert zen.own_prefs(tmp_path) == {}
+    zen.ensure_prefs(tmp_path, [zen.SAFE_PREF])
+    assert (tmp_path / "user.js").read_text().startswith(text)
+    assert zen.remove_prefs(tmp_path) == {"remote.prefs.recommended": "false"}
+    assert (tmp_path / "user.js").read_text() == text
+
+
+def test_remove_prefs_keeps_the_rest_of_user_js(tmp_path):
+    mine = '// mine\nuser_pref("a.b", 1);\n'
+    old = '\n// zenpilot\nuser_pref("dom.file.createInChild", true);\n'
+    (tmp_path / "user.js").write_text(mine + "\n" + BLOCK + old)
+    assert zen.remove_prefs(tmp_path) == {
+        "remote.prefs.recommended": "false",
+        "zen.welcome-screen.seen": "true",
+        "dom.file.createInChild": "true",
+    }
+    assert (tmp_path / "user.js").read_text() == mine
+    assert zen.remove_prefs(tmp_path) == {}
+    (tmp_path / "user.js").write_text(BLOCK)
+    zen.remove_prefs(tmp_path)
+    assert not (tmp_path / "user.js").exists()  # only zenpilot had written to it
+
+
 def test_resolve_never_creates_a_mistyped_profile(zen_dir, monkeypatch):
     monkeypatch.setattr(zen, "create_profile", lambda name: pytest.fail("created a profile"))
     with pytest.raises(zen.ZenError) as e:
