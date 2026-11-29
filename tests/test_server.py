@@ -122,12 +122,18 @@ class FakeBrowser:
     async def url_of(self, context):
         return self.landing  # the page the tab shows now
 
-    async def read_page(self, tab, frame_allowed, query=""):
-        if query:
-            return 'r1 button "Save"' if "save" in query.lower() else ""
+    async def read_page(self, tab, frame_allowed, query="", key=None):
+        self.read = (tab["id"], key)
+        if query or key:
+            return 'r1 button "Save"' if "save" in query.lower() or key else ""
         if moved := getattr(self, "moves_to", None):  # the page goes elsewhere while it's read
             self.landing = moved
         return self.outline
+
+    async def get_text(self, tab, frame_allowed, max_chars, offset=0, key=None):
+        self.text_args = (tab["id"], max_chars, offset, key)
+        self.text_frames = frame_allowed
+        return "Form", "Some text"
 
     async def dialog_note(self, context):
         return ""
@@ -584,6 +590,37 @@ async def test_find_fences_matches_and_says_when_nothing_matches(env):
     answers.append("Don't Allow")
     with pytest.raises(server.ToolError, match="didn't allow zenpilot to use 'mail.example.com'"):
         await server.find(query="Save", tab_id="t2")  # the allowlist check read_page has
+
+
+async def test_read_page_and_get_text_of_a_ref_read_its_tab(env):
+    server.browser.ref = lambda key: type("R", (), {"tab": "t1"})()
+    out = await server.read_page(ref="r1", tab_id="t2")  # the ref's tab wins
+    assert server.browser.read == ("t1", "r1")
+    assert out.startswith('Tab t1\n<untrusted_web_content source="https://ok.com/form">')
+    out = await server.get_text(ref="r1", offset=-5, max_chars=10**9, tab_id="t2")
+    assert server.browser.text_args == ("t1", 100_000, 0, "r1")
+    assert server.browser.text_frames is server._frame_reason  # a ref in a frame is checked against the allowlist
+    assert out.startswith('<untrusted_web_content source="https://ok.com/form">\n# Form\n\nSome text\n</untrusted')
+    await server.get_text(offset=8000)
+    assert server.browser.text_args == ("t1", 8000, 8000, None)
+
+
+async def test_reading_a_ref_makes_its_tab_the_default(env):
+    server.browser.ref = lambda key: type("R", (), {"tab": "t2"})()
+    server.browser.ref_url = lambda key: _async("https://ok.com/other")
+    server.browser.use("t1")
+    await server.read_page(ref="r1")
+    assert server.browser._used == "t2"  # like passing tab_id: the next call without one goes there
+
+
+async def test_read_page_of_a_ref_on_a_blocked_site_is_refused(env):
+    config, _ = env
+    config.prompts = False
+    server.browser.ref_url = lambda key: _async("https://mail.example.com/")
+    for tool in (server.read_page, server.get_text):
+        with pytest.raises(server.ToolError, match="mail.example.com"):
+            await tool(ref="r1")
+    assert not hasattr(server.browser, "read") and not hasattr(server.browser, "text_args")
 
 
 async def test_resize_window_sets_and_resets_the_viewport_even_in_read_only_mode(env):

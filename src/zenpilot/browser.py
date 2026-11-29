@@ -2,6 +2,7 @@
 
 import asyncio
 import base64
+import json
 import time
 from collections import Counter, deque
 from collections.abc import Awaitable, Callable, Iterable
@@ -16,7 +17,7 @@ import websockets
 
 from .bidi import BiDi, BiDiError
 from .safety import load_state, save_state, untrusted
-from .tree import MAX_ITEMS, WALKER_JS, Item, Ref, Refs, mark_unique, render, unwrap
+from .tree import COUNT_MS, COUNT_TO, FIND_MS, MAX_ITEMS, WALKER_JS, Item, Ref, Refs, mark_unique, render, unwrap
 
 # BiDi errors that mean "this node or frame no longer exists".
 STALE_ERRORS = {"no such node", "no such element", "stale element reference", "detached shadow root", "no such frame"}
@@ -69,6 +70,8 @@ IDLE_RELEASE_SECONDS = 120
 WAITING_SECONDS = 8  # with no tool call for this long, the badge says Claude is idle
 STEPS = 5  # recent actions the badge lists when its text is clicked
 READ_RETRIES = 3  # extra read_page attempts, 0.5s apart, while the page is near-empty
+MAX_NEAR = 400  # find matches that get where they are added, about as many as fit in its result
+NEAR_CHARS = 60  # of each match's where
 CONSOLE_LIMIT = 200  # console entries kept per tab
 CONSOLE_CHARS = 2000  # of one entry's text or URL; pages can log strings of any size
 NETWORK_LIMIT = 500  # requests kept per tab
@@ -292,11 +295,87 @@ SET_VALUE_JS = """(el, v) => {
   return el.value;
 }"""
 
-GET_TEXT_JS = """(max) => {
+# The text of one element, or else of the page's main part, from offset: [title, length, text, end].
+# null if the element is gone, "hidden" if it isn't shown (its innerText would then be all of its
+# text, shown or not). Offsets count UTF-16 units, as JS does, and don't split an emoji.
+GET_TEXT_JS = """(max, offset, el) => {
+  if (el && !el.isConnected) return null;
+  if (el && !el.checkVisibility() && getComputedStyle(el).display !== "contents") return "hidden";
   const articles = document.querySelectorAll("article");
-  const root = document.querySelector("main, [role=main]") || (articles.length === 1 ? articles[0] : document.body);
+  const root = el || document.querySelector("main, [role=main]") ||
+    (articles.length === 1 ? articles[0] : document.body);
   const text = (root?.innerText || "").replace(/[ \\t]+\\n/g, "\\n").replace(/\\n{3,}/g, "\\n\\n").trim();
-  return [document.title, text.length, text.slice(0, max)];
+  if (offset > 0 && /[\\uDC00-\\uDFFF]/.test(text[offset] || "")) offset++;  // not half an emoji
+  let end = Math.min(offset + max, text.length);
+  if (end > offset + 1 && end < text.length && /[\\uD800-\\uDBFF]/.test(text[end - 1])) end--;
+  return [document.title, text.length, text.slice(offset, end), end];
+}"""
+
+# Where each control is, so same-named ones can be told apart: the rest of the text of its list
+# item, table row or small card ["in", text], else the heading before it ["under", text], or null.
+NEAR_JS = """(...els) => {
+  const norm = (s) => (s || "").replace(/\\s+/g, " ").trim();
+  const clip = (s) => (s.length > 60 ? s.slice(0, 59) + "…" : s);
+  const parentOf = (el) => el.assignedSlot || el.parentElement || el.getRootNode().host || null;
+  const ITEM = "li, tr, dd, article, [role=row], [role=listitem], [role=article]";
+  // Past these an ancestor's text is about more than this control.
+  const STOP = "body, main, nav, aside, header, footer, form, dialog, fieldset, section, ul, ol, table, " +
+    ["main", "navigation", "complementary", "banner", "contentinfo", "form", "dialog", "region", "list",
+     "table", "grid", "tree", "menu", "tablist"].map((r) => `[role=${r}]`).join(",");
+  // Matches in one big container share its ancestors: read each one's text once.
+  const texts = new Map();
+  const textOf = (a) => {
+    if (!texts.has(a)) texts.set(a, norm(a.innerText));
+    return texts.get(a);
+  };
+  const rest = (a, el) => {
+    let t = textOf(a);
+    const labels = [...(el.labels || [])].map((l) => l.innerText);
+    const own = [el.innerText, el.getAttribute("aria-label"), el.value, ...labels];
+    for (const o of own.map(norm).filter(Boolean)) t = t.replace(o, " ");
+    return norm(t);
+  };
+  // A toolbar's text is only its buttons' names: "in Delete" would say nothing about where Edit is.
+  const CONTROL = "a[href], button, input, select, textarea, summary, [onclick], [contenteditable=''], " +
+    "[contenteditable=true], " + ["button", "link", "checkbox", "radio", "switch", "tab", "menuitem", "option"]
+      .map((r) => `[role=${r}]`).join(",");
+  const ownText = (a) => {
+    const w = document.createTreeWalker(a, NodeFilter.SHOW_TEXT);
+    for (let n = w.nextNode(); n; n = w.nextNode()) {
+      const p = n.parentElement;
+      const c = p && n.data.trim() && p.closest(CONTROL);
+      if (p && n.data.trim() && !(c && a.contains(c)) && p.checkVisibility()) return true;
+    }
+    return false;
+  };
+  const heads =[...document.querySelectorAll("h1,h2,h3,h4,h5,h6,[role=heading]")]
+    .filter((h) => h.checkVisibility() && norm(h.innerText));
+  const inDocument = (el) => {
+    while (el.getRootNode() !== document && el.getRootNode().host) el = el.getRootNode().host;
+    return el;
+  };
+  const heading = (el) => {
+    const t = inDocument(el);
+    let lo = 0, hi = heads.length;  // heads before lo come before t
+    while (lo < hi) {
+      const m = (lo + hi) >> 1;
+      if (heads[m].compareDocumentPosition(t) & Node.DOCUMENT_POSITION_FOLLOWING) lo = m + 1;
+      else hi = m;
+    }
+    for (let i = lo - 1; i >= 0; i--) if (!heads[i].contains(t)) return heads[i];
+    return null;
+  };
+  const near = (el) => {
+    let a = parentOf(el);
+    for (let i = 0; a instanceof Element && i < 6 && !a.matches(STOP); i++, a = parentOf(a)) {
+      const t = rest(a, el);
+      if (t && (a.matches(ITEM) || (t.length <= 150 && ownText(a)))) return ["in", clip(t)];
+      if (t.length > 150) break;
+    }
+    const h = heading(el);
+    return h ? ["under", clip(norm(h.innerText))] : null;
+  };
+  return els.map((el) => (el instanceof Element ? near(el) : null));
 }"""
 
 # The option to pick in a <select>, an ARIA combobox's popup or a listbox: an exact match,
@@ -1231,26 +1310,72 @@ class Browser:
 
     # -- page content -----------------------------------------------------
 
-    async def _walk(self, context: str) -> tuple[list[tuple[Item, dict | None]], bool]:
-        """One frame's outline: (item, child frame or None) pairs, and whether it was cut short."""
-        out, truncated = await self.run(context, WALKER_JS, MAX_ITEMS, timeout=20)
-        items = [(Item(d, line, context, node and node["sharedId"], key), frame) for d, line, node, frame, key in out]
-        return items, truncated
+    async def _walk(
+        self,
+        context: str,
+        root: dict | None = None,
+        count_to: int = 0,
+        max_items: int = MAX_ITEMS,
+        budget: int = COUNT_MS,
+    ) -> tuple[list[tuple[Item, dict | None]], int, list[tuple[int, Item]], bool]:
+        """One frame's outline, or root's: (item, child frame or None) pairs, how many lines it has
+        (counted up to count_to, or for budget ms past the first MAX_ITEMS), the sections that start
+        past the pairs, with their line numbers, and whether the walk stopped before the page's end."""
+        out, total, later, stopped = await self.run(
+            context, WALKER_JS, max_items, root, count_to, budget, min(max_items, MAX_ITEMS), timeout=20
+        )
+        items = [
+            (Item(d, line, context, node and node["sharedId"], key, size=size), frame)
+            for d, line, node, frame, key, size in out
+        ]
+        sections = [
+            (n, Item(d, line, context, node["sharedId"], key, size=size)) for d, line, node, key, size, n in later
+        ]
+        return items, total, sections, bool(stopped)
 
-    async def read_page(self, tab: dict, frame_allowed: Callable[[str], str | None], query: str = "") -> str:
-        """Outline of the page; frame_allowed(url) returns a reason string to skip a frame.
+    async def _frame_check(self, key: str, ref: Ref, frame_allowed: Callable[[str], str | None]) -> None:
+        """Refuse a ref in a frame whose site isn't allowed now: it may have been when the ref was read."""
+        if ref.context != self.top_context(ref) and (reason := frame_allowed(await self.url_of(ref.context))):
+            raise BrowserError(f"Ref {key} is in a frame that can't be read: {reason}.")
 
-        With a query, only the interactive lines containing it, or "" if none do.
+    async def _section(self, key: str, ref: Ref, frame_allowed: Callable[[str], str | None]):
+        """_walk from the ref's element."""
+        try:
+            await self._frame_check(key, ref, frame_allowed)
+            walked = await self._walk(ref.context, {"sharedId": ref.shared_id}, COUNT_TO)
+        except BiDiError as e:
+            if e.error in STALE_ERRORS:
+                raise _stale(key) from None
+            raise
+        if not walked[0]:  # gone from the page, or hidden
+            raise StaleRef(f"Ref {key} is no longer visible. Call read_page again.")
+        return walked
+
+    async def read_page(
+        self, tab: dict, frame_allowed: Callable[[str], str | None], query: str = "", key: str | None = None
+    ) -> str:
+        """Outline of the page, or of the ref key's element. frame_allowed(url) gives a reason to skip a frame.
+
+        With a query, only the interactive lines containing it, with where each is, or "" if none do.
         """
-        self.refs.drop_tab(tab["id"])
         items: list[Item] = []
-        truncated = False
+        later: list[tuple[int, Item]] = []
+        truncated, total, stopped = False, 0, False
 
-        async def collect(context: str, base: int):
-            nonlocal truncated
-            out, trunc = await self._walk(context)
-            self._outlines[context] = [item.line for item, _ in out]
-            truncated |= trunc
+        async def collect(context: str, base: int, walked=None):
+            nonlocal truncated, total, stopped
+            if walked is None:
+                # find looks further than read_page shows, so it reaches what a cut outline left out.
+                if query:
+                    walked = await self._walk(context, count_to=COUNT_TO, max_items=COUNT_TO, budget=FIND_MS)
+                else:
+                    walked = await self._walk(context, count_to=COUNT_TO)
+                self._outlines[context] = [item.line for item, _ in walked[0][:MAX_ITEMS]]
+            out, lines, sections, cut = walked
+            stopped |= cut
+            truncated |= cut or lines > len(out)
+            total += lines
+            later.extend((n, replace(it, depth=it.depth + base)) for n, it in sections)
             for item, frame in out:
                 item.depth += base
                 items.append(item)
@@ -1266,28 +1391,101 @@ class Browser:
                 except (BrowserError, BiDiError):
                     item.line += " [not readable]"
 
-        await collect(tab["context"], 0)
+        found = ""
+        if key:
+            # Only this part of the page: the tab's other refs stay, and so does the outline
+            # that actions report changes against.
+            ref, walked, found = await self._target(key, lambda k, r: self._section(k, r, frame_allowed))
+            await collect(ref.context, 0, walked)
+        else:
+            self.refs.drop_tab(tab["id"])
+            await collect(tab["context"], 0)
         # Single-page apps often render after the load event: give a near-empty page a moment.
-        for _ in range(READ_RETRIES):
+        for _ in range(0 if key else READ_RETRIES):
             if len(items) > 2:
                 break
             await asyncio.sleep(0.5)
             items.clear()
-            truncated = False
+            later.clear()
+            truncated, total, stopped = False, 0, False
             await collect(tab["context"], 0)
         mark_unique(items, tab["context"])
+        if key and ref.context == tab["context"]:
+            # Unique in the section isn't unique on the page. Refs are found again by a walk of the
+            # whole page, so only those it finds as the same element can be.
+            page: dict[str, list[str | None]] = {}
+            for it, _ in (await self._walk(tab["context"]))[0]:
+                page.setdefault(it.key, []).append(it.shared_id)
+            for it in items:
+                it.unique = it.unique and page.get(it.key) == [it.shared_id]
+        url = await self.url_of(tab["context"])  # where the refs were read, to find them again there only
         if query:
-            items = [replace(it, depth=0) for it in items if it.shared_id and query.lower() in it.line.lower()]
+            items = [
+                replace(it, depth=0)
+                for it in items
+                if it.shared_id and not it.size and query.lower() in it.line.lower()
+            ]
             if not items:
                 return ""
-        url = await self.url_of(tab["context"])  # where the refs were read, to find them again there only
-        return render(items, self.refs, tab["id"], truncated, url, self._session)
+            await self._near(items)
+            return render(items, self.refs, tab["id"], truncated, url, self._session, total, matches=True)
+        outline = render(items, self.refs, tab["id"], truncated, url, self._session, total, later, stopped=stopped)
+        return f"{found.strip()}\n{outline}" if found else outline
 
-    async def get_text(self, tab: dict, max_chars: int) -> tuple[str, str]:
-        title, length, text = await self.run(tab["context"], GET_TEXT_JS, max_chars)
-        if length > max_chars:
-            text += f"\n[truncated: showing {max_chars} of {length} characters]"
-        return title, text or "[no text]"
+    async def _near(self, items: list[Item]) -> None:
+        """Add where each control is to its line, e.g. 'button "Add to cart" — in "Blue mug, 12 CHF"'."""
+        by_context: dict[str, list[Item]] = {}
+        for it in items[:MAX_NEAR]:
+            by_context.setdefault(it.context, []).append(it)
+        for context, group in by_context.items():
+            try:
+                near = await self.run(context, NEAR_JS, *[{"sharedId": it.shared_id} for it in group])
+            except (BrowserError, BiDiError):
+                continue  # the lines are still usable without it
+            for it, n in zip(group, near if isinstance(near, list) else [], strict=False):
+                if isinstance(n, list) and len(n) == 2 and isinstance(n[1], str) and n[1]:
+                    where = "in" if n[0] == "in" else "under"
+                    it.line += f" — {where} {json.dumps(n[1][:NEAR_CHARS], ensure_ascii=False)}"
+
+    async def get_text(
+        self,
+        tab: dict,
+        frame_allowed: Callable[[str], str | None],
+        max_chars: int,
+        offset: int = 0,
+        key: str | None = None,
+    ) -> tuple[str, str]:
+        """The page's main text, or the ref key's element's, from offset. Returns (title, text).
+
+        frame_allowed(url) gives a reason not to read a ref in a frame.
+        """
+        found = ""
+        if key:
+
+            async def read(key: str, ref: Ref) -> list:
+                try:
+                    await self._frame_check(key, ref, frame_allowed)
+                    got = await self.run(ref.context, GET_TEXT_JS, max_chars, offset, {"sharedId": ref.shared_id})
+                except BiDiError as e:
+                    if e.error in STALE_ERRORS:
+                        raise _stale(key) from None
+                    raise
+                if got is None:
+                    raise _stale(key)
+                if got == "hidden":
+                    raise StaleRef(f"Ref {key} is no longer visible. Call read_page again.")
+                return got
+
+            _, (title, length, text, end), found = await self._target(key, read)
+        else:
+            title, length, text, end = await self.run(tab["context"], GET_TEXT_JS, max_chars, offset, None)
+        if offset and not text:
+            text = f"[no text past offset {offset}; the text has {length} characters]"
+        elif end < length:
+            more = f"ref={key}, " if key else ""
+            text += f"\n[more: get_text({more}offset={end}); {length} characters in all]"
+        text = text or "[no text]"
+        return title, f"{found.strip()}\n{text}" if found else text
 
     async def screenshot(self, tab: dict, key: str | None = None, max_size: int = SHOT_MAX) -> tuple[bytes, str]:
         """JPEG of the tab's viewport, or of the ref's element, its longer side at most max_size pixels.

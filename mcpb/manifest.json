@@ -84,7 +84,7 @@
     },
     {
       "name": "read_page",
-      "description": "Outline of the page's visible interactive elements and text."
+      "description": "Outline of the whole page, or of one section by ref: its interactive elements, headings and text."
     },
     {
       "name": "find",
@@ -156,7 +156,7 @@
     },
     {
       "name": "get_text",
-      "description": "Readable main text of the page (prefers <main> or a single <article>)."
+      "description": "Readable text of the page (prefers <main> or a single <article>), or of one element by ref."
     },
     {
       "name": "wait_for",

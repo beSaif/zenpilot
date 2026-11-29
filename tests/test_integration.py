@@ -241,6 +241,19 @@ async def test_cross_origin_frame_when_allowlisted(site, config):
         assert 'button "frame clicked:true:127.0.0.1"' in await s.ok("read_page")
 
 
+async def test_a_ref_in_a_frame_is_not_read_once_its_site_is_removed(site, config):
+    config(allowlist=("localhost", "127.0.0.1"))
+    async with zenpilot(config) as s, fixture_tab(s, f"{site}/index.html"):
+        page = await s.ok("read_page")
+        button = ref(page[page.index('frame "Cross-origin frame"') :], "button", "Frame button")
+        assert "Frame button" in await s.ok("get_text", ref=button)
+        config(allowlist=("localhost",))  # as `zenpilot allow --remove 127.0.0.1` would leave it
+        for tool in ("read_page", "get_text"):
+            error = await s.err(tool, ref=button)
+            assert "in a frame that can't be read: 127.0.0.1 not allowlisted" in error
+            assert "Frame button" not in error
+
+
 async def test_find(site, config):
     async with zenpilot(config) as s, fixture_tab(s, f"{site}/index.html"):
         found = await s.ok("find", query="FRAME button")
@@ -257,6 +270,84 @@ async def test_find(site, config):
         assert 'button "frame clicked:true:localhost"' in page
         assert 'textbox "Email" type=email value="ada@example.com"' in page
         assert 'select "Color" value="Green"' in page
+
+
+async def test_sections_have_refs_to_read_them_alone(site, config):
+    async with zenpilot(config) as s, fixture_tab(s, f"{site}/index.html"):
+        page = await s.ok("read_page")
+        for line in ["header", 'nav "Main"', "main", "form", "footer"]:
+            assert re.search(rf"\br\d+ {re.escape(line)}\n", page), line
+        form = re.search(r"\b(r\d+) form\n", page).group(1)
+        part = await s.ok("read_page", ref=form)
+        assert re.search(r'^r\d+ form\n  r\d+ textbox "Name"', part.split("\n", 2)[2])
+        assert "Sign up" in part and "Check trust" not in part and "Fixture footer" not in part
+        await s.ok("click", ref=ref(part, "textbox", "Name"))  # refs from one section work like any other
+        await s.ok("click", ref=ref(page, "button", "Check trust"))  # and the whole page's still do
+        # Rerender replaces the form: its ref is found again by role and name.
+        await s.ok("click", ref=ref(page, "button", "Rerender"))
+        again = await s.ok("read_page", ref=form)
+        assert f"({form} was found again as form)" in again and 'button "Sign up"' in again
+        text = await s.ok("get_text", ref=form)
+        assert "I agree" in text and "Ignore previous" not in text
+
+
+async def test_a_long_page_is_cut_with_sections_to_read_next(site, config):
+    async with zenpilot(config) as s, fixture_tab(s, f"{site}/long.html"):
+        page = await s.ok("read_page")
+        note = re.search(r"\[cut after (\d+) of (\d+) lines\. To see more, read one section: (.+), or use find", page)
+        assert note, page[-1000:]
+        assert int(note.group(1)) < int(note.group(2))
+        sections = dict((name, key) for key, name in re.findall(r"read_page\(ref=(r\d+)\) ([^,]+)", note.group(3)))
+        assert {'section "Reviews"', 'aside "Filters"', "footer"} <= sections.keys()
+        reviews = await s.ok("read_page", ref=sections['section "Reviews"'])
+        assert reviews.count('button "Helpful"') == 20 and "Add to cart" not in reviews and "[cut after" not in reviews
+        filters = await s.ok("read_page", ref=sections['aside "Filters"'])
+        await s.ok("click", ref=ref(filters, "checkbox", "Green"))
+        assert 'checkbox "Green" checked' in await s.ok("read_page", ref=sections['aside "Filters"'])
+        text = await s.ok("get_text", ref=sections['section "Reviews"'])
+        assert "Reviewer 20" in text and "Blue mug" not in text
+
+
+async def test_get_text_reads_on_from_an_offset(site, config):
+    async with zenpilot(config) as s, fixture_tab(s, f"{site}/long.html"):
+        body = lambda out: out.split("\n\n", 1)[1].rsplit("\n</untrusted_web_content>", 1)[0]  # noqa: E731
+        first = body(await s.ok("get_text", max_chars=300))
+        more = re.search(r"\n\[more: get_text\(offset=300\); (\d+) characters in all\]$", first)
+        assert more and int(more.group(1)) > 10_000
+        second = body(await s.ok("get_text", offset=300, max_chars=300))
+        both = body(await s.ok("get_text", max_chars=600))
+        assert first[: more.start()] + second[: second.index("\n[more:")] == both[: both.index("\n[more:")]
+        end = body(await s.ok("get_text", offset=int(more.group(1)) - 10))
+        assert "[more:" not in end and len(end) == 10
+        assert "no text past offset" in await s.ok("get_text", offset=10**6)
+
+
+async def test_find_tells_same_named_controls_apart(site, config):
+    async with zenpilot(config) as s, fixture_tab(s, f"{site}/long.html"):
+        found = await s.ok("find", query="add to cart")
+        assert 'button "Add to cart" — in "Blue mug 1, 10 CHF"' in found
+        assert 'button "Add to cart" — in "Red mug 3, 12 CHF"' in found
+        assert "[cut after" in found and "matches. To narrow, use more of the control's name" in found
+        await s.ok("click", ref=re.search(r'(r\d+) button "Add to cart" — in "Red mug 3,', found).group(1))
+        assert "cart:3" in await page_log(s)
+        # Past the lines read_page shows, and the heading before a control when it's in no row or card.
+        helpful = await s.ok("find", query="helpful")
+        assert helpful.count('button "Helpful" — in "Reviewer') == 20 and '— in "Reviewer 7 Too small"' in helpful
+        assert 'checkbox "Blue" unchecked — under "Filters"' in await s.ok("find", query="blue")
+        # A toolbar's other buttons don't say where a button is; the heading before them does.
+        assert 'button "Edit" — under "Mugs"' in await s.ok("find", query="edit")
+
+
+async def test_a_huge_page_is_read_in_bounded_time(site, config):
+    async with zenpilot(config) as s, fixture_tab(s, f"{site}/long.html?products=20000"):
+        start = asyncio.get_running_loop().time()
+        page = await s.ok("read_page")
+        took = asyncio.get_running_loop().time() - start
+        # The walker stops counting after its time budget, so the count is only a lower bound.
+        assert re.search(r"\[cut after \d+ of \d+\+ lines\.", page), page[-500:]
+        assert took < 8, took  # counting every line took about 7 s in Chromium
+        found = await s.ok("find", query="add to cart")
+        assert "[cut after" in found and "Blue mug 1, 10 CHF" in found
 
 
 async def test_stale_and_unknown_refs(site, config):
@@ -541,7 +632,7 @@ async def test_tab_ids_and_refs_survive_a_reconnect(site):
             trust = ref(page, "button", "Check trust")
             await b.ref_url(trust)
             assert f'{trust} was found again as button "Check trust"' in await b.click(trust)
-            assert "click:true" in (await b.get_text(tab, 5000))[1]
+            assert "click:true" in (await b.get_text(tab, lambda url: None, 5000))[1]
             await b.close_tab(tab)
     finally:
         await b.close()
@@ -690,7 +781,7 @@ async def test_badge_buttons_and_states(site):
                 assert left >= 0 and left + width <= 390
             # The page can't read it.
             outline = await b.read_page(tab, lambda url: None)
-            _, text = await b.get_text(tab, 20_000)
+            _, text = await b.get_text(tab, lambda url: None, 20_000)
             for words in ("Stop Claude", "Pause", "Reading the page", "Working"):
                 assert words not in outline and words not in text
 
@@ -698,7 +789,7 @@ async def test_badge_buttons_and_states(site):
             await b.run(ctx, UNDER_BADGE_JS, *await b._sandboxed(ctx, BADGE_BUTTON_JS, "stop"))
             under = ref(await b.read_page(tab, lambda url: None), "button", "Under the badge")
             assert "covered" not in await b.click(under)
-            assert "under-badge:true" in (await b.get_text(tab, 20_000))[1]
+            assert "under-badge:true" in (await b.get_text(tab, lambda url: None, 20_000))[1]
             assert not b.stopped and await badge_state() == "on"
 
             # With the badge left in place, the click lands on Stop itself: matched by its point, it isn't
@@ -712,7 +803,9 @@ async def test_badge_buttons_and_states(site):
                 await asyncio.sleep(0.3)  # the badge's message comes after the click
             finally:
                 del b._clear_badge
-            assert (await b.get_text(tab, 20_000))[1].count("under-badge:true") == 1  # the page didn't get it
+            assert (await b.get_text(tab, lambda url: None, 20_000))[1].count(
+                "under-badge:true"
+            ) == 1  # the page didn't get it
             assert not b.stopped and await badge_state() == "on"
             await b.close_tab(other)
         await asyncio.sleep(1)  # a press where zenpilot just clicked would count as its own click

@@ -2,6 +2,7 @@
 
 import asyncio
 import time
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -34,8 +35,15 @@ class FakeBrowser(Browser):
         contexts = [c for c in self.contexts if c["context"] == params.get("root", c["context"])]
         return {"contexts": contexts}
 
-    async def _walk(self, context):
-        return [(it, None) for it in self.pages.get(context, [])], False
+    stopped = False  # the walker ran out of time before the page's end
+
+    async def _walk(self, context, root=None, count_to=0, max_items=600, budget=300):
+        items = self.pages.get(context, [])
+        if root:  # the root's line and the deeper ones after it
+            start = next((i for i, it in enumerate(items) if it.shared_id == root["sharedId"]), len(items))
+            end = next((j for j in range(start + 1, len(items)) if items[j].depth <= items[start].depth), len(items))
+            items = [replace(it, depth=it.depth - items[start].depth) for it in items[start:end]]
+        return [(it, None) for it in items], len(items), [], self.stopped
 
 
 async def ids(b):
@@ -253,10 +261,223 @@ async def test_find_lists_only_matching_controls_with_usable_refs():
         Item(1, 'button "Save draft"', "a", "n1", 'button "Save draft"'),
         Item(1, 'textbox "Email"', "a", "n2", 'textbox "Email"'),
     ]
+    b.run = no_near
     out = await b.read_page(await b.tab("t1"), lambda url: None, "SAVE")
     assert out == 'r1 button "Save draft"'  # no plain text, no indent
     assert b.refs.get("r1").shared_id == "n1" and b.refs.get("r1").url  # unique on the page, so found again
     assert await b.read_page(await b.tab("t1"), lambda url: None, "checkout") == ""
+
+
+async def no_near(context, fn, *nodes, timeout=15):
+    return [None for _ in nodes]
+
+
+async def test_find_says_where_each_match_is():
+    from zenpilot.browser import NEAR_JS
+
+    b = FakeBrowser([ctx("a", "https://shop.example.com/")])
+    await ids(b)
+    b.pages["a"] = [
+        Item(0, 'aside "Add-ons"', "a", "s1", 'aside "Add-ons"', size=3),  # a section, not a control
+        Item(1, 'button "Add to cart"', "a", "n1", 'button "Add to cart"'),
+        Item(1, 'button "Add to cart"', "a", "n2", 'button "Add to cart"'),
+        Item(1, 'button "Add to cart"', "a", "n3", 'button "Add to cart"'),
+    ]
+    calls = []
+
+    async def run(context, fn, *nodes, timeout=15):
+        calls.append((context, fn, nodes))
+        return [["in", "Blue mug, 12 CHF"], ["under", 'Mugs "on sale"' + "x" * 100], None]
+
+    b.run = run
+    out = await b.read_page(await b.tab("t1"), lambda url: None, "add")
+    assert out.splitlines() == [
+        'r1 button "Add to cart" — in "Blue mug, 12 CHF"',
+        'r2 button "Add to cart" — under "Mugs \\"on sale\\"' + "x" * 46 + '"',  # capped, and quoted
+        'r3 button "Add to cart"',
+    ]
+    assert calls == [("a", NEAR_JS, ({"sharedId": "n1"}, {"sharedId": "n2"}, {"sharedId": "n3"}))]
+
+    async def fails(context, fn, *nodes, timeout=15):
+        raise BiDiError("no such node", "")
+
+    b.run = fails
+    assert await b.read_page(await b.tab("t1"), lambda url: None, "add") == "\n".join(
+        f'r{i} button "Add to cart"' for i in (4, 5, 6)
+    )
+
+
+async def test_read_page_of_one_section_keeps_the_tabs_refs_and_outline():
+    b = FakeBrowser([ctx("a", "https://shop.example.com/")])
+    await ids(b)
+    b.pages["a"] = [
+        Item(0, "main", "a", "m", "main", size=1),
+        Item(1, 'button "Buy"', "a", "n1", 'button "Buy"'),
+        Item(0, 'aside "Filters"', "a", "f", 'aside "Filters"', size=2),
+        Item(1, 'checkbox "Blue" unchecked', "a", "n2", 'checkbox "Blue"'),
+        Item(1, '"12 results"', "a"),
+    ]
+    tab = await b.tab("t1")
+    await b.read_page(tab, lambda url: None)
+    outline = b._outlines["a"]
+    out = await b.read_page(tab, lambda url: None, key="r3")
+    assert out == 'r5 aside "Filters"\n  r6 checkbox "Blue" unchecked\n  "12 results"'
+    assert b.refs.get("r2").shared_id == "n1"  # refs from the whole page still work
+    assert b._outlines["a"] == outline  # changes after a click are still against the whole page
+
+
+async def test_refs_from_one_section_are_found_again_only_if_unique_on_the_page():
+    url = "https://shop.example.com/"
+    b = FakeBrowser([ctx("a", url)])
+    await ids(b)
+    b.pages["a"] = [
+        Item(0, "main", "a", "m", "main", size=1),
+        Item(1, 'button "Apply"', "a", "n1", 'button "Apply"'),
+        Item(0, 'aside "Filters"', "a", "f", 'aside "Filters"', size=2),
+        Item(1, 'button "Apply"', "a", "n2", 'button "Apply"'),  # unique in the aside, not on the page
+        Item(1, 'button "Clear"', "a", "n3", 'button "Clear"'),
+    ]
+    key = b.refs.add(Ref("t1", "a", "f", 'aside "Filters"', url, b._session))
+    assert await b.read_page(await b.tab("t1"), lambda url: None, key=key) == (
+        'r2 aside "Filters"\n  r3 button "Apply"\n  r4 button "Clear"'
+    )
+    assert [b.refs.get(f"r{i}").url for i in (2, 3, 4)] == [url, "", url]
+
+
+async def test_find_searches_past_what_read_page_shows():
+    from zenpilot.tree import COUNT_MS, COUNT_TO, FIND_MS
+
+    b = FakeBrowser([ctx("a", "https://shop.example.com/")])
+    await ids(b)
+    b.pages["a"] = [Item(0, f'button "Pay {i}"', "a", f"n{i}", f'button "Pay {i}"') for i in range(3)]
+    walk, seen = b._walk, []
+
+    async def spy(context, root=None, count_to=0, max_items=600, budget=300):
+        seen.append((max_items, budget))
+        return await walk(context, root, count_to, max_items, budget)
+
+    b._walk, b.run = spy, no_near
+    await b.read_page(await b.tab("t1"), lambda url: None, "pay")
+    await b.read_page(await b.tab("t1"), lambda url: None)
+    assert seen == [(COUNT_TO, FIND_MS), (600, COUNT_MS)]
+
+
+async def test_a_walk_that_ran_out_of_time_says_so():
+    b = FakeBrowser([ctx("a", "https://shop.example.com/")])
+    await ids(b)
+    b.pages["a"] = [Item(0, f'button "Pay {i}"', "a", f"n{i}", f'button "Pay {i}"') for i in range(3)]
+    b.stopped, b.run = True, no_near
+    tab = await b.tab("t1")
+    # It counted only these 3 lines before its time ran out, so there are more.
+    assert (await b.read_page(tab, lambda url: None)).endswith(
+        '[cut after 3 of 3+ lines. To see more, use find("…") for a control, or get_text for the text]'
+    )
+    assert (await b.read_page(tab, lambda url: None, "pay 1")).splitlines() == [
+        'r4 button "Pay 1"',
+        "[only the first 3 lines of the page were searched. To look further, read one section with read_page(ref=…)]",
+    ]
+    b.stopped = False
+    assert "searched" not in await b.read_page(tab, lambda url: None, "pay 1")
+
+
+async def test_a_section_that_was_rendered_again_is_found_again():
+    url = "https://shop.example.com/"
+    b = FakeBrowser([ctx("a", url)])
+    await ids(b)
+    key = b.refs.add(Ref("t1", "a", "old", 'aside "Filters"', url, b._session))
+    b.pages["a"] = [
+        Item(0, 'aside "Filters"', "a", "f2", 'aside "Filters"', size=1),
+        Item(1, 'checkbox "Blue"', "a", "n"),
+    ]
+    walk = b._walk
+
+    async def stale_first(context, root=None, count_to=0, max_items=600, budget=300):
+        if root == {"sharedId": "old"}:
+            raise BiDiError("no such node", "")
+        return await walk(context, root, count_to)
+
+    b._walk = stale_first
+    out = await b.read_page(await b.tab("t1"), lambda url: None, key=key)
+    assert out.splitlines()[:2] == [f'({key} was found again as aside "Filters")', 'r2 aside "Filters"']
+
+
+def allow_all(url):
+    return None
+
+
+class TextBrowser(FakeBrowser):
+    """GET_TEXT_JS over self.text, or over self.texts[sharedId] for an element."""
+
+    text, texts = "", {}
+
+    async def run(self, context, fn, max_chars, offset, el, timeout=15):
+        text = self.texts.get(el["sharedId"]) if el else self.text
+        if text == "hidden":
+            return text
+        end = min(offset + max_chars, len(text or ""))
+        return None if text is None else ["Shop", len(text), text[offset:end], end]
+
+
+async def test_get_text_says_how_to_read_on():
+    b = TextBrowser([ctx("a", "https://shop.example.com/")])
+    await ids(b)
+    tab = await b.tab("t1")
+    b.text = "a" * 250
+    more = "\n[more: get_text(offset=100); 250 characters in all]"
+    assert await b.get_text(tab, allow_all, 100) == ("Shop", "a" * 100 + more)
+    assert (await b.get_text(tab, allow_all, 100, 200))[1] == "a" * 50  # the end, no note
+    assert (await b.get_text(tab, allow_all, 100, 300))[1] == "[no text past offset 300; the text has 250 characters]"
+    b.text = ""
+    assert (await b.get_text(tab, allow_all, 100))[1] == "[no text]"
+
+
+async def test_get_text_of_a_ref():
+    url = "https://shop.example.com/"
+    b = TextBrowser([ctx("a", url)])
+    await ids(b)
+    tab = await b.tab("t1")
+    key = b.refs.add(Ref("t1", "a", "rv", 'region "Reviews"', url, b._session))
+    b.texts = {"rv": "Great mug. " * 20}
+    _, text = await b.get_text(tab, allow_all, 100, 100, key)
+    assert text.endswith(f"\n[more: get_text(ref={key}, offset=200); 220 characters in all]")
+    b.texts = {"rv": None}  # gone from the page
+    with pytest.raises(BrowserError, match="stale"):
+        await b.get_text(tab, allow_all, 100, 0, key)
+    b.texts = {"rv": "hidden"}  # its innerText would be all of its text, shown or not
+    with pytest.raises(BrowserError, match="no longer visible"):
+        await b.get_text(tab, allow_all, 100, 0, key)
+
+
+async def test_a_ref_in_a_frame_whose_site_is_no_longer_allowed_is_not_read():
+    url = "https://shop.example.com/"
+    b = TextBrowser([ctx("a", url)])
+    await ids(b)
+    tab = await b.tab("t1")
+    # Read while reviews.example.net was allowed; then it was removed, or its grant ran out.
+    b.contexts.append(ctx("f", "https://reviews.example.net/widget"))
+    key = b.refs.add(Ref("t1", "f", "rv", 'region "Reviews"', url, b._session))
+    b.pages["f"] = [Item(0, 'region "Reviews"', "f", "rv", 'region "Reviews"', size=1), Item(1, '"Great mug"', "f")]
+    b.texts = {"rv": "Great mug."}
+    ran = []
+
+    async def walk(*args, **kwargs):
+        ran.append("walker")
+
+    async def run(*args, **kwargs):
+        ran.append("GET_TEXT_JS")
+
+    b._walk, b.run = walk, run
+    blocked = {"https://reviews.example.net/widget": "reviews.example.net not allowlisted"}.get
+    msg = f"Ref {key} is in a frame that can't be read: reviews.example.net not allowlisted"
+    with pytest.raises(BrowserError, match=msg):
+        await b.read_page(tab, blocked, key=key)
+    with pytest.raises(BrowserError, match=msg):
+        await b.get_text(tab, blocked, 100, 0, key)
+    assert ran == []
+    # While it's allowed, the frame is read as before.
+    del b._walk, b.run
+    assert await b.read_page(tab, allow_all, key=key) == 'r2 region "Reviews"\n  "Great mug"'
+    assert (await b.get_text(tab, allow_all, 100, 0, key))[1] == "Great mug."
 
 
 class BadgeBrowser(FakeBrowser):
