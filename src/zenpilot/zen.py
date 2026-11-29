@@ -253,8 +253,8 @@ def launch(
     ensure_prefs(path, [SAFE_PREF, DIALOG_PREF, *(prefs or [])])
     if pid := holder(path):
         question = (
-            f"Zen is open on profile \u201c{name}\u201d without remote debugging, so Claude can't use it. "
-            "Quit and reopen Zen with remote debugging? "
+            f"Restart Zen so Claude can use it?\n\nZen is open on profile \u201c{name}\u201d without remote control. "
+            "It will quit and reopen. "
             + ("Your tabs will be restored." if MAC else "Tabs you opened in the last few seconds may not come back.")
         )
         if not (confirm_relaunch and confirm_relaunch(question)):

@@ -712,3 +712,53 @@ async def test_stop_still_works_after_the_page_calls_document_open(site):
             await b.close_tab(tab)
     finally:
         await b.close()
+
+
+async def test_the_badge_says_needs_you_while_a_site_popup_is_open(site, monkeypatch, tmp_path):
+    """A site popup (faked) puts Needs you on Claude's tab, and a missed one says so until the next call."""
+    import anyio
+
+    from zenpilot import safety, server
+    from zenpilot.browser import Browser
+    from zenpilot.safety import Config
+
+    cfg = Config(["localhost"], False, False, PORT, tmp_path / "audit.jsonl", auto_launch=False, prompts=True)
+    cfg.report_dir = tmp_path / "reports"
+    monkeypatch.setattr(safety, "STATE_DIR", tmp_path / "state")
+    monkeypatch.setattr(server, "load_config", lambda: cfg)
+    monkeypatch.setattr(server, "_declined", {})
+    monkeypatch.setattr(server.dialogs, "available", lambda: True)
+    b = Browser()
+    monkeypatch.setattr(server, "browser", b)
+    ctx = None
+
+    async def badge():
+        return await b._sandboxed(
+            ctx, "() => [globalThis.zenpilotBadge?.state ?? null, globalThis.zenpilotBadge?.text.textContent]"
+        )
+
+    seen = []
+
+    def popup(message, buttons, default, cancel=None):  # runs in a thread, like the real one
+        seen.append(anyio.from_thread.run(badge))
+        return None  # it timed out
+
+    monkeypatch.setattr(server.dialogs, "ask", popup)
+    tab = None
+    try:
+        tab = re.search(r"t\d+", await server.new_tab(url=f"{site}/index.html")).group(0)
+        async with b.session(PORT):
+            ctx = (await b.tab(tab))["context"]
+        blocked = site.replace("localhost", "127.0.0.1")
+        with pytest.raises(server.ToolError, match="Nobody answered"):
+            await server.navigate(url=f"{blocked}/index.html", tab_id=tab)
+        assert seen == [["needs", "Let Claude use 127.0.0.1? Answer the zenpilot popup."]]
+        async with b.session(PORT):
+            assert await badge() == ["needs", "You missed a question. Claude will ask again."]
+        await server.get_text(tab_id=tab)
+        async with b.session(PORT):
+            assert (await badge())[0] == "on"
+    finally:
+        if tab:
+            await server.close_tab(tab_id=tab)
+        await b.close()

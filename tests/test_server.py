@@ -64,6 +64,9 @@ class FakeBrowser:
         self.marked = self.badge_tab = context
         self.actions = [*getattr(self, "actions", []), action]
 
+    async def show_needs(self, text):
+        self.needs = [*getattr(self, "needs", []), text]
+
     async def hold_while_paused(self, seconds):
         self.held = seconds
         return not self.paused
@@ -127,8 +130,11 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(server, "browser", FakeBrowser())
     monkeypatch.setattr(server, "_declined", {})
     monkeypatch.setattr(server, "_stop_told", False)
+    monkeypatch.setattr(server, "_missed", False)
+    monkeypatch.setattr(server, "_doing", "")
     answers = []
-    monkeypatch.setattr(server.dialogs, "ask", lambda message, buttons, default: answers.pop(0))
+    monkeypatch.setattr(server.dialogs, "ask", lambda message, buttons, default, cancel=None: answers.pop(0))
+    monkeypatch.setattr(server.dialogs, "available", lambda: True)
     return config, answers
 
 
@@ -172,6 +178,10 @@ async def test_dialog_timeout_says_nobody_answered(env):
     answers.append(None)
     with pytest.raises(server.ToolError, match="Nobody answered the dialog asking to allow 'idp.example.net'"):
         await server.navigate(url="https://ok.com/login")
+    question = "Let Claude use idp.example.net? Answer the zenpilot popup."
+    assert server.browser.needs == [question, "You missed a question. Claude will ask again."]
+    await server.list_tabs()  # the badge says so until the next call
+    assert server.browser.needs[2:] == [None]
 
 
 async def test_stop_refuses_once_then_asks_to_continue(env):
@@ -183,9 +193,10 @@ async def test_stop_refuses_once_then_asks_to_continue(env):
     answers.append("Keep Stopped")
     with pytest.raises(server.ToolError, match="pressed Stop"):
         await server.click(ref="r1")
-    answers.append("Let It Continue")
+    answers.append("Continue")
     assert await server.click(ref="r1") == "Clicked r1."
     assert server.browser.stopped is False and server.browser.marked == "c1"
+    assert server._doing == "Clicking \u201cApply\u201d"  # for "You pressed Stop while Claude was clicking…"
 
 
 async def test_pause_holds_actions_but_not_reading(env):
@@ -270,7 +281,7 @@ async def test_every_call_waiting_out_a_pause_is_refused_when_the_user_stops(env
         with pytest.raises(server.ToolError, match="pressed Stop"):
             await call
     assert answers == []
-    answers.append("Let It Continue")  # the next call asks
+    answers.append("Continue")  # the next call asks
     assert await server.click(ref="r1") == "Clicked r1."
 
 
