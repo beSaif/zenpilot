@@ -702,3 +702,59 @@ async def test_a_ref_screenshot_of_a_gone_element_is_refused(box, message):
     with pytest.raises(BrowserError, match=message):
         await b.screenshot(await b.tab("t1"), key)
     assert b.calls == []
+
+
+class HistoryBrowser(FakeBrowser):
+    """Records history calls, answers readyState polls from self.states, and fails traverseHistory with error."""
+
+    def __init__(self, contexts, error=None, states=("complete",)):
+        super().__init__(contexts)
+        self.error, self.states, self.calls = error, list(states), []
+
+    async def call(self, method, params=None, timeout=30):
+        if method == "browsingContext.getTree":
+            return await super().call(method, params, timeout)
+        self.calls.append((method, params))
+        if method == "script.callFunction":
+            state = self.states.pop(0) if len(self.states) > 1 else self.states[0]
+            if isinstance(state, Exception):
+                raise state
+            return {"type": "success", "result": {"type": "string", "value": state}}
+        if self.error:
+            raise BiDiError(*self.error)
+        return {}
+
+
+async def test_back_and_forward_step_through_history_and_wait_for_the_load():
+    b = HistoryBrowser([ctx("a", "https://ok.com/one")], states=[BiDiError("no such frame", ""), "loading", "complete"])
+    tab = await b.tab("t1")
+    b.refs.add(Ref("t1", "a", "n1"))
+    assert await b.go(tab, "back") == ("https://ok.com/one", False)
+    assert b.calls[0] == ("browsingContext.traverseHistory", {"context": "a", "delta": -1})
+    assert len(b.calls) == 4  # polled readyState until the page loaded, past the switch between documents
+    assert b.refs.get("r1") is None and b._last_used == "t1"
+    b.calls.clear()
+    await b.go(tab, "forward")
+    assert b.calls[0] == ("browsingContext.traverseHistory", {"context": "a", "delta": 1})
+
+
+async def test_reload_waits_for_the_load_itself():
+    b = HistoryBrowser([ctx("a", "https://ok.com/one")])
+    assert await b.go(await b.tab("t1"), "reload") == ("https://ok.com/one", False)
+    assert b.calls == [("browsingContext.reload", {"context": "a", "wait": "complete"})]
+
+
+async def test_going_back_with_no_history_is_explained():
+    b = HistoryBrowser([ctx("a", "https://ok.com/one")], error=("no such history entry", "delta -1"))
+    with pytest.raises(BrowserError, match="There's no page to go back to in t1"):
+        await b.go(await b.tab("t1"), "back")
+
+
+async def test_a_page_still_loading_after_the_step_is_reported():
+    b = HistoryBrowser([ctx("a", "https://ok.com/one")], states=["loading"])
+    tab = await b.tab("t1")
+    assert await b._loaded("a", timeout=0.05) is False
+    b._dialogs["a"] = confirm("a", "Leave?")  # an alert while loading holds the load: don't wait for it
+    b.calls.clear()
+    assert await b.go(tab, "back") == ("https://ok.com/one", True)
+    assert [m for m, _ in b.calls] == ["browsingContext.traverseHistory"]
