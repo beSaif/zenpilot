@@ -1,5 +1,7 @@
 """Config, site allowlist, untrusted-content marking and the audit log."""
 
+import difflib
+import ipaddress
 import json
 import os
 import re
@@ -20,7 +22,8 @@ DEFAULT_CONFIG = """\
 # Sites zenpilot may read or act on. "example.com" also covers its subdomains.
 allowlist = ["localhost", "127.0.0.1"]
 
-# true disables click, type, navigate, new_tab and close_tab.
+# true lets Claude look but not act: clicking, typing, navigating and other
+# actions are blocked.
 read_only = false
 
 # DANGER: true ignores the allowlist and lets zenpilot read and act on any http(s)
@@ -31,23 +34,24 @@ dangerously_allow_all_sites = false
 # `zenpilot setup`); "zenpilot" is a dedicated, logged-out profile.
 # profile = "zenpilot"
 
-# Port Zen listens on (--remote-debugging-port).
+# Port Zen's remote control listens on.
 port = 9222
 
 # Start Zen on the profile when a tool needs it and nothing listens on the port.
 auto_launch = true
 
-# Ask in a macOS dialog before allowing a blocked site or reopening Zen.
-# false: blocked sites just fail, and Zen must be started by hand.
+# Show a popup before allowing a blocked site or reopening Zen, and to pick a
+# profile on first use. false: blocked sites just fail, Zen must be started by
+# hand, and the "zenpilot" profile is used.
 prompts = true
 
 # Every tool call is appended here as one JSON line. Typed text is never logged,
 # only its length. `zenpilot log` prints it as a timeline.
-audit_log = "~/.local/state/zenpilot/audit.jsonl"
+# audit_log = "~/.local/state/zenpilot/audit.jsonl"
 
 # A session with failed or slow tool calls, or things Claude couldn't do, leaves a report
 # here. `zenpilot report --issue` turns the latest into a GitHub issue.
-report_dir = "~/.local/state/zenpilot/reports"
+# report_dir = "~/.local/state/zenpilot/reports"
 
 # true leaves ?query and #fragment out of URLs in the audit log. They can hold
 # search terms, composed post text and session tokens.
@@ -83,37 +87,89 @@ class Config:
     profile: str | None = None  # None: not chosen yet
     auto_launch: bool = True
     prompts: bool = True
-    report_dir: Path = Path("~/.local/state/zenpilot/reports").expanduser()
+    report_dir: Path = field(default_factory=lambda: STATE_DIR / "reports")
     audit_redact_urls: bool = False
     upload_dirs: list[Path] = field(default_factory=list)
     allow_request_mocking: bool = False
+    warnings: list[str] = field(default_factory=list)  # unknown settings; the CLI shows them, the server doesn't
 
 
-def load_config(path: Path = CONFIG_PATH) -> Config:
+# Every setting and its kind, for checking the file and for `zenpilot config set`.
+SETTINGS = {
+    "allowlist": "list",
+    "read_only": "bool",
+    "dangerously_allow_all_sites": "bool",
+    "profile": "text",
+    "port": "port",
+    "auto_launch": "bool",
+    "prompts": "bool",
+    "audit_log": "text",
+    "report_dir": "text",
+    "audit_redact_urls": "bool",
+    "upload_dirs": "list",
+    "allow_request_mocking": "bool",
+}
+
+
+def defaults() -> dict:
+    """The value of each setting the file leaves out. profile has none until it's chosen."""
+    # Under STATE_DIR rather than in DEFAULT_CONFIG, so ZENPILOT_STATE moves them too.
+    paths = {"audit_log": str(STATE_DIR / "audit.jsonl"), "report_dir": str(STATE_DIR / "reports")}
+    return tomllib.loads(DEFAULT_CONFIG) | paths
+
+
+def check_value(key: str, value) -> None:
+    """Raise ValueError unless value has the right type for the setting."""
+    kind, got = SETTINGS[key], json.dumps(value)
+    if kind == "bool" and not isinstance(value, bool):
+        raise ValueError(f"{key} must be true or false (got {got})")
+    if kind == "port" and (type(value) is not int or not 1 <= value <= 65535):
+        raise ValueError(f"{key} must be a number from 1 to 65535 (got {got})")
+    if kind == "text" and not isinstance(value, str):
+        raise ValueError(f"{key} must be text in quotes, like {json.dumps(str(value))} (got {got})")
+    if kind == "list" and (not isinstance(value, list) or not all(isinstance(v, str) for v in value)):
+        what = "sites" if key == "allowlist" else "folders"
+        raise ValueError(f'{key} must be a list of {what} in quotes, like ["a", "b"] (got {got})')
+
+
+def unknown_setting(key: str) -> str:
+    close = difflib.get_close_matches(key, SETTINGS, n=1)
+    return f"unknown setting '{key}'" + (f" (did you mean '{close[0]}'?)" if close else "")
+
+
+def read_settings(path: Path = CONFIG_PATH) -> dict:
+    """The settings as the file has them, after writing the default file if there's none."""
     if not path.exists():
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(DEFAULT_CONFIG)
-    raw = tomllib.loads(path.read_text())
-    defaults = tomllib.loads(DEFAULT_CONFIG)
-    allowlist = raw.get("allowlist", [])
-    if not isinstance(allowlist, list) or not all(isinstance(d, str) for d in allowlist):
-        raise ValueError(f"{path}: allowlist must be a list of domain strings")
-    upload_dirs = raw.get("upload_dirs", [])
-    if not isinstance(upload_dirs, list) or not all(isinstance(d, str) for d in upload_dirs):
-        raise ValueError(f"{path}: upload_dirs must be a list of folder paths")
+    try:
+        return tomllib.loads(path.read_text())
+    except tomllib.TOMLDecodeError as e:
+        raise ValueError(f"{path}: {e}") from None
+
+
+def load_config(path: Path = CONFIG_PATH) -> Config:
+    raw = read_settings(path)
+    for key in SETTINGS.keys() & raw.keys():
+        try:
+            check_value(key, raw[key])
+        except ValueError as e:
+            raise ValueError(f"{path}: {e}") from None
+    v = defaults() | raw
     return Config(
-        allowlist=[normalize_domain(d) for d in allowlist if d.strip()],
-        read_only=bool(raw.get("read_only", False)),
-        allow_all_sites=raw.get("dangerously_allow_all_sites", False) is True,
-        port=int(raw.get("port", defaults["port"])),
-        audit_log=Path(raw.get("audit_log", defaults["audit_log"])).expanduser(),
-        profile=str(raw["profile"]) if "profile" in raw else None,
-        auto_launch=raw.get("auto_launch", defaults["auto_launch"]) is True,
-        prompts=raw.get("prompts", defaults["prompts"]) is True,
-        report_dir=Path(raw.get("report_dir", defaults["report_dir"])).expanduser(),
-        audit_redact_urls=raw.get("audit_redact_urls", False) is True,
-        upload_dirs=[Path(d).expanduser().resolve() for d in upload_dirs if d.strip()],
-        allow_request_mocking=raw.get("allow_request_mocking", False) is True,
+        allowlist=[normalize_domain(d) for d in v["allowlist"] if d.strip()],
+        read_only=v["read_only"],
+        allow_all_sites=v["dangerously_allow_all_sites"],
+        port=v["port"],
+        audit_log=Path(v["audit_log"]).expanduser(),
+        profile=raw.get("profile"),
+        auto_launch=v["auto_launch"],
+        prompts=v["prompts"],
+        report_dir=Path(v["report_dir"]).expanduser(),
+        audit_redact_urls=v["audit_redact_urls"],
+        upload_dirs=[Path(d).expanduser().resolve() for d in v["upload_dirs"] if d.strip()],
+        allow_request_mocking=v["allow_request_mocking"],
+        warnings=[unknown_setting(k) for k in raw if k not in SETTINGS],
     )
 
 
@@ -124,9 +180,33 @@ def normalize_domain(d: str) -> str:
     return d.lower().removeprefix("*.").strip(".")
 
 
+_LABEL = r"(?!-)[a-z0-9_-]{1,63}(?<!-)"
+# Two labels at least, so a typo like "github" isn't taken for a site; the last isn't all digits.
+_HOSTNAME = re.compile(rf"(?=.{{1,253}}$)({_LABEL}\.)+(?!\d+$){_LABEL}")
+
+
+def site_name(text: str) -> str | None:
+    """The allowlist entry for a site the user typed (hostname, URL or IP address), or None if it isn't one."""
+    d = normalize_domain(text)
+    try:  # check_url compares against URL hostnames, which leave out an IPv6 address's brackets
+        return str(ipaddress.ip_address(d.removeprefix("[").removesuffix("]")))
+    except ValueError:
+        pass
+    try:  # "github.com/beSaif" or "localhost:3000", without a scheme
+        d = (urlsplit("//" + d).hostname or "").strip(".")
+        d = d if d.isascii() else d.encode("idna").decode()  # Zen gives such hostnames in punycode
+    except (ValueError, UnicodeError):
+        return None
+    return d if d == "localhost" or _HOSTNAME.fullmatch(d) else None
+
+
 def set_config_value(key: str, value, path: Path = CONFIG_PATH) -> None:
-    """Set one top-level key in the config file, keeping its comments."""
-    load_config(path)  # creates the file and validates it
+    """Set one top-level key in the config file, keeping its comments.
+
+    The other settings aren't checked, so `zenpilot config set` can fix a bad one.
+    """
+    check_value(key, value)
+    read_settings(path)  # creates the file, and refuses one that isn't valid TOML
     text = path.read_text()
     line = f"{key} = {json.dumps(value)}"  # JSON strings, lists and bools are valid TOML here
     pattern = re.compile(rf"(?ms)^{re.escape(key)}\s*=\s*(\[.*?\]|[^\n]*)")
