@@ -145,10 +145,56 @@ async def test_actions_report_what_changed_on_the_page():
         Item(1, 'button "Confirm"', "a", "n2", 'button "Confirm"'),
     ]
     out = await b._changes(ref)
-    assert "+ dialog" in out and '+ r2 button "Confirm"' in out and '- "Loading…"' in out
+    assert "+ dialog" in out and '+ in dialog: r2 button "Confirm"' in out and '- "Loading…"' in out
     assert 'button "Pay"' not in out.split("Page changes:")[1]  # unchanged lines are left out
     assert b.refs.get("r2").url == "https://shop.example.com/cart"  # unique, so it can be found again
     assert "didn't change" in await b._changes(ref)  # compared with the latest walk, not read_page's
+
+
+async def changes_after(before: list[Item], after: list[Item]) -> str:
+    b = FakeBrowser([ctx("a", "https://shop.example.com/cart")])
+    await ids(b)
+    b.pages["a"] = before
+    await b.read_page(await b.tab("t1"), lambda url: None)
+    b.pages["a"] = after
+    return await b._changes(Ref("t1", "a", ""))
+
+
+async def test_changes_name_the_dialog_or_form_an_added_line_is_in():
+    before = [Item(0, 'button "Delete"', "a", "n1", 'button "Delete"')] * 3
+    after = [
+        *before,
+        Item(0, 'form "Shipping"', "a"),
+        Item(1, 'textbox "Street"', "a", "n2", 'textbox "Street"'),
+        Item(1, "dialog", "a"),  # unnamed: its heading names it, and it wins over the form around it
+        Item(2, 'h2 "Delete this item?"', "a"),
+        Item(2, 'button "OK"', "a", "n3", 'button "OK"'),
+        Item(1, '"Saved"', "a"),  # back in the form
+        Item(0, "form", "a"),  # unnamed, no heading: no prefix
+        Item(1, 'button "Go"', "a", "n4", 'button "Go"'),
+        Item(0, 'alertdialog "' + "x" * 60 + '"', "a"),
+        Item(1, 'button "Close"', "a", "n5", 'button "Close"'),
+    ]
+    out = (await changes_after(before, after)).split("Page changes:\n")[1]
+    assert '+ in form "Shipping": r4 textbox "Street"' in out
+    assert '+ in dialog "Delete this item?": h2 "Delete this item?"' in out
+    assert '+ in dialog "Delete this item?": r5 button "OK"' in out
+    assert '+ in form "Shipping": "Saved"' in out
+    assert '+ r6 button "Go"' in out
+    assert '+ in alertdialog "' + "x" * 40 + '\u2026": r7 button "Close"' in out  # the page names it: capped
+
+
+async def test_many_removed_lines_become_a_count_and_added_ones_are_capped():
+    from zenpilot.browser import MAX_ADDED, MAX_REMOVED
+
+    before = [Item(0, f'"Step one, line {i}"', "a") for i in range(MAX_REMOVED + 5)]
+    after = [Item(0, f'button "Option {i}"', "a", f"n{i}", f'button "Option {i}"') for i in range(MAX_ADDED + 7)]
+    out = await changes_after(before, after)
+    assert f"- [{MAX_REMOVED + 5} lines went away]" in out and "Step one" not in out
+    assert f'button "Option {MAX_ADDED - 1}"' in out and f'button "Option {MAX_ADDED}"' not in out
+    assert "[7 more lines appeared; read_page shows the whole page]" in out
+    few = await changes_after(before[:MAX_REMOVED], [])
+    assert all(f'- "Step one, line {i}"' in few for i in range(MAX_REMOVED))  # few enough to list
 
 
 async def test_find_lists_only_matching_controls_with_usable_refs():

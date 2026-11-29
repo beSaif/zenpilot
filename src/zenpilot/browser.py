@@ -2,6 +2,7 @@
 
 import asyncio
 import base64
+import re
 import time
 from collections import Counter, deque
 from collections.abc import Awaitable, Callable
@@ -67,7 +68,8 @@ CONSOLE_CHARS = 2000  # of one entry's text or URL; pages can log strings of any
 NETWORK_LIMIT = 500  # requests kept per tab
 BODY_BYTES = 1_000_000  # Zen keeps response bodies up to this size for network_request
 SECRET_HEADERS = {"cookie", "set-cookie", "authorization", "proxy-authorization"}  # never kept
-MAX_ADDED, MAX_REMOVED = 15, 8  # lines of page changes shown after an action
+MAX_ADDED, MAX_REMOVED = 30, 8  # lines of page changes shown after an action; more removed ones become a count
+CONTEXT_CHARS = 40  # of the dialog or form name an added line is prefixed with
 DIALOG_CHARS = 1000  # of a dialog's message, which the page chooses
 # Without this, Zen dismisses alert, confirm and prompt dialogs by itself, so clicking "Delete"
 # behind a "Delete this?" confirm silently does nothing. Left open, they're answered with
@@ -387,6 +389,41 @@ def _headers(headers: list[dict] | None) -> list[tuple[str, str]]:
 
 def _site(url: str) -> str:
     return urlsplit(url).hostname or ""
+
+
+def _contexts(items: list[Item]) -> dict[int, str]:
+    """For each item (by index) inside a dialog or a named form, a prefix like 'in dialog "Confirm": '.
+
+    A flat list of changes loses the outline's nesting, and an OK button means little without
+    knowing it's a dialog's. The innermost dialog wins over a form; an unnamed one is named by
+    its first heading. An unnamed form without a heading adds nothing worth the words.
+    """
+    out: dict[int, str] = {}
+    stack: list[tuple[int, str, str]] = []  # (depth, kind, prefix) of the containers around the current item
+    for i, it in enumerate(items):
+        while stack and stack[-1][0] >= it.depth:
+            stack.pop()
+        dialogs = [p for _, kind, p in stack if kind != "form"]
+        if inner := dialogs or [p for _, kind, p in stack if p]:
+            out[i] = inner[-1]
+        kind, _, name = it.line.partition(" ")
+        if kind in ("dialog", "alertdialog", "form") and not it.shared_id:
+            name = name or _heading(items, i)
+            if len(name) > CONTEXT_CHARS + 2:
+                name = name[: CONTEXT_CHARS + 1] + '\u2026"'
+            prefix = f"in {kind} {name}".rstrip() + ": " if name or kind != "form" else ""
+            stack.append((it.depth, kind, prefix))
+    return out
+
+
+def _heading(items: list[Item], i: int) -> str:
+    """The text of the first heading inside the container at items[i], quoted, or ""."""
+    for it in items[i + 1 :]:
+        if it.depth <= items[i].depth:
+            break
+        if re.match(r'h[1-6] "', it.line):
+            return it.line[3:]
+    return ""
 
 
 class Browser:
@@ -1213,11 +1250,11 @@ class Browser:
         mark_unique(items, self.top_context(ref))
         left, now = Counter(old), Counter(it.line for it in items)
         added = []
-        for it in items:
+        for i, it in enumerate(items):
             if left[it.line]:
                 left[it.line] -= 1
             else:
-                added.append(it)
+                added.append(i)
         removed = []
         for line in old:
             if now[line]:
@@ -1227,15 +1264,20 @@ class Browser:
         if not added and not removed:
             return "\nThe page outline didn't change (yet)."
         lines = []
-        for it in added[:MAX_ADDED]:
+        where = _contexts(items)
+        for i in added[:MAX_ADDED]:
+            it, line = items[i], items[i].line
             if it.shared_id:
                 new = Ref(ref.tab, it.context, it.shared_id, it.key or "", url if it.unique else "", self._session)
-                lines.append(f"+ {self.refs.add(new)} {it.line}")
-            else:
-                lines.append(f"+ {it.line}")
-        lines += [f"- {line}" for line in removed[:MAX_REMOVED]]
-        if more := max(0, len(added) - MAX_ADDED) + max(0, len(removed) - MAX_REMOVED):
-            lines.append(f"[{more} more changes; read_page shows the whole page]")
+                line = f"{self.refs.add(new)} {line}"
+            lines.append(f"+ {where.get(i, '')}{line}")
+        if len(added) > MAX_ADDED:
+            lines.append(f"[{len(added) - MAX_ADDED} more lines appeared; read_page shows the whole page]")
+        # A long list of what went away (the old page of a wizard, say) says little; what's new matters.
+        if len(removed) > MAX_REMOVED:
+            lines.append(f"- [{len(removed)} lines went away]")
+        else:
+            lines += [f"- {line}" for line in removed]
         return "\nPage changes:\n" + untrusted("\n".join(lines), url)
 
     async def click(self, key: str) -> str:
