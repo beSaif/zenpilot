@@ -1,6 +1,8 @@
 # Settings
 
-They live in `~/.config/zenpilot/config.toml`, and changes apply right away.
+They live in `~/.config/zenpilot/config.toml`, and changes apply right away. Change one with
+`zenpilot config set read_only true`, or open the file with `zenpilot config edit`, which
+checks it when you're done. On and off are `true` and `false`, without quotes.
 
 ```toml
 allowlist = ["localhost", "127.0.0.1"]   # "example.com" covers its subdomains too
