@@ -364,7 +364,8 @@ def _set(key: str, values: list[str]) -> int:
     else:
         value = values[0]
     check_value(key, value)
-    if (defaults() | read_settings(CONFIG_PATH)).get(key) == value:
+    current = (defaults() | read_settings(CONFIG_PATH)).get(key)
+    if type(current) is type(value) and current == value:  # 1 == True, but `read_only = 1` still needs fixing
         print(f"· {key} was already {json.dumps(value)}")
     else:
         set_config_value(key, value)

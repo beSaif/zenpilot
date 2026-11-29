@@ -296,6 +296,21 @@ def test_config_set_fixes_a_bad_setting(config, monkeypatch, capsys):
     assert load_config(config).read_only is False
 
 
+@pytest.mark.parametrize(
+    "line, argv, fixed",
+    [
+        ("read_only = 1", ["read_only", "true"], "read_only = true"),
+        ("read_only = 0", ["read_only", "false"], "read_only = false"),
+        ("port = true", ["port", "1"], "port = 1"),
+    ],
+)
+def test_config_set_fixes_a_value_of_the_wrong_type(config, monkeypatch, capsys, line, argv, fixed):
+    config.write_text(line + "\n")  # equal in Python (1 == True), but not a valid setting
+    assert zenpilot(monkeypatch, "config", "set", *argv) == 0
+    assert capsys.readouterr().out == f"✓ {fixed}\n"
+    assert config.read_text() == fixed + "\n"
+
+
 def test_config_edit(config, monkeypatch, capsys, tmp_path):
     edits = []
 
