@@ -1385,6 +1385,8 @@ class Browser:
         if cover:
             result += f" Note: its center was covered by <{cover}>, which received the click."
         if button == "right":
+            if self._tab_dialogs(self.top_context(ref)):  # checked here too, so the guard isn't left behind
+                raise BrowserError(DIALOG_OPEN)
             await self.run(ref.context, MENU_GUARD_JS, sandbox="zenpilot")
         try:
             nav = await self._settle(ref, lambda: self._click(ref, BUTTONS[button], double))

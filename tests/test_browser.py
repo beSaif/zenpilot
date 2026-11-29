@@ -774,6 +774,11 @@ async def test_a_right_click_keeps_zens_own_menu_closed_when_the_page_has_none()
     assert (MENU_GUARD_JS, "zenpilot") in b.scripts and (MENU_RESULT_JS, "zenpilot") in b.scripts
     b.answers[MENU_RESULT_JS] = True  # the page opened its own menu
     assert "Zen's menu" not in await b.click(pay, button="right")
+    b._dialogs["a"] = confirm("a", "Leave?")
+    scripts = len(b.scripts)
+    with pytest.raises(BrowserError, match="handle_dialog first"):
+        await b.click(pay, button="right")
+    assert b.scripts[scripts:] == [(PREPARE_JS, None)]  # no guard left listening
 
 
 async def test_drag_moves_the_mouse_in_steps_from_one_ref_to_the_other():
