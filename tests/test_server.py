@@ -958,7 +958,7 @@ async def test_navigate_back_from_a_blocked_tab_asks_first(env):
 
 
 async def test_press_key_points_browser_shortcuts_to_navigate():
-    tools = {t.name: t for t in await server.mcp.list_tools()}
+    tools = {t.name: t for t in await server.mcp.all_tools()}  # list_tools would read the config
     assert "navigate('back')" in tools["press_key"].description
     assert "'back', 'forward' or 'reload'" in tools["navigate"].description
 
