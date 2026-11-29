@@ -1041,3 +1041,92 @@ async def test_scroll_that_navigates_reports_it_instead_of_page_changes(site, co
             assert "Page changes" not in out, out
             assert f"page2.html?from={which}" in out, out
             await s.ok("navigate", url=f"{site}/scroll-nav.html")
+
+
+def any_ref(outline: str, name: str) -> str:
+    m = re.search(rf"(r\d+) \S+ \"{re.escape(name)}\"", outline)
+    assert m, f'no "{name}" in:\n{outline}'
+    return m.group(1)
+
+
+async def test_drag_a_card_between_columns_and_a_slider(site, config):
+    async with zenpilot(config) as s, fixture_tab(s, f"{site}/extras.html"):
+        page = await s.ok("read_page")
+        # draggable="true": HTML drag and drop, which Zen doesn't finish for a mouse drag.
+        moved = await s.ok("drag", from_ref=ref(page, "button", "Write report"), to_ref=any_ref(page, "Done column"))
+        assert "with HTML drag and drop events from zenpilot's own script" in moved, moved
+        assert "drop:card" in await page_log(s)
+        # A slider that follows pointer events: a plain mouse drag.
+        page = await s.ok("read_page")
+        slid = await s.ok("drag", from_ref=ref(page, "slider", "Volume"), to_ref=ref(page, "button", "Slider end"))
+        assert "with the mouse" in slid, slid
+        assert "slider:100" in await page_log(s)
+
+
+async def test_double_right_and_middle_clicks(site, config):
+    async with zenpilot(config) as s, fixture_tab(s, f"{site}/extras.html"):
+        page = await s.ok("read_page")
+        assert "Double-clicked" in await s.ok("click", ref=ref(page, "button", "Double me"), double=True)
+        right = await s.ok("click", ref=ref(page, "button", "Right me"), button="right")
+        assert "Zen's menu was kept closed" in right, right
+        own = await s.ok("click", ref=ref(page, "button", "Own menu"), button="right")
+        assert "Zen's menu" not in own
+        assert "Middle-clicked" in await s.ok("click", ref=ref(page, "button", "Middle me"), button="middle")
+        log = await page_log(s)
+        for line in ["dblclick:true", "contextmenu:true:2", "own menu", "auxclick:1"]:
+            assert line in log, log
+
+
+async def test_a_download_is_reported_not_called_unchanged(site, config):
+    async with zenpilot(config) as s, fixture_tab(s, f"{site}/extras.html"):
+        page = await s.ok("read_page")
+        # Saved in the test profile's Downloads folder; zenpilot never reads or moves it.
+        out = await s.ok("click", ref=ref(page, "link", "Download file"))
+        assert re.search(r"Download finished: “zenpilot-test-download(\(\d+\))?\.txt” \(in your Downloads", out), out
+        assert "didn't change" not in out
+
+
+async def test_disabled_tools_are_hidden_from_the_list(site, config):
+    async with zenpilot(config) as s:
+        names = {t.name for t in (await s.client.list_tools()).tools}
+        assert "click" in names and "drag" in names and "upload" not in names and "network_route" not in names
+        config(read_only=True)
+        await s.ok("list_tabs")  # the next call notices the change and tells the client
+        names = {t.name for t in (await s.client.list_tools()).tools}
+        assert "click" not in names and "read_page" in names
+        assert "read_only = false" in await s.err("click", ref="r1")  # still explained when called
+        config(read_only=False)
+
+
+async def test_a_middle_click_never_pastes_the_users_selection(site, config):
+    async with zenpilot(config) as s, fixture_tab(s, f"{site}/extras.html"):
+        page = await s.ok("read_page")
+        await s.ok("click", ref=ref(page, "button", "SECRETWORD"), double=True)  # selects the word, as a user might
+        refused = await s.err("click", ref=ref(page, "textbox", "Box"), button="middle")
+        assert "Middle clicks aren't allowed on text fields" in refused, refused
+        # Not editable when checked, editable by the time the click lands: the paste guard catches it.
+        await s.ok("click", ref=ref(page, "button", "Turns editable"), button="middle")
+        assert (await page_log(s)).count("SECRETWORD") == 1
+        assert "SECRETWORD" not in re.search(r".*textbox \"Box\".*", await s.ok("read_page")).group(0)
+
+
+async def test_guards_dont_outlast_a_click_that_opens_a_dialog(site, config):
+    async with zenpilot(config) as s, fixture_tab(s, f"{site}/extras.html"):
+        page = await s.ok("read_page")
+        for name, button in [("Middle alerts", "middle"), ("Right alerts", "right")]:
+            assert "opened a dialog (alert)" in await s.ok("click", ref=ref(page, "button", name), button=button)
+            await s.ok("handle_dialog")
+        await asyncio.sleep(2.5)  # the guards' own timers, which waited for the dialogs
+        await s.ok("click", ref=ref(page, "button", "Check guards"))
+        assert "paste canceled:false menu canceled:false" in await page_log(s)
+
+
+async def test_a_download_a_declined_site_started_isnt_reported_later(site, config):
+    async with zenpilot(config) as s, fixture_tab(s, f"{site}/extras.html"):
+        page = await s.ok("read_page")
+        # To 127.0.0.1, which isn't allowlisted; it starts a download and sends the tab back.
+        await s.call("click", ref=ref(page, "link", "Leave and come back"))
+        await asyncio.sleep(3)
+        page = await s.ok("read_page")
+        out = await s.ok("click", ref=ref(page, "button", "Double me"))
+        assert "DECLINED" not in out and "Download" not in out, out

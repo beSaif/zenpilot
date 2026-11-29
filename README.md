@@ -72,7 +72,7 @@ bottom-left corner says what it's doing. Click its text to see the last few step
 whether to let it continue.
 
 Claude can open, switch and close tabs, go to a URL, read the page, its console errors and its
-network requests with their responses, find a control by name, click, type, pick from dropdowns,
+network requests with their responses, find a control by name, click, drag, type, pick from dropdowns,
 hover, press keys, answer a page's alert, confirm and prompt dialogs, wait for text or a URL,
 scroll, take screenshots and resize a tab's page to check phone and tablet layouts (your window
 keeps its size).
@@ -88,7 +88,7 @@ cookies, passwords or downloads, and it can't run its own JavaScript.
 ## When it gets stuck
 
 zenpilot is far from perfect, and every site is different. When Claude can't do something
-(say, drag and drop), it notes what it tried. zenpilot also notes tool calls that failed or
+(say, draw on a canvas), it notes what it tried. zenpilot also notes tool calls that failed or
 took over 5 seconds. If anything went wrong, a notification at the end of the session points
 you to a report in `~/.local/state/zenpilot/reports/`.
 

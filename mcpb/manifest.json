@@ -119,6 +119,10 @@
       "description": "Click an element by ref (from read_page) with a real mouse event."
     },
     {
+      "name": "drag",
+      "description": "Drag an element (by ref) and drop it on another, e.g. to reorder a list or move a card."
+    },
+    {
       "name": "type",
       "description": "Replace the content of a field (by ref) with text using real key events."
     },

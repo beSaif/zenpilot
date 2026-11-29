@@ -2,11 +2,14 @@
 
 import asyncio
 import json
+import sys
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 import pytest
+from mcp import Client, StdioServerParameters
+from mcp.types import ToolListChangedNotification
 
 from zenpilot import server
 from zenpilot.browser import Browser, landed
@@ -92,11 +95,16 @@ class FakeBrowser:
     async def ref_url(self, key):
         return "https://ok.com/form"
 
-    async def click(self, key):
+    async def click(self, key, double=False, button="left"):
+        self.clicked = (key, double, button)
         if getattr(self, "click_lands", False):  # like _settle after a navigation
             landed.set({"id": "t1", "context": "c1"})
             return f"Clicked {key}. Page navigated to {self.landing}."
         return f"Clicked {key}."
+
+    async def drag(self, from_key, to_key):
+        self.dragged = (from_key, to_key)
+        return f"Dragged {from_key} to {to_key} with the mouse."
 
     async def hover(self, key):
         return f"Hovered {key}."
@@ -863,8 +871,8 @@ async def test_a_parallel_call_neither_loses_nor_gets_a_clicks_outline(env):
     real_click, real_tabs = server.browser.click, server.browser.tabs
     clicked, listing = asyncio.Event(), asyncio.Event()
 
-    async def click(key):
-        out = await real_click(key)  # the page has loaded
+    async def click(key, *args):
+        out = await real_click(key, *args)  # the page has loaded
         clicked.set()
         await listing.wait()  # list_tabs starts while the click is still running...
         return out
@@ -953,3 +961,164 @@ async def test_press_key_points_browser_shortcuts_to_navigate():
     tools = {t.name: t for t in await server.mcp.list_tools()}
     assert "navigate('back')" in tools["press_key"].description
     assert "'back', 'forward' or 'reload'" in tools["navigate"].description
+
+
+async def test_click_passes_double_and_button_on(env):
+    await server.click(ref="r1")
+    assert server.browser.clicked == ("r1", False, "left")
+    # Through MCP, as a client calls it.
+    await server.mcp.call_tool("click", {"ref": "r1", "double": True, "button": "right"})
+    assert server.browser.clicked == ("r1", True, "right")
+
+
+async def test_drag_checks_both_refs_sites_and_says_what_it_drags(env):
+    config, _ = env
+    assert await server.drag(from_ref="r1", to_ref="r2") == "Dragged r1 to r2 with the mouse."
+    assert server.browser.actions[-2:] == ["Dragging “Apply”", "Dragged “Apply”"]
+    assert records(config)[-1]["tool"] == "drag" and records(config)[-1]["ok"]
+    assert records(config)[-1]["params"]["from_element"] == 'button "Apply"'  # r2's isn't known
+    config.prompts = False
+    server.browser.ref_url = lambda key: _async("https://mail.example.com/" if key == "r2" else "https://ok.com/")
+    del server.browser.dragged
+    with pytest.raises(server.ToolError, match="mail.example.com"):
+        await server.drag(from_ref="r1", to_ref="r2")
+    assert not hasattr(server.browser, "dragged")
+    config.read_only = True
+    with pytest.raises(server.ToolError, match="read-only"):
+        await server.drag(from_ref="r1", to_ref="r2")
+
+
+async def test_drag_refuses_refs_from_another_tab_than_tab_id(env):
+    server.browser.ref = lambda key: type("R", (), {"tab": "t1"})()
+    with pytest.raises(server.ToolError, match="aren't both in t2"):
+        await server.drag(from_ref="r1", to_ref="r2", tab_id="t2")
+    assert await server.drag(from_ref="r1", to_ref="r2", tab_id="t1") == "Dragged r1 to r2 with the mouse."
+
+
+async def listed():
+    return {t.name for t in await server.mcp.list_tools()}
+
+
+async def test_tools_the_config_turns_off_are_left_out_of_the_list(env):
+    config, _ = env
+    everything = {t.name for t in await server.mcp.all_tools()}
+    assert everything - await listed() == {"network_route", "network_unroute", "upload"}
+    config.allow_request_mocking, config.upload_dirs = True, [Path("/tmp")]
+    assert await listed() == everything
+    config.read_only = True
+    reading = await listed()
+    assert reading == everything - server.MUTATING
+    assert {"read_page", "screenshot", "resize_window", "report_limitation"} <= reading
+    assert {"click", "drag", "type", "navigate", "upload", "network_route"} & reading == set()
+
+
+async def test_a_hidden_tool_still_explains_itself_when_called(env):
+    config, _ = env
+    config.read_only = True
+    with pytest.raises(server.ToolError) as e:
+        await server.mcp.call_tool("click", {"ref": "r1"})
+    assert str(e.value).endswith(server.READ_ONLY)
+    assert "read_only = false" in server.READ_ONLY and "reading tools still work" in server.READ_ONLY
+
+
+async def test_the_tool_list_is_said_to_change_when_the_config_does(env, monkeypatch):
+    config, _ = env
+    monkeypatch.setattr(server, "_listed", None)
+    sent, published = [], []
+
+    class Session:
+        async def send_tool_list_changed(self):
+            sent.append(True)
+
+    ctx = type("Ctx", (), {"method": "tools/call", "session": Session()})()
+
+    async def call_next(ctx):
+        return "result"
+
+    async def publish(event):
+        published.append(event)
+
+    monkeypatch.setattr(server._bus, "publish", publish)
+    assert await server._tell_tool_changes(ctx, call_next) == "result"
+    assert sent == []  # the client hasn't listed the tools yet
+    await listed()
+    await server._tell_tool_changes(ctx, call_next)
+    assert sent == []  # nothing changed
+    config.read_only = True
+    await server._tell_tool_changes(ctx, call_next)
+    await server._tell_tool_changes(ctx, call_next)
+    assert sent == [True] and len(published) == 1  # once per change
+
+
+async def test_over_stdio_the_list_changes_with_the_config_and_the_client_is_told(tmp_path):
+    """The real server over stdio, as Claude starts it. No tool here needs Zen."""
+    path = tmp_path / "config.toml"
+
+    def write(read_only):
+        path.write_text(
+            f"read_only = {'true' if read_only else 'false'}\nauto_launch = false\nprompts = false\n"
+            f'audit_log = "{tmp_path / "audit.jsonl"}"\nreport_dir = "{tmp_path / "reports"}"\n'
+        )
+
+    write(read_only=False)
+    serve = "import anyio; from zenpilot.server import serve; anyio.run(serve)"
+    env = {"ZENPILOT_CONFIG": str(path), "ZENPILOT_STATE": str(tmp_path / "state")}
+    params = StdioServerParameters(command=sys.executable, args=["-c", serve], env=env)
+    changed = asyncio.Event()
+
+    async def on_message(message):
+        if isinstance(message, ToolListChangedNotification):
+            changed.set()
+
+    async with Client(params, mode="legacy", message_handler=on_message) as client:
+        assert client.server_capabilities.tools.list_changed
+        names = {t.name for t in (await client.list_tools()).tools}
+        assert "click" in names and "network_route" not in names and "upload" not in names
+        write(read_only=True)
+        await client.call_tool("report_limitation", {"goal": "test", "problem": "none"})
+        await asyncio.wait_for(changed.wait(), 5)
+        names = {t.name for t in (await client.list_tools()).tools}
+        assert "click" not in names and "read_page" in names
+
+
+async def test_zen_errors_and_zenpilot_bugs_say_what_to_do_next(env, monkeypatch):
+    config, _ = env
+
+    async def bidi_fails(key, double=False, button="left"):
+        raise server.BiDiError("unknown error", "x" * 1000)
+
+    monkeypatch.setattr(server.browser, "click", bidi_fails)
+    with pytest.raises(server.ToolError) as e:
+        await server.click(ref="r1")
+    assert str(e.value).startswith("Zen reported an error (unknown error: xxx")
+    assert str(e.value).endswith(server.NEXT_STEP) and len(str(e.value)) < 500  # the message is capped
+    assert records(config)[-1]["error"].startswith("unknown error: xxx")
+
+    async def bug(key, double=False, button="left"):
+        raise KeyError("context")
+
+    monkeypatch.setattr(server.browser, "click", bug)
+    with pytest.raises(server.ToolError, match=r"Something went wrong in zenpilot \(KeyError: 'context'\)\. Call"):
+        await server.click(ref="r1")
+    assert records(config)[-1]["error"] == "KeyError: 'context'"
+
+
+async def test_errors_leave_typed_text_out(env, monkeypatch, capsys):
+    config, _ = env
+
+    async def fails(*args):
+        raise ValueError(f"bad character in {args[1]!r}")
+
+    monkeypatch.setattr(server.browser, "press", fails)
+    with pytest.raises(server.ToolError) as e:
+        await server.press_key(keys="hunter2")
+    assert "hunter2" not in str(e.value) and "(ValueError)" in str(e.value)
+    assert "hunter2" not in config.audit_log.read_text() and "hunter2" not in capsys.readouterr().err
+
+    async def bidi_fails(*args):
+        raise server.BiDiError("invalid argument", "can't type 'hunter2'")
+
+    monkeypatch.setattr(server.browser, "press", bidi_fails)
+    with pytest.raises(server.ToolError, match=r"Zen reported an error \(invalid argument\)\."):
+        await server.press_key(keys="hunter2")
+    assert "hunter2" not in config.audit_log.read_text()

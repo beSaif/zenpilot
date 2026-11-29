@@ -12,7 +12,8 @@ from contextvars import ContextVar
 from dataclasses import replace
 from http.client import responses
 from importlib.resources import files
-from urllib.parse import urlsplit
+from pathlib import PurePosixPath
+from urllib.parse import unquote, urlsplit
 
 import websockets
 
@@ -82,6 +83,15 @@ SECRET_HEADERS = {"cookie", "set-cookie", "authorization", "proxy-authorization"
 MAX_ADDED, MAX_REMOVED = 30, 8  # lines of page changes shown after an action; more removed ones become a count
 CONTEXT_CHARS = 40  # of the dialog or form name an added line is prefixed with
 DIALOG_CHARS = 1000  # of a dialog's message, which the page chooses
+DOWNLOAD_CHARS = 100  # of a download's file name, which the site chooses
+DOWNLOAD_LIMIT = 50  # downloads remembered, to report when they finish
+DOWNLOAD_WAIT = 3  # seconds an action waits for a download it started to finish
+BLOCKED_DOWNLOAD = "a file from a site that isn't allowed"  # in place of the name that site chose
+# Firefox 144 added downloadWillBegin and 145 downloadEnd; subscribing to an unknown event fails.
+DOWNLOAD_EVENTS = ["browsingContext.downloadWillBegin", "browsingContext.downloadEnd"]
+BUTTONS = {"left": 0, "middle": 1, "right": 2}
+DRAG_STEPS = 4  # pointer moves between a drag's two ends
+DRAG_STEP_MS = 50  # per move: Firefox fires dragenter and dragover only for moves that take a while
 # Without this, Zen dismisses alert, confirm and prompt dialogs by itself, so clicking "Delete"
 # behind a "Delete this?" confirm silently does nothing. Left open, they're answered with
 # handle_dialog. beforeunload keeps its default (leave the page), so navigating never gets stuck.
@@ -507,6 +517,105 @@ SCROLL_JS_FALLBACK = """(dx, dy, el) => {
   target.scrollBy({left: dx, top: dy, behavior: "instant"});
 }"""
 
+# Run in zenpilot's sandbox around a right click: keeps Zen's own context menu closed when the
+# page shows none of its own, since a native menu would stay open over the user's window.
+MENU_GUARD_JS = """() => {
+  // A guard that a dialog kept MENU_RESULT_JS from removing would keep the user's own menus closed.
+  if (globalThis.zenpilotMenu) removeEventListener("contextmenu", globalThis.zenpilotMenu.handler);
+  const s = globalThis.zenpilotMenu = {own: null};
+  s.handler = (e) => { s.own = e.defaultPrevented; if (!e.defaultPrevented) e.preventDefault(); };
+  // Only for this click's menu, and gone soon even if a dialog keeps MENU_RESULT_JS from running:
+  // page timers wait while a dialog is open, then run once it's answered.
+  addEventListener("contextmenu", s.handler, {once: true});
+  setTimeout(() => removeEventListener("contextmenu", s.handler), 2000);
+}"""
+MENU_RESULT_JS = """() => {
+  const s = globalThis.zenpilotMenu;
+  if (!s) return null;
+  removeEventListener("contextmenu", s.handler);
+  globalThis.zenpilotMenu = null;
+  return s.own;
+}"""
+
+# Run in zenpilot's sandbox before a middle click, which on Linux pastes the text the user last
+# selected in any app (the primary selection) into the editable thing it lands on. Returns true when
+# the element, or what covers its center, is editable or a frame it can't see into: that click is
+# refused. Else it cancels paste events until PASTE_RESULT_JS, in case the page turns editable meanwhile.
+PASTE_GUARD_JS = """(el) => {
+  const r = el.getBoundingClientRect();
+  const at = el.getRootNode().elementFromPoint?.(r.left + r.width / 2, r.top + r.height / 2);
+  const editable = (n) => n && (n.isContentEditable || /^(input|textarea|iframe|frame|object|embed)$/i.test(n.tagName));
+  if (el.ownerDocument.designMode === "on" || editable(el) || editable(at)) return true;
+  if (globalThis.zenpilotPaste) removeEventListener("paste", globalThis.zenpilotPaste, true);
+  const h = globalThis.zenpilotPaste = (e) => { e.preventDefault(); e.stopImmediatePropagation(); };
+  addEventListener("paste", h, true);
+  // Gone soon even if a dialog keeps PASTE_RESULT_JS from running, so the user's own pastes work:
+  // page timers wait while a dialog is open, then run once it's answered.
+  setTimeout(() => {
+    removeEventListener("paste", h, true);
+    if (globalThis.zenpilotPaste === h) globalThis.zenpilotPaste = null;
+  }, 2000);
+  return false;
+}"""
+PASTE_RESULT_JS = """() => {
+  if (globalThis.zenpilotPaste) removeEventListener("paste", globalThis.zenpilotPaste, true);
+  globalThis.zenpilotPaste = null;
+}"""
+MIDDLE_PASTE = "Middle clicks aren't allowed on text fields: they can paste the user's selected text into the page."
+
+# Gets both ends of a drag on screen. Returns [status, how, source x, y, target x, y] with the
+# centers: status "ok", "stale" or "apart" (they don't fit on screen together); how "html" for an
+# element the page made draggable, whose HTML drag and drop Zen doesn't finish for a mouse drag.
+DRAG_VIEW_JS = """(src, dst) => {
+  if (!src.isConnected || !dst.isConnected) return ["stale"];
+  const center = (el) => { const r = el.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; };
+  const shown = (el) => { const [x, y] = center(el); return x >= 0 && y >= 0 && x < innerWidth && y < innerHeight; };
+  src.scrollIntoView({block: "center", inline: "center", behavior: "instant"});
+  if (!shown(dst)) dst.scrollIntoView({block: "nearest", inline: "nearest", behavior: "instant"});
+  if (!shown(src) || !shown(dst)) return ["apart"];
+  let how = "mouse";
+  for (let el = src; el; el = el.parentElement) if (el.getAttribute("draggable") === "true") how = "html";
+  return ["ok", how, ...center(src), ...center(dst)];
+}"""
+
+# Counts the HTML drag events a mouse drag fires, in zenpilot's sandbox so the page can't see or fake it.
+DRAG_PROBE_JS = """() => {
+  const s = globalThis.zenpilotDrag = {dragstart: 0, drop: 0};
+  s.count = (e) => { s[e.type]++; };
+  addEventListener("dragstart", s.count, true);
+  addEventListener("drop", s.count, true);
+}"""
+DRAG_PROBE_RESULT_JS = """() => {
+  const s = globalThis.zenpilotDrag;
+  if (!s) return [0, 0];
+  removeEventListener("dragstart", s.count, true);
+  removeEventListener("drop", s.count, true);
+  globalThis.zenpilotDrag = null;
+  return [s.dragstart, s.drop];
+}"""
+
+# HTML drag and drop as a browser does it, for when a mouse drag doesn't finish it. zenpilot's own
+# fixed script, run in its sandbox so the page can't change it. Returns "dropped", "refused" (the
+# target doesn't take drops), "canceled" (the page's dragstart said no) or "stale".
+DRAG_EVENTS_JS = """(src, dst) => {
+  if (!src.isConnected || !dst.isConnected) return "stale";
+  const data = new DataTransfer();
+  const at = (el) => {
+    const r = el.getBoundingClientRect();
+    return {clientX: r.left + r.width / 2, clientY: r.top + r.height / 2};
+  };
+  const fire = (el, type, pos) => el.dispatchEvent(
+    new DragEvent(type, {bubbles: true, cancelable: true, composed: true, dataTransfer: data, ...pos}));
+  const from = at(src), to = at(dst);
+  if (!fire(src, "dragstart", from)) return "canceled";
+  fire(src, "drag", from);
+  fire(dst, "dragenter", to);
+  const takes = !fire(dst, "dragover", to);  // a drop target cancels dragover
+  fire(dst, takes ? "drop" : "dragleave", to);
+  fire(src, "dragend", to);
+  return takes ? "dropped" : "refused";
+}"""
+
 
 class BrowserError(Exception):
     """A failure with a message written for the model."""
@@ -669,6 +778,13 @@ def _heading(items: list[Item], i: int) -> str:
     return ""
 
 
+def _download_name(name: str | None, url: str = "") -> str:
+    """A download's file name, quoted and cut short: the site chooses it."""
+    name = name or PurePosixPath(unquote(urlsplit(url).path)).name or "a file"
+    name = " ".join(name.split())
+    return "\u201c" + (name if len(name) <= DOWNLOAD_CHARS else name[: DOWNLOAD_CHARS - 1] + "\u2026") + "\u201d"
+
+
 class Browser:
     def __init__(self):
         self._bidi: BiDi | None = None
@@ -713,6 +829,9 @@ class Browser:
         self._collector: str | None = None  # Zen's store of response bodies for this session, if it has one
         self.mocking = False  # allow_request_mocking; set per call
         self._routes: dict[str, tuple[str, str, dict]] = {}  # intercept id -> (tab context, BiDi reply, its params)
+        # download id -> {"context", "name", "status": None/"complete"/"canceled", "told": what was reported}.
+        # zenpilot only reports downloads; it never reads or moves the files.
+        self._downloads: dict[str, dict] = {}
 
     # -- connection -------------------------------------------------------
 
@@ -764,6 +883,9 @@ class Browser:
                     )["collector"]
                 except BiDiError:  # an older Zen: requests are listed, without bodies
                     self._collector = None
+                for event in DOWNLOAD_EVENTS:
+                    with suppress(BiDiError):  # an older Zen: downloads go unreported
+                        await bidi.send("session.subscribe", {"events": [event]})
             except BaseException:
                 await bidi.close()  # don't leave an orphaned session behind
                 raise
@@ -777,6 +899,8 @@ class Browser:
             bidi.on("network.beforeRequestSent", self._on_request)
             bidi.on("network.responseCompleted", self._on_response)
             bidi.on("network.fetchError", self._on_response)
+            bidi.on("browsingContext.downloadWillBegin", self._on_download)
+            bidi.on("browsingContext.downloadEnd", self._on_download)
             self._bidi = bidi
 
     def _new_session(self, port: int) -> None:
@@ -793,6 +917,7 @@ class Browser:
         self._dialogs.clear()
         self._frame_tops.clear()
         self._routes.clear()  # Zen drops a session's intercepts when it ends
+        self._downloads.clear()
         self._session += 1
 
     @property
@@ -877,13 +1002,13 @@ class Browser:
         except TimeoutError:
             raise BrowserTimeout(f"Zen did not answer {method} within {timeout:g}s.") from None
 
-    async def run(self, context: str, fn: str, *args, timeout: float = 15):
-        """Call a JS function in a browsing context and return its unwrapped result."""
+    async def run(self, context: str, fn: str, *args, timeout: float = 15, sandbox: str | None = None):
+        """Call a JS function in a browsing context (or a sandbox in it) and return its unwrapped result."""
         r = await self.call(
             "script.callFunction",
             {
                 "functionDeclaration": fn,
-                "target": {"context": context},
+                "target": {"context": context} | ({"sandbox": sandbox} if sandbox else {}),
                 "arguments": [_arg(a) for a in args],
                 "awaitPromise": True,
                 "resultOwnership": "none",
@@ -1100,6 +1225,63 @@ class Browser:
             )
         else:
             entry["error"] = params.get("errorText") or "failed"
+
+    def _on_download(self, params: dict) -> None:
+        """downloadWillBegin or downloadEnd. Older Zens send no download id, so the navigation or URL stands in."""
+        context, url = params.get("context"), params.get("url") or ""
+        key = params.get("download") or f"{context} {params.get('navigation') or url}"
+        if "status" in params:  # downloadEnd: only for a download that was recorded when it began
+            if (entry := self._downloads.get(key)) is None:
+                return
+        else:
+            # Decided now, while the tab is still on the site that started it: a download from a
+            # site that isn't allowed is never reported, even once the tab is back on an allowed one.
+            # A frame counts only if read_page checked its site and it hasn't navigated since.
+            top = context if context in self._pages else self._frame_tops.get(context)
+            if not top or not self.allowed(self._pages.get(top, "")):
+                return
+            # A new start, also for the same URL again on Zens without download ids; newest last,
+            # so the limit drops the oldest.
+            self._downloads.pop(key, None)
+            entry = self._downloads[key] = {"context": context, "status": None, "told": None}
+        # A link on an allowed page can fetch a file straight from a site that isn't allowed, and the
+        # tab stays on the page. Still say a download started, so Claude doesn't click again, but
+        # nothing that site chose: not the name it suggests, nor the name the file was saved under.
+        if urlsplit(url).scheme in ("http", "https") and not self.allowed(url):
+            entry["name"] = BLOCKED_DOWNLOAD
+        if entry.get("name") != BLOCKED_DOWNLOAD:
+            if "suggestedFilename" in params or "name" not in entry:
+                entry["name"] = _download_name(params.get("suggestedFilename"), url)
+            if path := params.get("filepath"):  # the name it was saved under, e.g. "report(1).csv"; never the folder
+                entry["name"] = _download_name(path.replace("\\", "/").rsplit("/", 1)[-1])
+        if status := params.get("status"):
+            entry["status"] = status
+        if len(self._downloads) > DOWNLOAD_LIMIT:
+            del self._downloads[next(iter(self._downloads))]
+
+    def _in_tab(self, context: str | None, top: str) -> bool:
+        """The context is the tab, or a frame of it whose site read_page checked."""
+        return context == top or self._frame_tops.get(context) == top
+
+    def _download_note(self, top: str) -> str:
+        """What happened to the tab's downloads since the last report, or ""."""
+        if not self.allowed(self._pages.get(top, "")):  # the tab moved on to a site that isn't allowed
+            return ""
+        notes = []
+        for d in self._downloads.values():
+            if not self._in_tab(d["context"], top) or d["told"] == (d["status"] or "started"):
+                continue
+            if d["status"] == "complete":
+                notes.append(f"Download finished: {d['name']} (in your Downloads folder)")
+            elif d["status"] == "canceled":
+                notes.append(f"Download canceled: {d['name']}")
+            else:
+                notes.append(f"Download started: {d['name']} (still downloading)")
+            d["told"] = d["status"] or "started"
+        if not notes:
+            return ""
+        # The site chooses the names. Callers end the sentence with a period, so drop the fence's own.
+        return "Downloads:\n" + untrusted("\n".join(notes), self._pages.get(top, "")).removesuffix(".")
 
     def requests(self, tab: dict, url_pattern: str | None = None, limit: int = 50, clear: bool = False) -> list[dict]:
         """The tab's latest requests, oldest first, optionally only those whose URL contains url_pattern."""
@@ -1745,8 +1927,9 @@ class Browser:
             opened.cancel()
             self._busy_input, self._acted = False, time.monotonic()
 
-    async def _click(self, ref: Ref) -> None:
+    async def _click(self, ref: Ref, button: int = 0, double: bool = False) -> None:
         origin = {"type": "element", "element": {"sharedId": ref.shared_id}}
+        press = [{"type": "pointerDown", "button": button}, {"type": "pointerUp", "button": button}]
         point = await self._click_point(ref)
         self._cleared = cleared = await self._clear_badge(ref, point)
         try:
@@ -1757,11 +1940,8 @@ class Browser:
                         "type": "pointer",
                         "id": "mouse",
                         "parameters": {"pointerType": "mouse"},
-                        "actions": [
-                            {"type": "pointerMove", "x": 0, "y": 0, "origin": origin},
-                            {"type": "pointerDown", "button": 0},
-                            {"type": "pointerUp", "button": 0},
-                        ],
+                        # Two presses in a row at one spot are a double click, as for a person.
+                        "actions": [{"type": "pointerMove", "x": 0, "y": 0, "origin": origin}, *press * (1 + double)],
                     }
                 ],
                 point,
@@ -1821,26 +2001,40 @@ class Browser:
         started = self._bidi.expect("browsingContext.navigationStarted", lambda p: p["context"] == top)
         loaded = self._bidi.expect("browsingContext.load", lambda p: p["context"] == top)
         created = self._bidi.expect("browsingContext.contextCreated", lambda p: p.get("parent") is None)
+        # A download link starts a navigation that never loads, so a download ends the wait too.
+        began = self._bidi.expect("browsingContext.downloadWillBegin", lambda p: self._in_tab(p.get("context"), top))
         try:
             await action()
-            await asyncio.wait({started, created}, timeout=0.4)
+            await asyncio.wait({started, created, began}, timeout=0.4)
             notes = []
             if started.done() and not started.exception():
-                try:
-                    await asyncio.wait_for(loaded, 15)
+                await asyncio.wait({loaded, began}, timeout=15, return_when=asyncio.FIRST_COMPLETED)
+                if loaded.done() and not loaded.exception():
                     notes.append(f"Page navigated to {await self.url_of(top)}")
                     landed.set({"id": ref.tab, "context": top})
-                except TimeoutError:
+                elif not began.done():
                     notes.append("A navigation started and is still loading")
             if created.done() and not created.exception():
                 # The page opened it from zenpilot's action, so it's where the task goes on.
                 tab = self._tab_id(created.result()["context"])
                 self.use(tab)
                 notes.append(f"A new tab {tab} opened; calls without tab_id now go to it")
+            if began.done() and not began.exception():
+                await self._wait_downloads(top)
+            if downloads := self._download_note(top):
+                notes.append(downloads)
             return ". ".join(notes)
         finally:
-            for fut in (started, loaded, created):
+            for fut in (started, loaded, created, began):
                 fut.cancel()
+
+    async def _wait_downloads(self, top: str) -> None:
+        """Give the tab's new downloads a moment to finish, so a small file is reported done."""
+        for _ in range(int(DOWNLOAD_WAIT / 0.1)):
+            new = (d for d in self._downloads.values() if d["told"] is None and d["status"] is None)
+            if not any(self._in_tab(d["context"], top) for d in new):
+                return
+            await asyncio.sleep(0.1)
 
     async def _changes(self, ref: Ref) -> str:
         """What changed in the ref's frame since it was last read, with refs for new controls."""
@@ -1888,15 +2082,120 @@ class Browser:
             lines += [f"- {line}" for line in removed]
         return "\nPage changes:\n" + untrusted("\n".join(lines), url)
 
-    async def click(self, key: str) -> str:
+    async def click(self, key: str, double: bool = False, button: str = "left") -> str:
         ref, (_, _, cover), note = await self._target(key, self._prepare)
-        result = f"Clicked {key}{note}."
-        nav = await self._settle(ref, lambda: self._click(ref))
+        verb = ("double-" if double else "") + ("" if button == "left" else f"{button}-") + "clicked"
+        verb = verb.capitalize()  # "Clicked", "Double-clicked", "Right-clicked"
+        result = f"{verb} {key}{note}."
+        guard, unguard = {"right": (MENU_GUARD_JS, MENU_RESULT_JS), "middle": (PASTE_GUARD_JS, PASTE_RESULT_JS)}.get(
+            button, (None, None)
+        )
+        if guard:
+            if self._tab_dialogs(self.top_context(ref)):  # checked here too, so the guard isn't left behind
+                raise BrowserError(DIALOG_OPEN)
+            if await self.run(ref.context, guard, {"sharedId": ref.shared_id}, sandbox="zenpilot"):
+                raise BrowserError(MIDDLE_PASTE)  # only PASTE_GUARD_JS returns something
+        try:
+            nav = await self._settle(ref, lambda: self._click(ref, BUTTONS[button], double))
+        finally:
+            own_menu = None
+            if unguard and not self._tab_dialogs(self.top_context(ref)):  # a dialog blocks scripts
+                with suppress(BrowserError, BiDiError):  # the page may have navigated away
+                    own_menu = await self.run(ref.context, unguard, sandbox="zenpilot")
         if cover and not (cover == "zenpilot-badge" and self._cleared):  # the badge got out of the way
             result += f" Note: its center was covered by <{cover}>, which received the click."
+        if own_menu is False:
+            result += " The page has no menu of its own there, so Zen's menu was kept closed."
         if nav:
             return result + f" {nav}."
         return result + await self._changes(ref)
+
+    async def drag(self, from_key: str, to_key: str) -> str:
+        """Drag one element onto another: a mouse drag, or HTML drag and drop events where that won't do."""
+        src, _, note = await self._target(from_key, self._box)
+        dst, _, to_note = await self._target(to_key, self._box)
+        if src.context != dst.context:
+            raise BrowserError(f"{from_key} and {to_key} are in different tabs or frames. Drag within one page.")
+        view = await self.run(src.context, DRAG_VIEW_JS, {"sharedId": src.shared_id}, {"sharedId": dst.shared_id})
+        if view[0] == "stale":
+            raise BrowserError(f"{from_key} or {to_key} is stale: the page changed. Call read_page again.")
+        if view[0] == "apart":
+            raise BrowserError(
+                f"{from_key} and {to_key} don't fit on screen together, so they can't be dragged in one move. "
+                "Make the viewport taller with resize_window, or move it in steps."
+            )
+        how, sx, sy, tx, ty = view[1:]
+        top, el = self.top_context(src), {"sharedId": src.shared_id}
+        method = how
+
+        async def act():
+            nonlocal method
+            if how == "mouse":
+                await self.run(src.context, DRAG_PROBE_JS, sandbox="zenpilot")
+                try:
+                    await self._actions(src, [self._drag_moves(src, dst, (sx, sy), (tx, ty))])
+                except Exception:
+                    if not self._tab_dialogs(top):  # take the probe off the page; a dialog blocks scripts
+                        with suppress(BrowserError, BiDiError):
+                            await self.run(src.context, DRAG_PROBE_RESULT_JS, sandbox="zenpilot")
+                    raise
+                if self._tab_dialogs(top):
+                    return
+                started, dropped = 0, 0
+                with suppress(BrowserError, BiDiError):  # the drop navigated or removed the frame: it worked
+                    started, dropped = await self.run(src.context, DRAG_PROBE_RESULT_JS, sandbox="zenpilot")
+                if not started or dropped:
+                    return
+            # The page uses HTML drag and drop, which Zen doesn't finish for a mouse drag.
+            method = await self._drag_events(src, el, {"sharedId": dst.shared_id})
+
+        nav = await self._settle(src, act)
+        result = {
+            "mouse": f"Dragged {from_key}{note} to {to_key}{to_note} with the mouse.",
+            "dropped": f"Dragged {from_key}{note} to {to_key}{to_note} with HTML drag and drop events from "
+            "zenpilot's own script, as Zen's mouse drag doesn't finish those.",
+            "refused": f"Sent HTML drag and drop events from {from_key}{note} to {to_key}{to_note}, but {to_key} "
+            "doesn't take drops. Try the element around it, or the list or area it's in.",
+            "canceled": f"The page wouldn't let {from_key}{note} be dragged (it canceled the drag).",
+            "stale": f"{from_key} or {to_key} went away during the drag. Call read_page again.",
+            "dialog": f"Started dragging {from_key}{note} to {to_key}{to_note}, but the page opened a dialog.",
+        }[method]
+        if nav:
+            return result + f" {nav}."
+        return result + await self._changes(src)
+
+    def _drag_moves(self, src: Ref, dst: Ref, start: tuple[float, float], end: tuple[float, float]) -> dict:
+        """Press on the source, move to the target in steps that take a while, release there."""
+
+        def on(r: Ref) -> dict:
+            return {"type": "element", "element": {"sharedId": r.shared_id}}
+
+        moves = [{"type": "pointerMove", "x": 0, "y": 0, "origin": on(src)}, {"type": "pointerDown", "button": 0}]
+        for i in range(1, DRAG_STEPS + 1):
+            f = i / (DRAG_STEPS + 1)
+            x, y = start[0] + (end[0] - start[0]) * f, start[1] + (end[1] - start[1]) * f
+            moves.append({"type": "pointerMove", "x": int(x), "y": int(y), "duration": DRAG_STEP_MS})
+        moves += [
+            {"type": "pointerMove", "x": 0, "y": 0, "origin": on(dst), "duration": DRAG_STEP_MS},
+            {"type": "pause", "duration": 100},  # drop targets often highlight before they take a drop
+            {"type": "pointerUp", "button": 0},
+        ]
+        return {"type": "pointer", "id": "mouse", "parameters": {"pointerType": "mouse"}, "actions": moves}
+
+    async def _drag_events(self, ref: Ref, src: dict, dst: dict) -> str:
+        """Run DRAG_EVENTS_JS. A dialog the page opens on drop holds the script, so stop waiting then."""
+        top = self.top_context(ref)
+        opened = self._bidi.expect("browsingContext.userPromptOpened", lambda p: p["context"] in (top, ref.context))
+        run = asyncio.ensure_future(self.run(ref.context, DRAG_EVENTS_JS, src, dst, sandbox="zenpilot"))
+        self._busy_input = True
+        try:
+            await asyncio.wait({run, opened}, return_when=asyncio.FIRST_COMPLETED)
+            return run.result() if run.done() else "dialog"
+        finally:
+            if not run.done():  # it ends when the dialog is answered; nobody waits for it now
+                run.add_done_callback(lambda t: t.cancelled() or t.exception())
+            opened.cancel()
+            self._busy_input, self._acted = False, time.monotonic()
 
     async def type(self, key: str, text: str, submit: bool) -> str:
         ref, result = await self._type(key, text)

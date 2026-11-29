@@ -1,0 +1,12 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>away</title></head>
+<body>
+<!-- Opened on 127.0.0.1, which the tests don't allowlist: its download must never be reported. -->
+<a id="file" href="data:text/plain,secret" download="DECLINED-SITE-SECRET.txt">file</a>
+<script>
+  document.getElementById("file").click();
+  setTimeout(() => { location.href = `http://localhost:${location.port}/extras.html`; }, 1000);
+</script>
+</body>
+</html>
