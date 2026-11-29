@@ -2,7 +2,8 @@
 
 Needs Zen running with --remote-debugging-port 9222 (`zenpilot launch`); skipped otherwise.
 ZENPILOT_TEST_PORT picks another port, e.g. a second Zen on a test profile:
-`open -na /Applications/Zen.app --args -P zenpilot --remote-debugging-port 9333`.
+`open -na /Applications/Zen.app --args -P zenpilot --remote-debugging-port 9333`, and
+ZENPILOT_TEST_PROFILE names that profile (default zenpilot). scripts/live-test.sh sets both.
 Uses its own temp config and state, so your allowlist, audit log and tab ids are untouched.
 """
 
@@ -15,6 +16,7 @@ import os
 import re
 import shutil
 import socket
+import subprocess
 import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -25,6 +27,7 @@ from mcp import Client, StdioServerParameters
 ROOT = Path(__file__).parent.parent
 FIXTURE = ROOT / "tests" / "fixture"
 PORT = int(os.environ.get("ZENPILOT_TEST_PORT", "9222"))
+PROFILE = os.environ.get("ZENPILOT_TEST_PROFILE", "zenpilot")
 
 
 def _zen_running() -> bool:
@@ -62,6 +65,7 @@ def config(tmp_path):
             f"allow_request_mocking = {'true' if mocking else 'false'}\n"
             f"upload_dirs = {json.dumps([str(d) for d in upload_dirs])}\n"
             f"port = {PORT}\n"
+            f"profile = {json.dumps(PROFILE)}\n"  # if Zen has to be started again, the test one
             "prompts = false\n"
             f'audit_log = "{tmp_path / "audit.jsonl"}"\n'
             f'report_dir = "{tmp_path / "reports"}"\n'
@@ -539,3 +543,22 @@ async def test_network_route_stubs_or_fails_a_request(site, config):
         await s.ok("network_unroute", route_id=re.search(r"Route (\S+):", routed).group(1))
         await s.ok("navigate", url=f"{site}/network.html")
         await s.ok("wait_for", text="fetched: hello from data.json")
+
+
+def test_doctor_sees_the_running_zen(config):
+    exe = shutil.which("zenpilot", path=str(ROOT / ".venv" / "bin")) or "zenpilot"
+    env = {**os.environ, "ZENPILOT_CONFIG": str(config.path), "ZENPILOT_STATE": str(config.state)}
+    # Without `claude`, which would start your registered zenpilot to check it, for up to 10s.
+    env["PATH"] = os.pathsep.join(d for d in env["PATH"].split(os.pathsep) if not (Path(d) / "claude").exists())
+    out = subprocess.run([exe, "doctor", "--json"], capture_output=True, text=True, env=env, timeout=60).stdout
+    checks = {c["name"]: c for c in json.loads(out)}
+    assert checks["Remote control"]["status"] == "ok", checks["Remote control"]
+    assert checks["Remote control"]["detail"].startswith(f"on port {PORT}. Tabs (* = active):\n")
+    assert checks["Profile"] == {
+        "section": "Zen",
+        "name": "Profile",
+        "status": "ok",
+        "detail": f"'{PROFILE}'",
+        "fix": None,
+    }
+    assert checks["Protections"]["status"] == "ok"

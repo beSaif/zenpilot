@@ -56,10 +56,20 @@ UPLOAD_PREF = ("dom.file.createInChild", "true")
 DIALOG_PREF = ("dom.successive_dialog_time_limit", "0")
 
 _PREF_RE = re.compile(r'^\s*user_pref\(\s*"([^"]+)"\s*,\s*(.+?)\s*\)\s*;', re.M)
+_PREF_LINE = re.compile(r'^\s*user_pref\(\s*"([^"]+)"\s*,\s*(.+?)\s*\)\s*;\s*$')
+# zenpilot's prefs sit between these lines in user.js, so reruns update them and uninstall finds them.
+BLOCK_BEGIN = "// zenpilot begin"
+BLOCK_END = "// zenpilot end"
+# Every pref zenpilot has written, to recognise the unmarked "// zenpilot" blocks older versions appended.
+OWN_PREFS = {SAFE_PREF[0], WELCOME_PREF[0], UPLOAD_PREF[0], DIALOG_PREF[0]}
 
 
 class ZenError(Exception):
     """A setup or launch failure with a message for the user (or the model)."""
+
+
+class ZenRunning(ZenError):
+    """Zen is open, so it can't be changed now."""
 
 
 def command() -> list[str] | None:
@@ -156,6 +166,58 @@ def create_profile(name: str) -> Path:
     return path
 
 
+def delete_profile(name: str, dry_run: bool = False) -> Path:
+    """Delete the dedicated profile: its entry in profiles.ini, then its folder. Returns the folder.
+
+    Refuses anything but the dedicated profile, a folder outside Zen's, Zen's default profile and
+    a running Zen, whose own copy of profiles.ini would bring the entry back. dry_run only checks.
+    """
+    manual = "Remove it in Zen instead: open about:profiles and click Remove next to it."
+    if name != DEFAULT_PROFILE:
+        raise ZenError(f"zenpilot only deletes its own '{DEFAULT_PROFILE}' profile, not '{name}'.")
+    profiles = _profiles()
+    path = profiles.get(name)
+    if not path:
+        raise ZenError(f"There is no Zen profile named '{name}'.")
+    if any(holder(p) for p in profiles.values()):
+        raise ZenRunning(f"Zen is open. Quit it ({quit_keys()}) and retry.")
+    if not path.resolve().is_relative_to(ZEN_DIR.resolve()) or path.resolve() == ZEN_DIR.resolve():
+        raise ZenError(f"The '{name}' profile is at {path}, outside Zen's folder, so zenpilot leaves it. {manual}")
+    ini = ZEN_DIR / "profiles.ini"
+    lines = ini.read_text().splitlines(keepends=True)
+    heads = [(i, m[1]) for i, line in enumerate(lines) if (m := re.match(r"\s*\[([^\]]+)\]\s*$", line))]
+    parsed, installs = configparser.ConfigParser(interpolation=None), configparser.ConfigParser(interpolation=None)
+    try:
+        parsed.read_string("".join(lines))
+        installs.read(ZEN_DIR / "installs.ini")
+    except configparser.Error as e:
+        raise ZenError(f"Can't read Zen's profile list: {e}. {manual}") from None
+    section = next(s for _, s in heads if s.startswith("Profile") and parsed[s].get("Name") == name)
+    rel = parsed[section].get("Path", "")
+    defaults = [c.get("Default") for c in [*parsed.values(), *installs.values()] if not c.name.startswith("Profile")]
+    if parsed[section].get("Default") == "1" or rel in defaults:
+        raise ZenError(f"The '{name}' profile is Zen's default. {manual}")
+    if dry_run:
+        return path
+    # Zen reads Profile0, Profile1, ... and stops at the first gap, so the ones after it move up.
+    number = int(section.removeprefix("Profile"))
+    out, skip = [], False
+    for i, line in enumerate(lines):
+        head = next((s for n, s in heads if n == i), None)
+        if head is not None:
+            skip = head == section
+            if not skip and re.fullmatch(r"Profile\d+", head) and int(head[7:]) > number:
+                line = line.replace(f"[{head}]", f"[Profile{int(head[7:]) - 1}]")
+        if not skip:
+            out.append(line)
+    tmp = ini.with_name("profiles.ini.zenpilot-tmp")
+    tmp.write_text("".join(out))
+    tmp.replace(ini)
+    if path.exists():
+        shutil.rmtree(path)
+    return path
+
+
 def prefs(profile: Path, file: str = "user.js") -> dict[str, str]:
     try:
         return dict(_PREF_RE.findall((profile / file).read_text()))
@@ -163,14 +225,106 @@ def prefs(profile: Path, file: str = "user.js") -> dict[str, str]:
         return {}
 
 
+def _blocks(lines: list[str]) -> list[tuple[int, int]]:
+    """Line spans [start, end) of zenpilot's blocks: marked ones, and older versions' unmarked ones."""
+    spans = []
+    i = 0
+    while i < len(lines):
+        line, j = lines[i].strip(), i + 1
+        if line == BLOCK_BEGIN:
+            # Only comments and prefs inside, so a stray begin line can't swallow the user's own lines.
+            while j < len(lines) and lines[j].strip() not in (BLOCK_BEGIN, BLOCK_END):
+                if not (_PREF_LINE.match(lines[j]) or lines[j].startswith("//")):
+                    break
+                j += 1
+            if j < len(lines) and lines[j].strip() == BLOCK_END:
+                spans.append((i, j + 1))
+                i = j + 1
+                continue
+        elif line == "// zenpilot":
+            while j < len(lines) and (m := _PREF_LINE.match(lines[j])) and m[1] in OWN_PREFS:
+                j += 1
+            if j > i + 1:
+                spans.append((i, j))
+                i = j
+                continue
+        i += 1
+    return spans
+
+
+def _without(lines: list[str], spans: list[tuple[int, int]], keep_first: bool) -> tuple[list[str], int]:
+    """The lines outside the blocks, and where the first block was among them.
+
+    Each block also takes the blank line before it, which zenpilot wrote with it, unless
+    keep_first leaves that one for a block written back in the same place.
+    """
+    drop = set()
+    for n, (start, end) in enumerate(spans):
+        drop.update(range(start, end))
+        if start and not lines[start - 1].strip() and not (keep_first and n == 0):
+            drop.add(start - 1)
+    rest = [line for i, line in enumerate(lines) if i not in drop]
+    first = spans[0][0] if spans else len(lines)
+    return rest, sum(1 for i in range(first) if i not in drop)
+
+
+def _user_js(profile: Path) -> tuple[list[str], list[tuple[int, int]], dict[str, str]]:
+    """user.js as lines, the spans of zenpilot's blocks, and the prefs they set."""
+    try:  # newline="" keeps a CRLF user.js as it is
+        with open(profile / "user.js", newline="") as f:
+            lines = f.read().splitlines(keepends=True)
+    except FileNotFoundError:
+        lines = []
+    spans = _blocks(lines)
+    own = dict(m.groups() for s, e in spans for line in lines[s:e] if (m := _PREF_LINE.match(line)))
+    return lines, spans, own
+
+
+def own_prefs(profile: Path) -> dict[str, str]:
+    """The prefs zenpilot's blocks in the profile's user.js set."""
+    return _user_js(profile)[2]
+
+
 def ensure_prefs(profile: Path, wanted: list[tuple[str, str]]) -> list[str]:
-    """Append the user.js prefs that are missing or different. Returns the names written."""
-    have = prefs(profile)
-    missing = [(k, v) for k, v in wanted if have.get(k) != v]
-    if missing:
-        with (profile / "user.js").open("a") as f:
-            f.write("\n// zenpilot\n" + "".join(f'user_pref("{k}", {v});\n' for k, v in missing))
-    return [k for k, _ in missing]
+    """Set prefs in zenpilot's block of user.js. Returns the names whose value changed.
+
+    The block is updated in place; older versions' unmarked blocks are merged into it.
+    Everything else in user.js stays as it is.
+    """
+    lines, spans, own = _user_js(profile)
+    have = dict(_PREF_RE.findall("".join(lines)))  # what Zen applies: the last line for a pref wins
+    changed = [k for k, v in wanted if have.get(k) != v]
+    marked = len(spans) == 1 and lines[spans[0][0]].strip() == BLOCK_BEGIN
+    if not changed and (marked or not spans):
+        return []
+    own |= dict(wanted)
+    rest, at = _without(lines, spans, keep_first=True)
+    later = dict(_PREF_RE.findall("".join(rest[at:])))
+    nl = "\r\n" if lines and lines[0].endswith("\r\n") else "\n"
+    block = [f"{BLOCK_BEGIN}{nl}", f"// Kept up to date by zenpilot. `zenpilot uninstall` removes it.{nl}"]
+    block += [*(f'user_pref("{k}", {v});{nl}' for k, v in own.items()), f"{BLOCK_END}{nl}"]
+    if not spans or any(later.get(k, v) != v for k, v in wanted):
+        # New, or a line further down would override what's wanted: it goes last, where it wins.
+        if rest and not rest[-1].endswith("\n"):
+            rest[-1] += nl
+        block = [nl, *block] if rest else block
+        at = len(rest)
+    # Written in place rather than replaced, so a user.js that's a symlink stays one.
+    (profile / "user.js").write_text("".join(rest[:at] + block + rest[at:]), newline="")
+    return changed
+
+
+def remove_prefs(profile: Path) -> dict[str, str]:
+    """Take zenpilot's blocks out of user.js, keeping the rest. Returns the prefs they set."""
+    lines, spans, own = _user_js(profile)
+    if not spans:
+        return {}
+    rest = "".join(_without(lines, spans, keep_first=False)[0])
+    if rest.strip():
+        (profile / "user.js").write_text(rest, newline="")
+    else:  # only zenpilot ever wrote to it
+        (profile / "user.js").unlink()
+    return own
 
 
 def is_safe(profile: Path) -> bool:

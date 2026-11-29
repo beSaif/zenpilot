@@ -1,4 +1,4 @@
-"""Command line: with no command, the MCP server; otherwise setup, launch, doctor, allow and log."""
+"""Command line: with no command, the MCP server; otherwise setup, launch, doctor, allow, log and uninstall."""
 
 import argparse
 import asyncio
@@ -10,11 +10,12 @@ import shutil
 import subprocess
 import sys
 import webbrowser
+from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
 
 from . import report as reports
-from . import zen
+from . import safety, zen
 from .safety import (
     CONFIG_PATH,
     SETTINGS,
@@ -35,8 +36,15 @@ DESKTOP_CONFIG = Path(
     if zen.MAC
     else "~/.config/Claude/claude_desktop_config.json"  # no official Linux app; community builds use this
 ).expanduser()
-CLAUDE_CODE_CONFIG = Path("~/.claude.json").expanduser()
 DESKTOP_REGISTERED = "✓ Claude Desktop: registered; restart Claude Desktop to load it"
+
+
+def _claude_code_config() -> Path:
+    """Where Claude Code keeps its settings: CLAUDE_CONFIG_DIR moves them."""
+    return Path(os.environ.get("CLAUDE_CONFIG_DIR") or "~", ".claude.json").expanduser()
+
+
+CLAUDE_CODE_CONFIG = _claude_code_config()
 
 
 def server_command() -> list[str]:
@@ -217,65 +225,380 @@ def launch(args) -> int:
     return 0
 
 
-def doctor(args) -> int:
-    problems = 0
-    print(f"✓ zenpilot {importlib.metadata.version(NAME)} in {sys.prefix}")
+@dataclass
+class Check:
+    section: str
+    name: str
+    status: str  # "ok", "problem", "warning" or "na" (not applicable)
+    detail: str = ""
+    fix: str | None = None
 
-    def report(ok: bool, good: str, bad: str) -> bool:
-        nonlocal problems
-        problems += not ok
-        print(f"✓ {good}" if ok else f"✗ {bad}")
-        return ok
+
+SECTIONS = ["zenpilot", "Settings", "Zen", "Popups", "Claude"]
+SYMBOLS = {"ok": "✓", "problem": "✗", "warning": "!", "na": "–"}
+
+
+def _claude_code() -> tuple[bool, str | None, str]:
+    """Whether Claude Code is installed, the command zenpilot is registered with there, and its scope.
+
+    Asks `claude mcp get`, which knows every scope and CLAUDE_CONFIG_DIR. Without `claude`, or if
+    it doesn't answer in time, reads the config file instead.
+    """
+    claude = shutil.which("claude")
+    try:
+        r = subprocess.run([claude, "mcp", "get", NAME], capture_output=True, text=True, timeout=10) if claude else None
+    except (OSError, subprocess.SubprocessError):
+        r = None
+    if r and r.returncode:
+        # "No MCP server named ..." now, "No MCP server found with name: ..." in older versions
+        if "No MCP server" in r.stdout + r.stderr:
+            return True, None, ""
+        r = None  # failed some other way: the file may still tell
+    if r:
+        fields = dict(line.strip().split(": ", 1) for line in r.stdout.splitlines() if ": " in line.strip())
+        cmd = " ".join(filter(None, [fields.get("Command"), fields.get("Args")]))
+        return True, cmd or NAME, fields.get("Scope", "user").split()[0].lower()
+    try:
+        data = json.loads(CLAUDE_CODE_CONFIG.read_text())
+    except (OSError, ValueError):
+        return bool(claude), None, ""
+    local = data.get("projects", {}).get(os.getcwd(), {})
+    for scope, servers in [("user", data.get("mcpServers")), ("local", local.get("mcpServers"))]:
+        if entry := (servers or {}).get(NAME):
+            return True, " ".join([entry.get("command", ""), *entry.get("args", [])]), scope
+    return True, None, ""
+
+
+async def _tab_lines(port: int) -> list[str]:
+    from .browser import Browser
+
+    browser = Browser()
+    try:
+        await browser.connect(port)
+        return [("* " if t["active"] else "  ") + f"{t['id']}  {t['url']}  {t['title']}" for t in await browser.tabs()]
+    finally:
+        await browser.close()
+
+
+def _checks() -> list[Check]:
+    checks = []
+
+    def add(section: str, name: str, status: str, detail: str = "", fix: str | None = None) -> None:
+        checks.append(Check(section, name, status, detail, fix))
+
+    add("zenpilot", "Version", "ok", f"{importlib.metadata.version(NAME)} in {sys.prefix}")
 
     try:
         cfg = load_config()
     except (OSError, ValueError) as e:
-        print(f"✗ Config error in {CONFIG_PATH}: {e}")
-        return 1
-    modes = [m for m, on in [("read-only", cfg.read_only), ("ALL SITES ALLOWED", cfg.allow_all_sites)] if on]
-    print(f"✓ Config {CONFIG_PATH}" + (f" ({', '.join(modes)})" if modes else ""))
-    print(f"  allowlist: {', '.join(cfg.allowlist) or '(empty)'}")
-    if granted := _grants():
-        print(f"  for now: {granted}")
-    report(bool(zen.command()), f"Zen installed: {zen.installed_at()}", zen.not_installed())
-    path = zen.profile_path(cfg.profile) if cfg.profile else None
-    if cfg.profile is None:
-        print("· No Zen profile chosen yet; you'll be asked on first use, or run `zenpilot setup`")
-    elif report(bool(path), f"Zen profile '{cfg.profile}'", f"No Zen profile '{cfg.profile}'. Run `zenpilot setup`."):
-        report(
-            zen.is_safe(path),
-            f"{zen.SAFE_PREF[0]} is off in its user.js",
-            f"{zen.SAFE_PREF[0]} isn't set to false in {path / 'user.js'}. Run `zenpilot setup`.",
-        )
-        seen = {**zen.prefs(path, "prefs.js"), **zen.prefs(path)}.get(zen.WELCOME_PREF[0]) == "true"
-        report(seen, "Welcome screen dismissed", "Zen's welcome screen isn't dismissed yet. Run `zenpilot setup`.")
-        if cfg.upload_dirs:
-            report(
-                zen.prefs(path).get(zen.UPLOAD_PREF[0]) == "true",
-                f"{zen.UPLOAD_PREF[0]} is on, so uploads work",
-                f"Uploads need {zen.UPLOAD_PREF[0]} in its user.js. Run `zenpilot setup`, then restart Zen.",
+        cfg = None
+        add("Settings", "Config", "problem", str(e), f"Fix {CONFIG_PATH}, or delete it to start over.")
+    if cfg:
+        add("Settings", "Config", "ok", f"{CONFIG_PATH}" + (" (read-only)" if cfg.read_only else ""))
+        for warning in getattr(cfg, "warnings", []):
+            add("Settings", "Config", "warning", warning, f"Edit {CONFIG_PATH}.")
+        add("Settings", "Allowlist", "ok", ", ".join(cfg.allowlist) or "(empty)")
+        if granted := _grants():
+            add("Settings", "Allowed for now", "ok", granted)
+        if cfg.allow_all_sites:
+            add(
+                "Settings",
+                "All sites",
+                "warning",
+                "dangerously_allow_all_sites is on, so Claude can use any site, including ones you're logged into",
+                "Set dangerously_allow_all_sites = false unless you mean it.",
             )
-    if zen.port_open(cfg.port):
-        problems += not asyncio.run(_print_tabs(cfg.port))
-    elif path and zen.holder(path):
-        report(False, "", f"Zen is open on '{cfg.profile}' without remote debugging. `zenpilot launch` reopens it.")
-    elif cfg.auto_launch:
-        print(f"· Zen isn't listening on port {cfg.port}; zenpilot will start it on the first tool call")
+
+    if zen.command():
+        add("Zen", "Installed", "ok", zen.installed_at())
     else:
-        report(False, "", f"Zen isn't listening on port {cfg.port}. Run `zenpilot launch`.")
-    for client, file in [("Claude Code", CLAUDE_CODE_CONFIG), ("Claude Desktop", DESKTOP_CONFIG)]:
-        cmd = _registered(file)
-        print(f"✓ {client}: {cmd}" if cmd else f"· {client}: not registered (`zenpilot setup` does it)")
-    extensions = _desktop_extensions(DESKTOP_CONFIG.parent)
-    for ext, version, enabled in extensions:
-        print(f"✓ Claude Desktop extension {ext}: zenpilot {version}" if enabled else f"· {ext}: disabled")
-    if bool(_registered(DESKTOP_CONFIG)) + sum(enabled for *_, enabled in extensions) > 1:
-        report(
-            False,
-            "",
-            f"Claude Desktop has more than one zenpilot. Remove the extension or the entry in {DESKTOP_CONFIG}.",
+        add("Zen", "Installed", "problem", "not found", zen.not_installed())
+    path = zen.profile_path(cfg.profile) if cfg and cfg.profile else None
+    setup = "Run `zenpilot setup`."
+    if cfg and cfg.profile is None:
+        add(
+            "Zen",
+            "Profile",
+            "warning",
+            "not chosen yet; Claude asks on first use",
+            "Run `zenpilot setup` to choose now.",
         )
-    return 1 if problems else 0
+    elif cfg and not path:
+        add("Zen", "Profile", "problem", f"there's no Zen profile named '{cfg.profile}'", setup)
+    elif cfg:
+        add("Zen", "Profile", "ok", f"'{cfg.profile}'")
+        if zen.is_safe(path):
+            add("Zen", "Protections", "ok", f"{zen.SAFE_PREF[0]} is false in its user.js")
+        else:
+            why = "so remote control can switch off Safe Browsing and the popup blocker"
+            add("Zen", "Protections", "problem", f"{zen.SAFE_PREF[0]} isn't false in {path / 'user.js'}, {why}", setup)
+        if {**zen.prefs(path, "prefs.js"), **zen.prefs(path)}.get(zen.WELCOME_PREF[0]) == "true":
+            add("Zen", "Welcome screen", "ok", "dismissed")
+        else:
+            add("Zen", "Welcome screen", "problem", "not dismissed yet, so pages have no size", setup)
+        if cfg.upload_dirs and zen.prefs(path).get(zen.UPLOAD_PREF[0]) == "true":
+            add("Zen", "Uploads", "ok", f"{zen.UPLOAD_PREF[0]} is on")
+        elif cfg.upload_dirs:
+            add(
+                "Zen",
+                "Uploads",
+                "problem",
+                f"uploads need {zen.UPLOAD_PREF[0]} in its user.js",
+                "Run `zenpilot setup`, then restart Zen.",
+            )
+    if cfg and zen.port_open(cfg.port):
+        from .browser import BrowserError
+
+        try:
+            tabs = asyncio.run(_tab_lines(cfg.port))
+            add("Zen", "Remote control", "ok", f"on port {cfg.port}. Tabs (* = active):\n" + "\n".join(tabs))
+        except BrowserError as e:
+            add("Zen", "Remote control", "problem", str(e), f"Quit Zen ({zen.quit_keys()}) and run `zenpilot launch`.")
+    elif cfg and path and zen.holder(path):
+        add(
+            "Zen",
+            "Remote control",
+            "problem",
+            f"Zen is open on '{cfg.profile}' without remote control",
+            "Run `zenpilot launch` to reopen it with remote control.",
+        )
+    elif cfg and cfg.auto_launch:
+        add(
+            "Zen", "Remote control", "na", f"nothing on port {cfg.port} yet; zenpilot starts Zen on the first tool call"
+        )
+    elif cfg:
+        add("Zen", "Remote control", "problem", f"Zen isn't listening on port {cfg.port}", "Run `zenpilot launch`.")
+
+    # Without a way to ask, every "Allow this site?" question goes unanswered and the tool fails.
+    if cfg and not cfg.prompts:
+        add("Popups", "Questions", "na", "off (prompts = false), so blocked sites just fail")
+    elif zen.MAC:
+        add("Popups", "Questions", "ok", "macOS dialogs")
+    else:
+        display = os.environ.get("WAYLAND_DISPLAY") or os.environ.get("DISPLAY")
+        kde = "KDE" in os.environ.get("XDG_CURRENT_DESKTOP", "")
+        tool = next((t for t in (("kdialog", "zenity") if kde else ("zenity", "kdialog")) if shutil.which(t)), None)
+        ahead = "allow sites ahead of time: zenpilot allow <site>"
+        if not tool:
+            add(
+                "Popups",
+                "Questions",
+                "problem",
+                "no zenity or kdialog, so nobody can answer when zenpilot asks to allow a site",
+                f"sudo apt install zenity (or {ahead})",
+            )
+        elif not display:
+            add(
+                "Popups",
+                "Questions",
+                "problem",
+                f"{tool} is installed, but there's no display to show it on (DISPLAY isn't set)",
+                f"Start Claude from your desktop session (or {ahead})",
+            )
+        else:
+            add("Popups", "Questions", "ok", f"{tool} on display {display}")
+        if shutil.which("notify-send"):
+            add("Popups", "Notifications", "ok", "notify-send")
+        else:
+            add(
+                "Popups",
+                "Notifications",
+                "warning",
+                "no notify-send, so you won't hear when a session report is saved",
+                "sudo apt install libnotify-bin",
+            )
+
+    installed, cmd, scope = _claude_code()
+    if cmd:
+        add("Claude", "Claude Code", "ok", f"{cmd} ({scope} scope)")
+    elif installed:
+        # setup skips Claude Code without `claude` on PATH
+        fix = setup if shutil.which("claude") else "Put `claude` on your PATH, then run `zenpilot setup`."
+        add("Claude", "Claude Code", "warning", "zenpilot isn't registered", fix)
+    else:
+        add("Claude", "Claude Code", "na", "not installed")
+    desktop = _registered(DESKTOP_CONFIG)
+    extensions = _desktop_extensions(DESKTOP_CONFIG.parent)
+    if desktop:
+        add("Claude", "Claude Desktop", "ok", desktop)
+    for ext, version, enabled in extensions:
+        add(
+            "Claude",
+            f"Claude Desktop extension {ext}",
+            *(("ok", f"zenpilot {version}") if enabled else ("na", "disabled")),
+        )
+    if not desktop and not any(enabled for *_, enabled in extensions):
+        if extensions:
+            add(
+                "Claude",
+                "Claude Desktop",
+                "warning",
+                "the zenpilot extension is off",
+                "Turn it on in Claude Desktop → Settings → Extensions.",
+            )
+        elif DESKTOP_CONFIG.parent.exists():
+            add(
+                "Claude",
+                "Claude Desktop",
+                "warning",
+                "zenpilot isn't registered",
+                "Install the extension, or run `zenpilot setup`.",
+            )
+        else:
+            add("Claude", "Claude Desktop", "na", "not installed")
+    if bool(desktop) + sum(enabled for *_, enabled in extensions) > 1:
+        add(
+            "Claude",
+            "Claude Desktop",
+            "problem",
+            "it has more than one zenpilot",
+            f"Remove the extension, or the zenpilot entry in {DESKTOP_CONFIG}.",
+        )
+    return checks
+
+
+def doctor(args) -> int:
+    checks = _checks()
+    if getattr(args, "json", False):
+        print(json.dumps([asdict(c) for c in checks], indent=2, ensure_ascii=False))
+        return 1 if any(c.status == "problem" for c in checks) else 0
+    for n, section in enumerate(SECTIONS):
+        print(("\n" if n else "") + section)
+        for c in (c for c in checks if c.section == section):
+            first, *more = c.detail.split("\n")
+            print(f"  {SYMBOLS[c.status]} {c.name}" + (f": {first}" if first else ""))
+            for line in more:
+                print(f"      {line}")
+            if c.fix:
+                print(f"    → {c.fix}")
+    return 1 if any(c.status == "problem" for c in checks) else 0
+
+
+def unregister_desktop(path: Path = DESKTOP_CONFIG) -> None:
+    """Take zenpilot out of Claude Desktop's config, keeping its other servers and settings."""
+    data = json.loads(path.read_text())
+    data.get("mcpServers", {}).pop(NAME, None)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(data, indent=2) + "\n")
+    tmp.replace(path)
+
+
+def _uv_tool() -> bool:
+    """Whether this zenpilot was installed with `uv tool install`."""
+    data = Path(os.environ.get("XDG_DATA_HOME") or "~/.local/share").expanduser()
+    tools = Path(os.environ.get("UV_TOOL_DIR") or data / "uv/tools").expanduser().resolve()
+    return Path(sys.prefix).resolve() == tools / NAME
+
+
+def _own_folder(path: Path) -> bool:
+    """Whether a folder is zenpilot's own, to delete whole. A checkout of zenpilot has the same name."""
+    return path.name == NAME and path != Path.home() and not (path / ".git").exists() and path.is_dir()
+
+
+def _settings_and_logs(cfg) -> tuple[list[Path], list[Path]]:
+    """What --purge deletes: zenpilot's folders whole, or else only its files. And folders it leaves."""
+    folders = [CONFIG_PATH.parent, safety.STATE_DIR] + ([cfg.audit_log.parent, cfg.report_dir] if cfg else [])
+    files = [CONFIG_PATH] + ([cfg.audit_log] if cfg else [])
+    gone = list(dict.fromkeys(f for f in folders if _own_folder(f)))
+    gone = [f for f in gone if not any(f != o and f.is_relative_to(o) for o in gone)]
+    gone += [f for f in files if f.exists() and not any(f.is_relative_to(o) for o in gone)]
+    state = [safety.STATE_DIR] + ([cfg.report_dir] if cfg else [])
+    kept = [f for f in dict.fromkeys(state) if f.exists() and not any(f.is_relative_to(o) for o in gone)]
+    return gone, kept
+
+
+def uninstall(args) -> int:
+    try:
+        cfg = load_config() if CONFIG_PATH.exists() else None  # load_config would create it
+    except (OSError, ValueError):
+        cfg = None
+    steps, keeps, later = [], [], []  # (what, how) to remove; what stays; what's left to the user
+
+    _, code, scope = _claude_code()
+    claude = shutil.which("claude")
+    if code and claude and scope in ("user", "local"):
+        remove = [claude, "mcp", "remove", "--scope", scope, NAME]
+
+        def from_claude_code():
+            r = subprocess.run(remove, capture_output=True, text=True, timeout=30)
+            if r.returncode:
+                raise ValueError((r.stderr or r.stdout).strip())
+
+        steps.append((f"zenpilot from Claude Code (`claude {shlex.join(remove[1:])}`)", from_claude_code))
+    elif code:
+        later.append(f"Claude Code: run `claude mcp remove --scope {scope} zenpilot`.")
+    if _registered(DESKTOP_CONFIG):
+        steps.append((f"the zenpilot entry in {DESKTOP_CONFIG}", lambda: unregister_desktop(DESKTOP_CONFIG)))
+        later.append("Claude Desktop: restart it, so it stops starting zenpilot.")
+    if _desktop_extensions(DESKTOP_CONFIG.parent):
+        later.append("The Claude Desktop extension: remove it in Claude Desktop → Settings → Extensions.")
+
+    dedicated = zen.profile_path(zen.DEFAULT_PROFILE)
+    deleting = bool(dedicated and args.delete_profile)
+    if args.delete_profile and not dedicated:
+        print(f"There's no '{zen.DEFAULT_PROFILE}' Zen profile to delete.")
+    if deleting:
+        try:
+            zen.delete_profile(zen.DEFAULT_PROFILE, dry_run=True)  # refuses now, before anything changes
+        except zen.ZenRunning:
+            raise
+        except zen.ZenError as e:  # Zen's default, or outside its folder: the user removes it in Zen
+            deleting = False
+            later.append(str(e))
+    path = zen.profile_path(cfg.profile) if cfg and cfg.profile else None
+    if path and zen.own_prefs(path) and not (deleting and path == dedicated):
+        steps.append(
+            (f"zenpilot's prefs from user.js in the Zen profile '{cfg.profile}'", lambda: zen.remove_prefs(path))
+        )
+        # user.js only sets prefs at startup; Zen keeps the values in prefs.js after that.
+        reset = [k for k in (zen.DIALOG_PREF[0], zen.UPLOAD_PREF[0]) if k in zen.own_prefs(path)]
+        if reset and cfg.profile != zen.DEFAULT_PROFILE:
+            later.append(f"Zen keeps the values zenpilot set: reset {' and '.join(reset)} in about:config.")
+    if deleting:
+        what = f"the '{zen.DEFAULT_PROFILE}' Zen profile, with its history and logins, at {dedicated}"
+        steps.append((what, lambda: zen.delete_profile(zen.DEFAULT_PROFILE)))
+    elif dedicated:
+        hint = "" if args.delete_profile else " (--delete-profile deletes it)"
+        keeps.append(f"the '{zen.DEFAULT_PROFILE}' Zen profile{hint}")
+
+    gone, kept = _settings_and_logs(cfg)
+    if args.purge:
+        for p in gone:
+            what = f"zenpilot's settings and logs in {p}" if p.is_dir() else str(p)
+            steps.append((what, lambda p=p: shutil.rmtree(p) if p.is_dir() else p.unlink()))
+        later += [f"{p}: it isn't only zenpilot's, so delete what you want from it yourself." for p in kept]
+    elif gone:
+        keeps.append(f"settings and logs in {', '.join(map(str, gone))} (--purge deletes them)")
+
+    if steps:
+        print("This removes:")
+        print("".join(f"  - {what}\n" for what, _ in steps), end="")
+    else:
+        print("Nothing to remove.")
+    if keeps:
+        print("It keeps:")
+        print("".join(f"  - {what}\n" for what in keeps), end="")
+    if later:  # in the plan too, so it's all there before the question
+        print("Left for you:")
+        print("".join(f"  - {what}\n" for what in later), end="")
+    if steps:
+        if not args.yes and not _interactive():
+            print("Run `zenpilot uninstall --yes` to go ahead.")
+            return 1
+        if not args.yes and input("Continue? [y/N] ").strip().lower() not in ("y", "yes"):
+            print("Nothing changed.")
+            return 1
+    failed = False
+    for what, how in steps:
+        try:
+            how()
+            print(f"✓ Removed {what}")
+        except (zen.ZenError, OSError, ValueError, subprocess.SubprocessError) as e:
+            failed = True
+            print(f"✗ Couldn't remove {what}: {e}")
+    if _uv_tool():
+        print("Finally: uv tool uninstall zenpilot")
+    return 1 if failed else 0
 
 
 def allow(args) -> int:
@@ -562,7 +885,8 @@ def main() -> None:
     p.add_argument("--no-launch", action="store_true", help="don't start Zen at the end")
     p = sub.add_parser("launch", help="start Zen with remote control on")
     p.add_argument("profile", nargs="?", help="Zen profile (default: the config's)")
-    sub.add_parser("doctor", help="check each part of the setup")
+    p = sub.add_parser("doctor", help="check each part of the setup")
+    p.add_argument("--json", action="store_true", help="print the checks as JSON")
     p = sub.add_parser("allow", help="add sites to the allowlist; with no sites, show it")
     p.add_argument("domains", nargs="*", metavar="domain")
     p.add_argument("--remove", action="store_true", help="take the sites off, including ones allowed for a while")
@@ -582,6 +906,10 @@ def main() -> None:
     q.add_argument("key", metavar="setting")
     q.add_argument("values", nargs="*", metavar="value")
     actions.add_parser("edit", help="open the settings file in $VISUAL or $EDITOR, then check it")
+    p = sub.add_parser("uninstall", help="undo setup: unregister from Claude, take zenpilot's prefs out of Zen")
+    p.add_argument("--yes", action="store_true", help="don't ask before removing")
+    p.add_argument("--purge", action="store_true", help="also delete settings, the audit log and reports")
+    p.add_argument("--delete-profile", action="store_true", help="also delete the 'zenpilot' Zen profile")
     args = parser.parse_args()
 
     command = "doctor" if args.check else args.command
@@ -608,6 +936,7 @@ def main() -> None:
                 pass  # the command itself says what's wrong
         commands = {"setup": setup, "launch": launch, "doctor": doctor, "allow": allow, "report": report, "log": log}
         commands["config"] = config
+        commands["uninstall"] = uninstall
         sys.exit(commands[command](args))
     except (zen.ZenError, ValueError, OSError, subprocess.SubprocessError) as e:
         sys.exit(f"zenpilot: {e}")

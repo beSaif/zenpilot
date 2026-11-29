@@ -126,6 +126,7 @@ blocker and so on), which would otherwise happen when remote control is on.
 | `zenpilot report` | Show the latest session report. `--issue` files it on GitHub, `--list` lists them all. |
 | `zenpilot log` | Show what Claude did lately. `-n 200` for more, `--errors` for failures only |
 | `zenpilot config` | Show or change settings: `get`, `set read_only true`, `edit`, `path` |
+| `zenpilot uninstall` | Undo setup. `--delete-profile` also deletes the `zenpilot` profile, `--purge` your settings and logs. |
 
 ## Settings
 

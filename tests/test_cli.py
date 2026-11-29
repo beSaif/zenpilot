@@ -51,6 +51,97 @@ def test_ensure_prefs_is_idempotent(zen_dir):
     assert zen.prefs(profile) == {"zen.welcome-screen.seen": "true", "remote.prefs.recommended": "false"}
 
 
+BLOCK = (
+    "// zenpilot begin\n"
+    "// Kept up to date by zenpilot. `zenpilot uninstall` removes it.\n"
+    'user_pref("remote.prefs.recommended", false);\n'
+    'user_pref("zen.welcome-screen.seen", true);\n'
+    "// zenpilot end\n"
+)
+
+
+def test_ensure_prefs_writes_one_marked_block(tmp_path):
+    (tmp_path / "user.js").write_text('// mine\nuser_pref("a.b", 1);\n')
+    assert zen.ensure_prefs(tmp_path, [zen.SAFE_PREF, zen.WELCOME_PREF]) == [zen.SAFE_PREF[0], zen.WELCOME_PREF[0]]
+    assert (tmp_path / "user.js").read_text() == '// mine\nuser_pref("a.b", 1);\n\n' + BLOCK
+    assert zen.ensure_prefs(tmp_path, [zen.SAFE_PREF]) == []
+    assert (tmp_path / "user.js").read_text() == '// mine\nuser_pref("a.b", 1);\n\n' + BLOCK
+
+
+def test_ensure_prefs_updates_its_block_in_place(tmp_path):
+    before, after = '// top\nuser_pref("a.b", 1);\n\n', '\n// later, by hand\nuser_pref("c.d", "x");'
+    (tmp_path / "user.js").write_text(before + BLOCK + after)
+    assert zen.ensure_prefs(tmp_path, [zen.DIALOG_PREF, zen.SAFE_PREF]) == [zen.DIALOG_PREF[0]]
+    text = (tmp_path / "user.js").read_text()
+    assert text.startswith(before) and text.endswith(after)  # everything else byte for byte
+    assert text.count("// zenpilot begin") == 1
+    assert zen.own_prefs(tmp_path) == {
+        "remote.prefs.recommended": "false",
+        "zen.welcome-screen.seen": "true",
+        "dom.successive_dialog_time_limit": "0",
+    }
+
+
+def test_ensure_prefs_moves_its_block_below_a_line_that_overrides_it(tmp_path):
+    (tmp_path / "user.js").write_text(BLOCK + 'user_pref("remote.prefs.recommended", true);\n')
+    assert zen.ensure_prefs(tmp_path, [zen.SAFE_PREF]) == [zen.SAFE_PREF[0]]
+    assert (tmp_path / "user.js").read_text() == 'user_pref("remote.prefs.recommended", true);\n\n' + BLOCK
+    assert zen.is_safe(tmp_path)
+
+
+def test_ensure_prefs_merges_old_unmarked_blocks(tmp_path):
+    mine = '// mine\nuser_pref("a.b", 1);\n'
+    (tmp_path / "user.js").write_text(
+        f'{mine}\n// zenpilot\nuser_pref("remote.prefs.recommended", false);\n'
+        'user_pref("zen.welcome-screen.seen", true);\n'
+        '\n// zenpilot\nuser_pref("dom.file.createInChild", true);\n'
+        '// zenpilot\nuser_pref("some.user.pref", 2);\n'  # not one of zenpilot's: the user's own
+    )
+    assert zen.ensure_prefs(tmp_path, [zen.SAFE_PREF]) == []
+    text = (tmp_path / "user.js").read_text()
+    assert text == (
+        f"{mine}\n"
+        + BLOCK.replace("// zenpilot end", 'user_pref("dom.file.createInChild", true);\n// zenpilot end')
+        + '// zenpilot\nuser_pref("some.user.pref", 2);\n'
+    )
+
+
+def test_user_js_with_windows_line_endings_keeps_them(tmp_path):
+    mine = b'// mine\r\nuser_pref("a.b", 1);\r\n'
+    (tmp_path / "user.js").write_bytes(mine)
+    zen.ensure_prefs(tmp_path, [zen.SAFE_PREF, zen.WELCOME_PREF])
+    assert (tmp_path / "user.js").read_bytes() == mine + b"\r\n" + BLOCK.replace("\n", "\r\n").encode()
+    assert zen.ensure_prefs(tmp_path, [zen.SAFE_PREF]) == []
+    zen.remove_prefs(tmp_path)
+    assert (tmp_path / "user.js").read_bytes() == mine
+
+
+def test_a_stray_begin_line_never_swallows_the_users_prefs(tmp_path):
+    text = '// zenpilot begin\nuser_pref("a.b", 1);\n// a note\nuser_pref("c.d", 2);\nfoo();\n'
+    (tmp_path / "user.js").write_text(text)
+    assert zen.own_prefs(tmp_path) == {}
+    zen.ensure_prefs(tmp_path, [zen.SAFE_PREF])
+    assert (tmp_path / "user.js").read_text().startswith(text)
+    assert zen.remove_prefs(tmp_path) == {"remote.prefs.recommended": "false"}
+    assert (tmp_path / "user.js").read_text() == text
+
+
+def test_remove_prefs_keeps_the_rest_of_user_js(tmp_path):
+    mine = '// mine\nuser_pref("a.b", 1);\n'
+    old = '\n// zenpilot\nuser_pref("dom.file.createInChild", true);\n'
+    (tmp_path / "user.js").write_text(mine + "\n" + BLOCK + old)
+    assert zen.remove_prefs(tmp_path) == {
+        "remote.prefs.recommended": "false",
+        "zen.welcome-screen.seen": "true",
+        "dom.file.createInChild": "true",
+    }
+    assert (tmp_path / "user.js").read_text() == mine
+    assert zen.remove_prefs(tmp_path) == {}
+    (tmp_path / "user.js").write_text(BLOCK)
+    zen.remove_prefs(tmp_path)
+    assert not (tmp_path / "user.js").exists()  # only zenpilot had written to it
+
+
 def test_resolve_never_creates_a_mistyped_profile(zen_dir, monkeypatch):
     monkeypatch.setattr(zen, "create_profile", lambda name: pytest.fail("created a profile"))
     with pytest.raises(zen.ZenError) as e:
@@ -649,7 +740,49 @@ def test_update_offline_or_slow_runs_the_installed_version(tool_env, monkeypatch
 
 
 @pytest.fixture
-def desktop(tmp_path, monkeypatch):
+def machine(tmp_path, monkeypatch):
+    """A Linux desktop with zenity and notify-send, no Claude Code, and Zen installed but not running.
+
+    The returned set holds the commands on PATH; subprocess.run calls are faked and recorded in .calls.
+    """
+
+    class Tools(set):
+        claude = None  # the command `claude mcp get` reports, or None: not registered
+        not_found = 'No MCP server named "zenpilot". Run `claude mcp add` to add one.'
+        calls = []
+
+    tools = Tools({"zenity", "notify-send"})
+    monkeypatch.setattr(cli.shutil, "which", lambda name: f"/usr/bin/{name}" if name in tools else None)
+    monkeypatch.setattr(zen, "MAC", False)
+    monkeypatch.setenv("DISPLAY", ":0")
+    monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+    monkeypatch.delenv("XDG_CURRENT_DESKTOP", raising=False)
+
+    def run(cmd, **kw):
+        tools.calls.append(cmd)
+        if cmd[1:3] == ["mcp", "get"] and tools.claude:
+            out = f"zenpilot:\n  Scope: User config (available in all your projects)\n  Command: {tools.claude}\n"
+            return subprocess.CompletedProcess(cmd, 0, out + "  Args: \n", "")
+        if cmd[1:3] == ["mcp", "remove"]:
+            return subprocess.CompletedProcess(cmd, 0, "Removed MCP server zenpilot", "")
+        return subprocess.CompletedProcess(cmd, 1, "", tools.not_found)
+
+    monkeypatch.setattr(cli.subprocess, "run", run)
+    monkeypatch.setattr(cli, "CONFIG_PATH", tmp_path / "config.toml")
+    monkeypatch.setattr(cli, "CLAUDE_CODE_CONFIG", tmp_path / "claude.json")
+    monkeypatch.setattr(cli, "DESKTOP_CONFIG", tmp_path / "Claude/claude_desktop_config.json")
+    monkeypatch.setattr(cli, "load_config", lambda: load_config(cli.CONFIG_PATH))
+    # The audit log and reports too, so nothing here can reach the real ones.
+    (tmp_path / "config.toml").write_text(safety.DEFAULT_CONFIG.replace("~/.local/state/zenpilot", str(tmp_path)))
+    monkeypatch.setattr(zen, "command", lambda: ["zen"])
+    monkeypatch.setattr(zen, "installed_at", lambda: "/zen")
+    monkeypatch.setattr(zen, "port_open", lambda port: False)
+    monkeypatch.setattr(zen, "holder", lambda path: None)
+    return tools
+
+
+@pytest.fixture
+def desktop(tmp_path, monkeypatch, machine):
     """A Claude Desktop folder holding the extension: manifest 0.5.1, updated itself to 0.6.0."""
     base = tmp_path / "Claude"
     ext = base / "Claude Extensions/local.mcpb.besaif.zenpilot"
@@ -657,11 +790,6 @@ def desktop(tmp_path, monkeypatch):
     (ext / "manifest.json").write_text(json.dumps({"name": "zenpilot", "version": "0.5.1"}))
     (base / "Claude Extensions Settings").mkdir()
     monkeypatch.setattr(cli, "DESKTOP_CONFIG", base / "claude_desktop_config.json")
-    monkeypatch.setattr(cli, "CLAUDE_CODE_CONFIG", tmp_path / "claude.json")
-    monkeypatch.setattr(cli, "load_config", lambda: load_config(tmp_path / "config.toml"))
-    monkeypatch.setattr(zen, "command", lambda: ["zen"])
-    monkeypatch.setattr(zen, "installed_at", lambda: "/zen")
-    monkeypatch.setattr(zen, "port_open", lambda port: False)
     return base
 
 
@@ -678,7 +806,7 @@ def test_doctor_shows_the_version_the_extension_really_runs(desktop, capsys):
     assert cli.doctor(None) == 0
     out = capsys.readouterr().out
     assert "extension local.mcpb.besaif.zenpilot: zenpilot 0.6.0" in out
-    assert f"zenpilot {cli.importlib.metadata.version('zenpilot')} in {sys.prefix}" in out
+    assert f"✓ Version: {cli.importlib.metadata.version('zenpilot')} in {sys.prefix}" in out
 
 
 def test_doctor_flags_two_zenpilots_in_claude_desktop(desktop, capsys):
@@ -694,3 +822,360 @@ def test_doctor_ignores_a_disabled_extension(desktop, capsys):
     assert cli.doctor(None) == 0
     out = capsys.readouterr().out
     assert "disabled" in out and "more than one" not in out
+    (desktop / "claude_desktop_config.json").unlink()
+    assert doctor()[1]["Claude Desktop"]["fix"] == "Turn it on in Claude Desktop → Settings → Extensions."
+
+
+def doctor(*argv):
+    """Run `zenpilot doctor` with argv, returning (exit code, the checks by name)."""
+    import contextlib
+    import io
+
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        code = cli.doctor(cli.argparse.Namespace(json=True))
+    return code, {c["name"]: c for c in json.loads(out.getvalue())}
+
+
+@pytest.fixture
+def ready(tmp_path, machine, zen_dir, monkeypatch):
+    """Everything set up: the zenpilot profile with its prefs, Zen listening, Claude Code registered."""
+    set_config_value("profile", "zenpilot", tmp_path / "config.toml")
+    zen.ensure_prefs(zen_dir / "Profiles/abc.zenpilot", [zen.SAFE_PREF, zen.WELCOME_PREF])
+    monkeypatch.setattr(zen, "port_open", lambda port: True)
+
+    async def tabs(port):
+        return ["* 1  https://example.com/  Example"]
+
+    monkeypatch.setattr(cli, "_tab_lines", tabs)
+    machine.add("claude")
+    machine.claude = "/home/me/.local/bin/zenpilot"
+    return machine
+
+
+def test_doctor_groups_its_checks(ready, capsys):
+    assert cli.doctor(None) == 0
+    out = capsys.readouterr().out
+    heads = [line for line in out.splitlines() if line and not line.startswith(" ")]
+    assert heads == ["zenpilot", "Settings", "Zen", "Popups", "Claude"]
+    assert "✗" not in out and "→" not in out
+    assert "  ✓ Remote control: on port 9222. Tabs (* = active):\n      * 1  https://example.com/  Example\n" in out
+    assert "  ✓ Questions: zenity on display :0" in out
+    assert "  ✓ Claude Code: /home/me/.local/bin/zenpilot (user scope)" in out
+    assert "  – Claude Desktop: not installed" in out
+
+
+def test_doctor_json_lists_every_check(ready, monkeypatch, capsys):
+    monkeypatch.setattr(zen, "port_open", lambda port: False)
+    set_config_value("auto_launch", False, cli.CONFIG_PATH)
+    code, checks = doctor()
+    assert code == 1
+    assert set(checks["Remote control"]) == {"section", "name", "status", "detail", "fix"}
+    assert checks["Remote control"] == {
+        "section": "Zen",
+        "name": "Remote control",
+        "status": "problem",
+        "detail": "Zen isn't listening on port 9222",
+        "fix": "Run `zenpilot launch`.",
+    }
+    assert checks["Profile"]["status"] == "ok" and checks["Claude Code"]["status"] == "ok"
+    assert {c["section"] for c in checks.values()} == set(cli.SECTIONS)
+
+
+def test_doctor_says_how_to_fix_each_problem(ready, zen_dir, monkeypatch, capsys):
+    (zen_dir / "Profiles/abc.zenpilot/user.js").unlink()
+    monkeypatch.setattr(zen, "port_open", lambda port: False)
+    monkeypatch.setattr(zen, "holder", lambda path: 123)
+    assert cli.doctor(None) == 1
+    out = capsys.readouterr().out
+    assert "  ✗ Protections: remote.prefs.recommended isn't false in " in out
+    assert "  ✗ Remote control: Zen is open on 'zenpilot' without remote control\n    → Run `zenpilot launch`" in out
+    for line, after in zip(out.splitlines(), out.splitlines()[1:], strict=False):
+        if line.lstrip().startswith("✗"):
+            assert after.startswith("    → ")
+
+
+def test_doctor_checks_popup_tools_on_linux(machine, monkeypatch):
+    fix = "sudo apt install zenity (or allow sites ahead of time: zenpilot allow <site>)"
+    machine.clear()
+    code, checks = doctor()
+    assert code == 1 and checks["Questions"]["status"] == "problem" and checks["Questions"]["fix"] == fix
+    assert checks["Notifications"]["status"] == "warning"
+    machine.update({"zenity", "kdialog", "notify-send"})
+    monkeypatch.setenv("XDG_CURRENT_DESKTOP", "KDE")
+    code, checks = doctor()
+    assert checks["Questions"]["detail"] == "kdialog on display :0" and checks["Notifications"]["status"] == "ok"
+    monkeypatch.delenv("DISPLAY")
+    code, checks = doctor()
+    assert code == 1 and "no display" in checks["Questions"]["detail"]
+
+
+def test_doctor_skips_popup_tools_when_prompts_are_off_or_on_a_mac(machine, monkeypatch):
+    machine.clear()
+    monkeypatch.setattr(zen, "MAC", True)
+    assert doctor()[1]["Questions"]["status"] == "ok"
+    monkeypatch.setattr(zen, "MAC", False)
+    set_config_value("prompts", False, cli.CONFIG_PATH)
+    code, checks = doctor()
+    assert checks["Questions"]["status"] == "na" and "Notifications" not in checks
+
+
+def test_doctor_reads_claude_codes_config_without_claude(machine, monkeypatch, tmp_path):
+    entry = {"command": "/opt/zp", "args": ["x"]}
+    cli.CLAUDE_CODE_CONFIG.write_text(json.dumps({"projects": {str(tmp_path): {"mcpServers": {"zenpilot": entry}}}}))
+    monkeypatch.chdir(tmp_path)
+    assert doctor()[1]["Claude Code"]["detail"] == "/opt/zp x (local scope)"
+    cli.CLAUDE_CODE_CONFIG.write_text(json.dumps({"mcpServers": {"zenpilot": entry}}))
+    assert doctor()[1]["Claude Code"]["detail"] == "/opt/zp x (user scope)"
+    cli.CLAUDE_CODE_CONFIG.write_text("{}")
+    check = doctor()[1]["Claude Code"]
+    assert check["status"] == "warning"
+    assert check["fix"] == "Put `claude` on your PATH, then run `zenpilot setup`."  # setup needs it
+
+
+@pytest.mark.parametrize(
+    "not_found",
+    [
+        'No MCP server named "zenpilot". Run `claude mcp add` to add one.',
+        "No MCP server found with name: zenpilot",  # older Claude Code
+    ],
+)
+def test_doctor_asks_claude_when_its_on_path(machine, not_found):
+    machine.add("claude")
+    machine.not_found = not_found
+    cli.CLAUDE_CODE_CONFIG.write_text(json.dumps({"mcpServers": {"zenpilot": {"command": "stale"}}}))
+    assert doctor()[1]["Claude Code"]["status"] == "warning"  # `claude mcp get` knows better than the file
+    assert ["/usr/bin/claude", "mcp", "get", "zenpilot"] in machine.calls
+
+
+def test_doctor_reads_the_file_when_claude_fails(machine, monkeypatch):
+    machine.add("claude")
+    cli.CLAUDE_CODE_CONFIG.write_text(json.dumps({"mcpServers": {"zenpilot": {"command": "/opt/zp"}}}))
+
+    def hangs(cmd, **kw):
+        raise subprocess.TimeoutExpired(cmd, 10)
+
+    monkeypatch.setattr(cli.subprocess, "run", hangs)
+    assert doctor()[1]["Claude Code"]["detail"] == "/opt/zp (user scope)"
+    failed = subprocess.CompletedProcess([], 1, "", "Not logged in")
+    monkeypatch.setattr(cli.subprocess, "run", lambda cmd, **kw: failed)
+    assert doctor()[1]["Claude Code"]["detail"] == "/opt/zp (user scope)"
+
+
+def test_claude_code_config_follows_claude_config_dir(monkeypatch, tmp_path):
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    assert cli._claude_code_config() == tmp_path / ".claude.json"
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR")
+    assert cli._claude_code_config() == cli.Path.home() / ".claude.json"
+
+
+def test_doctor_shows_config_warnings_and_errors(machine, monkeypatch, tmp_path):
+    cfg = load_config(tmp_path / "config.toml")
+    cfg.warnings = ["unknown key 'alowlist'"]
+    monkeypatch.setattr(cli, "load_config", lambda: cfg)
+    code, checks = doctor()
+    assert checks["Config"]["status"] == "warning" and checks["Config"]["detail"] == "unknown key 'alowlist'"
+    (tmp_path / "config.toml").write_text("allowlist = [")
+    monkeypatch.setattr(cli, "load_config", lambda: load_config(tmp_path / "config.toml"))
+    code, checks = doctor()
+    assert code == 1 and checks["Config"]["status"] == "problem"
+    assert checks["Installed"]["status"] == "ok" and "Claude Code" in checks  # the rest is still checked
+
+
+def uninstall(yes=False, purge=False, delete_profile=False):
+    return cli.uninstall(cli.argparse.Namespace(yes=yes, purge=purge, delete_profile=delete_profile))
+
+
+@pytest.fixture
+def installed(machine, zen_dir, tmp_path):
+    """Set up everywhere: Claude Code, Claude Desktop (beside another server), and the everyday profile's user.js."""
+    machine.add("claude")
+    machine.claude = "/home/me/.local/bin/zenpilot"
+    everyday = zen_dir / "Profiles/x.Default (release)"
+    everyday.mkdir()
+    (everyday / "user.js").write_text('user_pref("mine", 1);\n')
+    zen.ensure_prefs(everyday, [zen.SAFE_PREF, zen.DIALOG_PREF])
+    set_config_value("profile", "Default (release)", cli.CONFIG_PATH)
+    cli.DESKTOP_CONFIG.parent.mkdir()
+    servers = {"other": {"command": "x"}, "zenpilot": {"command": "zp"}}
+    cli.DESKTOP_CONFIG.write_text(json.dumps({"mcpServers": servers, "preferences": {"a": 1}}))
+    return everyday
+
+
+def test_uninstall_without_a_terminal_only_prints_the_plan(installed, machine, capsys):
+    before = (installed / "user.js").read_text(), cli.DESKTOP_CONFIG.read_text()
+    assert uninstall() == 1
+    out = capsys.readouterr().out
+    assert out.startswith(
+        "This removes:\n"
+        "  - zenpilot from Claude Code (`claude mcp remove --scope user zenpilot`)\n"
+        f"  - the zenpilot entry in {cli.DESKTOP_CONFIG}\n"
+        "  - zenpilot's prefs from user.js in the Zen profile 'Default (release)'\n"
+        "It keeps:\n"
+        "  - the 'zenpilot' Zen profile (--delete-profile deletes it)\n"
+    )
+    assert out.endswith(
+        "Left for you:\n"
+        "  - Claude Desktop: restart it, so it stops starting zenpilot.\n"
+        "  - Zen keeps the values zenpilot set: reset dom.successive_dialog_time_limit in about:config.\n"
+        "Run `zenpilot uninstall --yes` to go ahead.\n"
+    )
+    assert ((installed / "user.js").read_text(), cli.DESKTOP_CONFIG.read_text()) == before
+    assert not any("remove" in cmd for cmd in machine.calls)
+
+
+def test_uninstall_asks_first(installed, monkeypatch, capsys):
+    monkeypatch.setattr(cli, "_interactive", lambda: True)
+    questions = []
+    monkeypatch.setattr("builtins.input", lambda q: questions.append(q) or "")
+    assert uninstall() == 1
+    out = capsys.readouterr().out
+    assert questions == ["Continue? [y/N] "] and "Nothing changed." in out
+    assert out.index("Left for you:") < out.index("Nothing changed.")  # shown before the question
+    assert "zenpilot" in json.loads(cli.DESKTOP_CONFIG.read_text())["mcpServers"]
+    monkeypatch.setattr("builtins.input", lambda q: "y")
+    assert uninstall() == 0
+    assert "zenpilot" not in json.loads(cli.DESKTOP_CONFIG.read_text())["mcpServers"]
+
+
+def test_uninstall_yes_removes_zenpilot_and_keeps_the_rest(installed, machine, zen_dir, capsys):
+    assert uninstall(yes=True) == 0
+    out = capsys.readouterr().out
+    assert "✓ Removed zenpilot from Claude Code" in out and "✗" not in out
+    assert ["/usr/bin/claude", "mcp", "remove", "--scope", "user", "zenpilot"] in machine.calls
+    data = json.loads(cli.DESKTOP_CONFIG.read_text())
+    assert data == {"mcpServers": {"other": {"command": "x"}}, "preferences": {"a": 1}}
+    assert (installed / "user.js").read_text() == 'user_pref("mine", 1);\n'
+    assert "reset dom.successive_dialog_time_limit in about:config" in out  # Zen keeps it in prefs.js
+    assert zen.profile_path("zenpilot") and cli.CONFIG_PATH.exists()  # kept without the flags
+    assert "uv tool uninstall" not in out  # this is a checkout, not a uv tool install
+
+
+def test_uninstall_points_to_claude_desktop_for_the_extension(machine, tmp_path, monkeypatch, capsys):
+    ext = cli.DESKTOP_CONFIG.parent / "Claude Extensions/local.mcpb.besaif.zenpilot"
+    ext.mkdir(parents=True)
+    (ext / "manifest.json").write_text(json.dumps({"name": "zenpilot", "version": "0.8.0"}))
+    monkeypatch.setattr(cli, "_uv_tool", lambda: True)
+    assert uninstall() == 0  # nothing to confirm
+    out = capsys.readouterr().out
+    assert "Nothing to remove." in out
+    assert "remove it in Claude Desktop → Settings → Extensions" in out
+    assert out.endswith("Finally: uv tool uninstall zenpilot\n")
+    assert ext.exists()
+
+
+def test_uninstall_purge_deletes_settings_and_logs(installed, tmp_path, monkeypatch, capsys):
+    config, state = tmp_path / "config/zenpilot/config.toml", tmp_path / "state/zenpilot"
+    config.parent.mkdir(parents=True)
+    config.write_text(cli.CONFIG_PATH.read_text())
+    (state / "reports").mkdir(parents=True)
+    (state / "grants.json").write_text("{}")
+    monkeypatch.setattr(cli, "CONFIG_PATH", config)
+    monkeypatch.setattr(safety, "STATE_DIR", state)
+    assert uninstall(yes=True) == 0
+    assert f"settings and logs in {config.parent}, {state} (--purge deletes them)" in capsys.readouterr().out
+    assert config.exists() and state.exists()
+    assert uninstall(yes=True, purge=True) == 0
+    out = capsys.readouterr().out
+    assert f"✓ Removed zenpilot's settings and logs in {config.parent}\n" in out
+    assert f"✓ Removed zenpilot's settings and logs in {state}\n" in out
+    assert not config.parent.exists() and not state.exists()
+
+
+def test_uninstall_purge_never_deletes_a_folder_that_isnt_zenpilots(machine, tmp_path, monkeypatch, capsys):
+    checkout = tmp_path / "zenpilot"  # a clone of zenpilot, holding a config for testing
+    (checkout / ".git").mkdir(parents=True)
+    (checkout / "config.toml").write_text(cli.CONFIG_PATH.read_text())
+    monkeypatch.setattr(cli, "CONFIG_PATH", checkout / "config.toml")
+    monkeypatch.setattr(safety, "STATE_DIR", tmp_path / "state")
+    (tmp_path / "state").mkdir()
+    assert uninstall(yes=True, purge=True) == 0
+    out = capsys.readouterr().out
+    assert f"✓ Removed {checkout / 'config.toml'}" in out
+    assert f"{tmp_path / 'state'}: it isn't only zenpilot's" in out
+    assert (checkout / ".git").exists() and (tmp_path / "state").exists()
+
+
+def test_uninstall_delete_profile(installed, zen_dir, capsys):
+    ini = zen_dir / "profiles.ini"
+    ini.write_text(ini.read_text().replace("Default=Profiles/abc.zenpilot", "Default=Profiles/x.Default (release)"))
+    assert uninstall(yes=True, delete_profile=True) == 0
+    assert "✓ Removed the 'zenpilot' Zen profile" in capsys.readouterr().out
+    assert zen.profile_names() == ["Default (release)"] and not (zen_dir / "Profiles/abc.zenpilot").exists()
+
+
+def test_uninstall_delete_profile_leaves_zens_default_profile_to_zen(installed, zen_dir, capsys):
+    assert uninstall(yes=True, delete_profile=True) == 0  # the rest still goes
+    out = capsys.readouterr().out
+    assert "The 'zenpilot' profile is Zen's default. Remove it in Zen instead: open about:profiles" in out
+    assert "  - the 'zenpilot' Zen profile\n" in out and "✓ Removed zenpilot from Claude Code" in out
+    assert zen.profile_path("zenpilot") and "zenpilot" not in json.loads(cli.DESKTOP_CONFIG.read_text())["mcpServers"]
+
+
+def test_uninstall_delete_profile_without_one(installed, zen_dir, capsys):
+    ini = zen_dir / "profiles.ini"
+    ini.write_text(ini.read_text().replace("Name=zenpilot", "Name=other"))
+    assert uninstall(yes=True, delete_profile=True) == 0
+    assert "There's no 'zenpilot' Zen profile to delete." in capsys.readouterr().out
+
+
+def test_uninstall_delete_profile_refuses_while_zen_runs(installed, zen_dir, monkeypatch):
+    monkeypatch.setattr(zen, "holder", lambda path: 123)
+    before = cli.DESKTOP_CONFIG.read_text()
+    with pytest.raises(zen.ZenError, match="Zen is open"):
+        uninstall(yes=True, delete_profile=True)
+    assert cli.DESKTOP_CONFIG.read_text() == before and zen.profile_path("zenpilot")  # nothing done
+
+
+PROFILES = """[General]
+StartWithLastProfile=1
+
+[Profile2]
+Name=Work
+IsRelative=1
+Path=Profiles/w.Work
+
+[Profile0]
+Name=Default (release)
+IsRelative=1
+Path=Profiles/x.Default (release)
+Default=1
+
+[Profile1]
+Name=zenpilot
+IsRelative=1
+Path=Profiles/abc.zenpilot
+
+[Install123]
+Default=Profiles/x.Default (release)
+Locked=1
+"""
+
+
+def test_delete_profile_renumbers_the_profiles_after_it(zen_dir, monkeypatch):
+    monkeypatch.setattr(zen, "holder", lambda path: None)
+    (zen_dir / "profiles.ini").write_text(PROFILES)
+    (zen_dir / "Profiles/abc.zenpilot/prefs.js").write_text("")
+    assert zen.delete_profile("zenpilot") == zen_dir / "Profiles/abc.zenpilot"
+    after = PROFILES.replace("[Profile2]", "[Profile1]")
+    after = after.replace("[Profile1]\nName=zenpilot\nIsRelative=1\nPath=Profiles/abc.zenpilot\n\n", "")
+    assert (zen_dir / "profiles.ini").read_text() == after
+    assert zen.profile_names() == ["Work", "Default (release)"]
+    assert not (zen_dir / "Profiles/abc.zenpilot").exists()
+
+
+def test_delete_profile_refuses_what_isnt_safe(zen_dir, monkeypatch, tmp_path):
+    monkeypatch.setattr(zen, "holder", lambda path: None)
+    with pytest.raises(zen.ZenError, match="only deletes its own"):
+        zen.delete_profile("Default (release)")
+    with pytest.raises(zen.ZenError, match="Zen's default.*about:profiles"):
+        zen.delete_profile("zenpilot")  # the zen_dir fixture makes it the install's default
+    outside = PROFILES.replace("IsRelative=1\nPath=Profiles/abc.zenpilot", f"IsRelative=0\nPath={tmp_path}")
+    (zen_dir / "profiles.ini").write_text(outside)
+    with pytest.raises(zen.ZenError, match="outside Zen's folder"):
+        zen.delete_profile("zenpilot")
+    (zen_dir / "profiles.ini").write_text(PROFILES)
+    monkeypatch.setattr(zen, "holder", lambda path: 123 if "Work" in str(path) else None)
+    with pytest.raises(zen.ZenError, match="Zen is open"):
+        zen.delete_profile("zenpilot")
+    assert (zen_dir / "profiles.ini").read_text() == PROFILES and (zen_dir / "Profiles/abc.zenpilot").exists()
