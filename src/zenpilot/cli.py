@@ -820,8 +820,11 @@ def _copy(text: str) -> bool:
 def _target(r: dict) -> str:
     """What a logged call acted on, in a few words."""
     p = r.get("params", {})
-    if "ref" not in p:
-        return p.get("url") or p.get("tab_id") or ""
+    if isinstance(fields := p.get("fields"), list) and fields:  # fill_form; the values are only lengths
+        refs = [str(f.get("ref")) for f in fields if isinstance(f, dict)]
+        return f"{len(fields)} field{'s' * (len(fields) != 1)}: {', '.join(refs)}"
+    if p.get("ref") is None:  # read_page without a ref logs ref: null
+        return p.get("url") or p.get("tab_id") or r.get("tab") or ""
     target = f"{p['ref']} {p.get('element', '')}".strip()
     return target + (": " + ", ".join(Path(f).name for f in p["paths"]) if p.get("paths") else "")
 

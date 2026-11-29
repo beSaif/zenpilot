@@ -210,14 +210,28 @@ async def test_after_stop_asks_whether_to_continue(env, badge):
     badge.stopped = True
     server._doing = "Clicking “Pay”"
     answers += ["Keep Stopped", "Continue"]
-    with pytest.raises(server.Blocked, match="pressed Stop"):
+    with pytest.raises(server.Blocked) as e:
         await server._after_stop(cfg())
+    assert str(e.value) == "The user chose to keep zenpilot stopped. Don't try again; ask them what to do."
     message, buttons, default, cancel = asked[0]
     assert message == "Let Claude continue in Zen?\n\nYou pressed Stop while Claude was clicking “Pay”."
     assert buttons == ["Keep Stopped", "Continue"] and default == "Keep Stopped" and cancel is None
     assert badge.needs == ["Let Claude continue in Zen? Answer the zenpilot popup.", None]
     await server._after_stop(cfg())
     assert badge.stopped is False and server._doing == ""
+
+
+async def test_after_stop_says_when_nobody_answered(env, badge):
+    _, answers, _ = env
+    badge.stopped = True
+    answers.append(None)  # timed out, or the popup failed: no answer, so not a Continue
+    with pytest.raises(server.Blocked) as e:
+        await server._after_stop(cfg())
+    assert str(e.value) == (
+        "Nobody answered the popup asking whether Claude may continue after Stop (it closes after 45s), "
+        "so zenpilot stays stopped. Ask the user how to go on; trying again asks them again."
+    )
+    assert badge.stopped is True
 
 
 async def test_after_stop_without_popups_keeps_stopped(env, badge, monkeypatch):

@@ -70,6 +70,10 @@ NETWORK_IDLE_MS = 500  # with no request in flight for this long, wait_for's net
 # several Claude Code sessions take turns. Zen renames every tab and node in a new
 # session, so tabs get their old ids back by URL, and refs are found again by role and name.
 IDLE_RELEASE_SECONDS = 120
+# After an idle release the badge says zenpilot let go, then goes by itself this much later. It
+# can't be told to go: the session has ended by then. Without it, the badge just vanished, and
+# the user, left with no Pause button, thought zenpilot was gone.
+RELEASED_SECONDS = 10
 WAITING_SECONDS = 8  # with no tool call for this long, the badge says Claude is idle
 STEPS = 5  # recent actions the badge lists when its text is clicked
 READ_RETRIES = 3  # extra read_page attempts, 0.5s apart, while the page is near-empty
@@ -108,16 +112,22 @@ CAPABILITIES = {
 # z-indexes inside only order its own children, and a page's sticky header would cover the glow.
 # state: "on", "waiting" (no tool call for a while), "paused", "pausing" and "stopping" (the user
 # pressed the button during an action), "stopped", "needs" (an OS popup waits for the user),
-# "hidden" (for screenshots) or "off". text is the second line; steps the recent actions.
+# "released" (zenpilot let go of Zen when idle), "hidden" (for screenshots) or "off". text is the
+# second line; steps the recent actions.
 # "stopping" has no buttons: Stop is already pressed, and Dismiss comes once the step is done.
+# "released" has none either, as nothing listens to them any more; it goes by itself after linger
+# ms. A CSS animation hides it then too, in case the sandbox, and its timer, ended with the session.
 # A button sends [name, where it was clicked] (null from the keyboard), so zenpilot can tell
 # the user's click from its own synthetic one landing on the badge.
-BADGE_JS = """(state, send, text, steps) => {
+BADGE_JS = """(state, send, text, steps, linger) => {
   let b = globalThis.zenpilotBadge;
+  clearTimeout(b?.timer);  // a badge that let go of Zen stays if Claude is back before it goes
   if (state === "off") { b?.host.remove(); globalThis.zenpilotBadge = null; return; }
   // Taken out of the page, say by document.open(), which also drops its listeners: build a new one.
   if (b && !b.host.isConnected) b = null;
   if (!b) {
+    // One that an earlier session's sandbox left, still saying zenpilot let go, would show beside it.
+    for (const old of document.querySelectorAll("zenpilot-badge")) old.remove();
     const host = document.createElement("zenpilot-badge");
     const root = host.attachShadow({mode: "closed"});
     root.innerHTML = `<style>
@@ -150,7 +160,7 @@ BADGE_JS = """(state, send, text, steps) => {
       button.text.more { cursor: pointer; }
       button.text.more:hover { text-decoration: underline; }
       [data-state=paused] .text, [data-state=stopped] .text, [data-state=needs] .text,
-        [data-state=waiting] .text { white-space: normal; }
+        [data-state=waiting] .text, [data-state=released] .text { white-space: normal; }
       .steps { margin: 2px 0 6px; padding: 0 0 6px; list-style: none; border-bottom: 1px solid rgba(255, 255, 255, .14);
         color: rgba(255, 255, 255, .75); font-size: 11px; line-height: 15px; }
       .steps li { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -167,10 +177,13 @@ BADGE_JS = """(state, send, text, steps) => {
       [data-state=needs], [data-state=needs] ~ * { --accent: 245, 165, 36; --word: #fcd34d; }
       [data-state=needs] { box-shadow: 0 0 0 2px rgb(var(--accent)), 0 4px 16px rgba(0, 0, 0, .35); }
       [data-state=paused], [data-state=pausing], [data-state=stopping] { --word: #e4e4e7; }
-      [data-state=stopped] { --word: #d4d4d8; }
-      [data-state=stopped] svg { filter: grayscale(1); opacity: .7; }
-      [data-state=stopped] ~ .glow, [data-state=stopped] ~ .ring { display: none; }
+      [data-state=stopped], [data-state=released] { --word: #d4d4d8; }
+      [data-state=stopped] svg, [data-state=released] svg { filter: grayscale(1); opacity: .7; }
+      [data-state=stopped] ~ .glow, [data-state=stopped] ~ .ring,
+        [data-state=released] ~ .glow, [data-state=released] ~ .ring { display: none; }
+      [data-state=released] { padding-right: 12px; animation: leave .3s ease-in var(--linger) forwards; }
       @keyframes breathe { 50% { opacity: .7; } }
+      @keyframes leave { to { opacity: 0; visibility: hidden; } }
       @media (prefers-reduced-motion: reduce) { .glow { animation: none; } }
     </style><div class="pill" role="region" aria-label="zenpilot">
       <ol class="steps" hidden></ol>
@@ -205,7 +218,7 @@ BADGE_JS = """(state, send, text, steps) => {
   b.host.hidden = state === "hidden";
   if (state === "hidden") return;
   const words = {on: "Working", waiting: "Idle", paused: "Paused", pausing: "Pausing", stopping: "Stopping",
-    stopped: "Stopped", needs: "Needs you"};
+    stopped: "Stopped", needs: "Needs you", released: "Idle"};
   const shown = {on: "pause stop", waiting: "pause stop", paused: "resume stop", pausing: "resume stop",
     needs: "stop", stopped: "dismiss"}[state]?.split(" ") || [];
   b.pill.dataset.state = state;
@@ -223,6 +236,13 @@ BADGE_JS = """(state, send, text, steps) => {
   // Announce changes of state, not every action.
   if (state !== b.state) b.live.textContent = state === "on" ? "zenpilot is working" : words[state] + ". " + text;
   b.state = state;
+  if (state === "released") {
+    b.pill.style.setProperty("--linger", linger + "ms");
+    b.timer = setTimeout(() => {
+      b.host.remove();
+      if (globalThis.zenpilotBadge === b) globalThis.zenpilotBadge = null;
+    }, linger);
+  }
 }""".replace(
     "LOGO", (files("zenpilot") / "logo.svg").read_text().strip().replace("<svg ", '<svg aria-hidden="true" ', 1)
 )
@@ -965,7 +985,18 @@ class Browser:
     async def _release_if_idle(self) -> None:
         async with self._lock:
             if self._busy == 0:
+                if self._badge_tab and self.connected and self._look()[0] != "off":
+                    await self._badge(self._badge_tab, "released", self._released())
+                    self._badge_tab = None  # so close() leaves it to go by itself
                 await self.close()
+
+    def _released(self) -> str:
+        """The badge's last words before an idle release. Pause and Stop outlive it, as this object does."""
+        if self.stopped:
+            return "zenpilot let go of Zen. It stays stopped when Claude comes back."
+        if self.paused:
+            return "zenpilot let go of Zen. It stays paused when Claude comes back."
+        return "zenpilot let go of Zen. It comes back when Claude acts again."
 
     async def call(self, method: str, params: dict | None = None, timeout: float = 30) -> dict:
         try:
@@ -1010,6 +1041,7 @@ class Browser:
                         {"type": "channel", "value": {"channel": "zenpilot"}},
                         _arg(action),
                         _arg(list(self._steps)),
+                        _arg(RELEASED_SECONDS * 1000),
                     ],
                     "awaitPromise": False,
                     "resultOwnership": "none",

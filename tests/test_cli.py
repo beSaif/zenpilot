@@ -667,6 +667,27 @@ def test_log_prints_a_timeline(tmp_path, monkeypatch, capsys):
     assert capsys.readouterr().out.count("\n") == 2  # the header and the call
 
 
+def test_log_names_the_tab_and_the_fields_a_call_worked_on(tmp_path, monkeypatch, capsys):
+    path, log = tmp_path / "config.toml", tmp_path / "audit.jsonl"
+    path.write_text(f'audit_log = "{log}"\n')
+    monkeypatch.setattr(cli, "load_config", lambda: load_config(path))
+    fields = [{"ref": "r4", "value": {"chars": 3}}, {"ref": "r5", "value": {"chars": 4}}]
+    calls = [
+        {"tool": "read_page", "params": {"ref": None, "tab_id": None}, "tab": "t4"},
+        {"tool": "read_page", "params": {"ref": None, "tab_id": "t2"}, "tab": "t2"},
+        {"tool": "read_page", "params": {"ref": None, "tab_id": None}},  # an older log
+        {"tool": "fill_form", "params": {"fields": fields, "submit_ref": None, "tab_id": "t4"}, "tab": "t4"},
+        {"tool": "fill_form", "params": {"fields": fields[:1], "submit_ref": None, "tab_id": None}},
+    ]
+    log.write_text("".join(json.dumps({"ts": "2026-10-28T06:40:00+00:00", "ok": True} | c) + "\n" for c in calls))
+    cli.log(type("Args", (), {"n": 0, "errors": False}))
+    out = capsys.readouterr().out.splitlines()
+    assert "read_page  t4 " in out[1] and "read_page  t2 " in out[2]
+    assert out[3].split() == ["Oct", "28", out[3].split()[2], "read_page", "ok"]  # nothing to name
+    assert "fill_form  2 fields: r4, r5 " in out[4] and "fill_form  1 field: r4 " in out[5]
+    assert not any("None" in line for line in out)
+
+
 def test_log_fits_long_calls_in_120_columns(tmp_path, monkeypatch, capsys):
     path, log = tmp_path / "config.toml", tmp_path / "audit.jsonl"
     path.write_text(f'audit_log = "{log}"\n')
