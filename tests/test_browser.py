@@ -5,7 +5,7 @@ import asyncio
 import pytest
 
 from zenpilot.bidi import BiDiError
-from zenpilot.browser import DIALOG_CHARS, NETWORK_LIMIT, Browser, BrowserError
+from zenpilot.browser import DIALOG_CHARS, NETWORK_LIMIT, Browser, BrowserError, BrowserTimeout
 from zenpilot.tree import Item, Ref
 
 
@@ -932,7 +932,7 @@ class FormBrowser(FakeBrowser):
         return self._step("check", key, want), f"Checked {key}.", self.nav.get(key, "")
 
     async def _prepare(self, key, ref):
-        return "BUTTON", "", ""
+        return getattr(self, "tags", {}).get(key, "BUTTON"), "", ""
 
     async def _settle(self, ref, action):
         await action()
@@ -1023,7 +1023,7 @@ async def test_fill_form_stops_when_a_field_navigates_the_page():
     with pytest.raises(BrowserError) as e:
         await b.fill_form([(name, "Ada"), (size, "Large"), (gift, "true")])
     assert str(e.value) == (
-        f"Field 2 of 3 ({size}) was filled, then page navigated to https://shop.example.com/sizes, "
+        f"Field 2 of 3 ({size}) was filled, then page navigated to https://shop.example.com, "
         f"so filling stopped there. Filled: {name}, {size}. Not done: {gift}."
     )
     assert "Large" not in str(e.value) and "Ada" not in str(e.value)  # errors go to the audit log
@@ -1052,6 +1052,66 @@ async def test_fill_form_stops_when_a_checkbox_navigates_the_page():
         f"Typed 3 characters into {name}.\nChecked {express}. Page navigated to https://shop.example.com/express."
     )
     assert ("changes",) not in b.did
+
+
+async def test_a_navigation_that_stops_fill_form_keeps_the_typed_values_in_its_url_out_of_the_error():
+    b = FormBrowser(*FORM)
+    name, size, gift, *_ = b.keys
+    # A GET search form that submits when its sort changes: the URL holds what was typed.
+    b.nav[size] = "Page navigated to https://ada:secret@shop.example.com:8443/s?q=Ada+Lovelace#Ada. A new tab t2 opened"
+    with pytest.raises(BrowserError) as e:
+        await b.fill_form([(name, "Ada Lovelace"), (size, "Large"), (gift, "true")])
+    assert "Ada" not in str(e.value) and "secret" not in str(e.value)
+    assert "then page navigated to https://shop.example.com:8443. A new tab t2 opened, so filling stopped" in str(
+        e.value
+    )
+    b.nav[size] = "Page navigated to data:text/html,Ada"
+    with pytest.raises(BrowserError, match="then page navigated to a data: URL, so") as e:
+        await b.fill_form([(size, "Large"), (gift, "true")])
+    assert "Ada" not in str(e.value)
+
+
+async def test_fill_form_stops_at_a_dialog_a_field_opened():
+    b = FormBrowser(*FORM)
+    name, size, gift, express, order = b.keys
+
+    async def check_opens_confirm(key, want):
+        b._dialogs["a"] = {"context": "a", "type": "confirm", "message": "Ada, really?"}
+        return Ref("t1", "a", "n", key), f"Clicked {key}.", ""
+
+    b._check = check_opens_confirm
+    with pytest.raises(BrowserError) as e:
+        await b.fill_form([(name, "Ada"), (gift, "true"), (size, "Large")], order)
+    assert str(e.value) == (
+        f"Field 2 of 3 ({gift}) was filled, then the page opened a dialog, so filling stopped there. "
+        f"Answer it with handle_dialog. Filled: {name}, {gift}. Not done: {size}, {order}."
+    )
+    assert "really" not in str(e.value)  # the page wrote the dialog's message: not for the audit log
+    b.did.clear()
+    b._dialogs.clear()  # the user answered it
+    out = await b.fill_form([(name, "Ada"), (express, "true")])  # the last field: its changes show the dialog
+    assert b.did == [("type", name, "Ada"), ("changes",)] and out.endswith('+ "Thanks!"')
+
+
+async def test_fill_form_picks_an_option_in_a_combobox_that_isnt_a_text_field():
+    b = FormBrowser('combobox "Country"', 'combobox "City"')
+    country, city = b.keys
+    b.tags = {city: "INPUT"}  # Country is a div with role combobox, as custom dropdowns are
+    await b.fill_form([(country, "Norway"), (city, "Oslo")])
+    assert b.did[:2] == [("choose", country, "Norway", "the value given"), ("type", city, "Oslo")]
+
+
+async def test_a_submit_click_that_fails_says_what_was_filled():
+    b = FormBrowser(*FORM)
+    name, *_, order = b.keys
+
+    async def times_out(ref, action):
+        raise BrowserTimeout("Zen didn't answer in time.")
+
+    b._settle = times_out
+    with pytest.raises(BrowserError) as e:
+        await b.fill_form([(name, "Ada")], order)
+    assert str(e.value) == f"Clicking {order} failed: Zen didn't answer in time. Filled: {name}."
 
 
 class CheckBrowser(FakeBrowser):
@@ -1097,6 +1157,18 @@ async def test_checking_clicks_only_when_needed_and_checks_it_took():
     b = CheckBrowser('switch "Dark"', [None])
     with pytest.raises(BrowserError, match="doesn't say whether it's checked. Use click"):
         await b._check(b.key, True)
+
+
+async def test_a_checkbox_that_opens_a_dialog_isnt_polled_while_the_dialog_blocks_the_page():
+    b = CheckBrowser('checkbox "Delete my data"', [False])
+
+    async def click_opens_confirm(ref):
+        b.clicks += 1
+        b._dialogs["a"] = {"context": "a", "type": "confirm", "message": "Sure?"}
+
+    b._click = click_opens_confirm
+    assert (await b._check(b.key, True))[1:] == (f"Clicked {b.key}.", "")
+    assert b.reads == 1  # only before the click
 
 
 async def test_a_bad_date_is_refused_without_repeating_it():

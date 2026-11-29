@@ -565,19 +565,24 @@ async def test_fill_form(site, config):
         assert "not a field to fill: use click" in refused and "Nothing was filled" in refused
         page = await s.ok("read_page")
         assert 'textbox "Name" value="Ada Lovelace"' in page  # Grace wasn't typed
+        name = ref(page, "textbox", "Name")  # the read_page above expired the old one
         stale = await s.err("fill_form", fields=[{"ref": name, "value": "Grace"}, {"ref": "r999999", "value": "x"}])
-        assert "Unknown ref" in stale
+        assert "Unknown ref 'r999999'" in stale
+
+        # A radio that submits its form: filling stops there, and the next page isn't reported as changes.
+        # The URL it went to holds the search typed before it, so the error leaves all but the site out.
+        page = await s.ok("read_page")
+        search, sort = ref(page, "textbox", "Search"), ref(page, "radio", "Sort by price")
+        name = ref(page, "textbox", "Name")
+        fields = [{"ref": search, "value": "Grace Hopper"}, {"ref": sort, "value": "true"}, {"ref": name, "value": "x"}]
+        stopped = await s.err("fill_form", fields=fields)
+        assert f"Field 2 of 3 ({sort}) was filled, then page navigated to {site}, so filling stopped there" in stopped
+        assert f"Filled: {search}, {sort}. Not done: {name}." in stopped, stopped
+        assert "Grace" not in stopped and "page2" not in stopped
+        assert "page2.html?q=Grace+Hopper&sort=price" in await s.ok("list_tabs")  # it did go there
 
         audit = config.audit.read_text()
         assert "Ada" not in audit and "Leave at the door" not in audit and "Grace" not in audit  # typed text
-
-        # A radio that submits its form: filling stops there, and the next page isn't reported as changes.
-        page = await s.ok("read_page")
-        sort, name = ref(page, "radio", "Sort by price"), ref(page, "textbox", "Name")
-        stopped = await s.err("fill_form", fields=[{"ref": sort, "value": "true"}, {"ref": name, "value": "Grace"}])
-        assert f"Field 1 of 2 ({sort}) was filled, then page navigated to" in stopped, stopped
-        assert "page2.html?sort=price, so filling stopped there" in stopped
-        assert f"Filled: {sort}. Not done: {name}." in stopped and "Grace" not in stopped
 
 
 async def test_wait_for_text_to_go_and_the_network_to_go_idle(site, config):

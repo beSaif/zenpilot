@@ -664,8 +664,8 @@ class FormField(TypedDict):
 async def fill_form(fields: list[FormField], submit_ref: str | None = None, tab_id: str | None = None) -> str:
     """Fill several fields of a form in one go, e.g. [{"ref": "r3", "value": "Ada"}, {"ref": "r5", "value": "true"}].
 
-    Text fields and comboboxes get their content replaced, like type (dates and times take type's
-    formats). A <select> or listbox gets the option whose text is value, like select. Checkboxes,
+    Text fields get their content replaced, like type (dates and times take type's formats). A <select>,
+    listbox or dropdown that isn't a text field gets the option whose text is value, like select. Checkboxes,
     radios and switches take "true" or "false". Fields are filled in order; on a failure it stops and
     says which were filled. submit_ref, if given, is clicked at the end, e.g. the form's submit button.
     Reports what changed on the page once, at the end, like click. All refs must be from one tab (tab_id, if given).

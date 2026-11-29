@@ -431,6 +431,28 @@ def _site(url: str) -> str:
     return urlsplit(url).hostname or ""
 
 
+def _without_paths(nav: str) -> str:
+    """A navigation note from _settle with each URL cut to its scheme and host.
+
+    A GET form that submits on a change puts the values typed so far in the URL's query,
+    and typed text stays out of errors.
+    """
+    prefix = "Page navigated to "
+    notes = []
+    for note in nav.split(". "):  # how _settle joins them; URLs have no spaces
+        if note.startswith(prefix):
+            u = urlsplit(note.removeprefix(prefix))
+            host = u.netloc.rpartition("@")[2]  # never a user:password@ part
+            if host:
+                note = prefix + f"{u.scheme}://{host}"
+            elif u.scheme in ("about", "file"):
+                note = prefix + u._replace(query="", fragment="").geturl()
+            else:  # a data: URL holds the whole page
+                note = prefix + f"a {u.scheme}: URL"
+        notes.append(note)
+    return ". ".join(notes)
+
+
 def _contexts(items: list[Item]) -> dict[int, str]:
     """For each item (by index) inside a dialog or a named form, a prefix like 'in dialog "Confirm": '.
 
@@ -1493,12 +1515,16 @@ class Browser:
             opt_ref = replace(ref, shared_id=opt["sharedId"])
             await self._wait_still(key, opt_ref)  # a click on a popup that's still animating open can miss
             nav = await self._settle(ref, lambda: self._click(opt_ref))
+            if not nav and self._tab_dialogs(self.top_context(ref)):
+                # Reading the page would wait for the dialog's answer.
+                return ref, f"Clicked the option {names[0]!r} in {key}{note}.", ""
         chosen, open_ = await self._chosen(ref)
         # Typeahead fills a combobox's text before anything is chosen, so it only counts once the list closes.
         if not open_ and (names[0].lower() in chosen.lower() or (chosen and chosen.lower() in names[0].lower())):
             result = f"Selected {names[0]!r} in {key}{note}."
         else:
-            state = "its list is still open" if open_ else f"it shows {chosen!r}"
+            shown = chosen if len(chosen) <= 80 else chosen[:79] + "…"  # a combobox's whole text, page-set
+            state = "its list is still open" if open_ else f"it shows {shown!r}"
             result = (
                 f"Clicked the option {names[0]!r} in {key}{note}, but {state}, so the choice may not have been "
                 "committed. Check with read_page or screenshot."
@@ -1541,6 +1567,8 @@ class Browser:
             raise BrowserError(f"Radio {key} can't be unchecked by clicking it. Check another option in its group.")
         if nav := await self._settle(ref, lambda: self._click(ref)):
             return ref, f"Clicked {key}{note}.", nav  # the element is gone with the old page
+        if self._tab_dialogs(self.top_context(ref)):
+            return ref, f"Clicked {key}{note}.", ""  # reading the page would wait for the dialog's answer
         for _ in range(5):  # frameworks may update it a moment later
             await asyncio.sleep(0.1)
             if (state := await self.run(ref.context, CHECKED_JS, el)) == want:
@@ -1555,6 +1583,11 @@ class Browser:
         if getattr(self, "paused", False):  # the badge's Pause, where this Browser has one
             return "The user paused zenpilot in Zen. Ask them how to go on."
         return ""
+
+    async def _is_text(self, key: str) -> bool:
+        """Whether the ref's element is an <input> or <textarea>, which take typing."""
+        _, (tag, _, _), _ = await self._target(key, self._prepare)
+        return tag in ("INPUT", "TEXTAREA")
 
     async def fill_form(self, fields: list[tuple[str, str]], submit: str | None = None) -> str:
         """Fill (ref, value) fields in order, click submit if given, then report the page changes once.
@@ -1590,7 +1623,8 @@ class Browser:
             try:
                 if role in TOGGLE_ROLES:
                     ref, result, nav = await self._check(key, value.strip().lower() == "true")
-                elif role in CHOICE_ROLES:
+                elif role in CHOICE_ROLES or (role == "combobox" and not await self._is_text(key)):
+                    # A custom dropdown (a div with role combobox) takes no typing: pick its option.
                     ref, result, nav = await self._choose(key, value, "the value given")
                 else:
                     ref, result = await self._type(key, value)
@@ -1598,14 +1632,17 @@ class Browser:
                 raise BrowserError(f"Field {i + 1} of {len(plan)} ({key}) failed: {e} {progress(i)}") from None
             done.append(key)
             lines.append(result)
+            dialog = not nav and self._tab_dialogs(self.top_context(ref))
+            if (nav or dialog) and (i + 1 < len(plan) or submit):
+                # Not result: it can quote the option the value matched.
+                then = "the page opened a dialog" if dialog else _without_paths(nav)
+                then = then[0].lower() + then[1:]
+                raise BrowserError(
+                    f"Field {i + 1} of {len(plan)} ({key}) was filled, then {then}, so filling stopped there. "
+                    + ("Answer it with handle_dialog. " if dialog else "")
+                    + progress(i + 1)
+                )
             if nav:
-                if i + 1 < len(plan) or submit:
-                    # Not result: it can quote the option the value matched.
-                    then = nav[0].lower() + nav[1:]
-                    raise BrowserError(
-                        f"Field {i + 1} of {len(plan)} ({key}) was filled, then {then}, so filling stopped there. "
-                        f"{progress(i + 1)}"
-                    )
                 return "\n".join(lines) + f" {nav}."
         if submit is not None:
             if why := self._halted():
@@ -1618,7 +1655,12 @@ class Browser:
             lines.append(f"Clicked {submit}{note}.")
             if cover:
                 lines[-1] += f" Note: its center was covered by <{cover}>, which received the click."
-            if nav := await self._settle(sref, lambda: self._click(sref)):
+            try:
+                nav = await self._settle(sref, lambda: self._click(sref))
+            except (BrowserError, BiDiError) as e:
+                # It may have been clicked all the same, so it isn't listed as not done.
+                raise BrowserError(f"Clicking {submit} failed: {e} Filled: {', '.join(done)}.") from None
+            if nav:
                 return "\n".join(lines) + f" {nav}."
         await asyncio.sleep(0.3)  # validation messages and dependent fields show up after input
         return "\n".join(lines) + await self._changes(ref)

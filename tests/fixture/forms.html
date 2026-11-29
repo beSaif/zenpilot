@@ -20,8 +20,9 @@
     <textarea name="notes" aria-label="Notes"></textarea>
     <button type="submit">Order</button>
   </form>
-  <!-- Picking a sort submits at once, as such radios often do. -->
+  <!-- Picking a sort submits at once, as such radios often do, with the search typed so far in the URL. -->
   <form action="page2.html" aria-label="Sort">
+    <input name="q" aria-label="Search">
     <label><input type="radio" name="sort" value="price" onchange="this.form.submit()"> Sort by price</label>
   </form>
   <button id="save" onclick="save()">Save</button> <span id="status"></span>
