@@ -827,6 +827,7 @@ async def wait_for(
     text_gone waits until that text is no longer on the page, e.g. "Loading…". network_idle waits until
     no request has been in flight for 500 ms; it only works on allowed sites, sees only the tab's own
     requests (not its iframes'), and never holds on a page that keeps a request open (streaming, long polling).
+    It holds at once if the request hasn't started yet, so pair it with text, text_gone or a ref when you can.
     Gives up after timeout_ms (100 to 30000). Use it after an action that loads or updates the page,
     instead of guessing a pause. Each poll checks the site, so a redirect to a blocked one ends the wait.
     """
