@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>extras</title>
+<style>
+  body { font-family: sans-serif; margin: 20px; }
+  .zone { display: inline-block; vertical-align: top; width: 180px; min-height: 120px; margin: 8px;
+    padding: 8px; border: 2px dashed #999; }
+  .card { padding: 8px; margin: 4px 0; background: #eef; border: 1px solid #99c; cursor: grab; }
+  #track { position: relative; width: 300px; height: 24px; background: #ddd; margin: 16px 0; }
+  #thumb { position: absolute; left: 0; top: 0; width: 24px; height: 24px; background: #4c4; }
+  #end { position: absolute; right: 0; top: 32px; width: 24px; padding: 0; font-size: 8px; }
+  #track { margin-bottom: 64px; }
+</style>
+</head>
+<body>
+<!-- HTML drag and drop, like Trello: cards are draggable="true", columns take drops. -->
+<div class="zone" tabindex="0" aria-label="To do column">
+  <div class="card" draggable="true" role="button" tabindex="0" id="card">Write report</div>
+</div>
+<div class="zone" tabindex="0" aria-label="Done column" id="done"></div>
+<!-- A slider that follows pointer events, like most drag libraries do. -->
+<div id="track"><div id="thumb" role="slider" tabindex="0" aria-label="Volume" aria-valuenow="0"></div>
+  <button id="end">Slider end</button></div>
+<button ondblclick="log('dblclick:' + event.isTrusted)">Double me</button>
+<button oncontextmenu="log('contextmenu:' + event.isTrusted + ':' + event.button)">Right me</button>
+<button oncontextmenu="event.preventDefault(); log('own menu')">Own menu</button>
+<a href="data:text/plain,zenpilot%20test%20download" download="zenpilot-test-download.txt">Download file</a>
+<!-- A dialog opened by a right click keeps zenpilot from removing its menu guard itself. -->
+<button oncontextmenu="alert('right')">Right alerts</button>
+<button onclick="checkGuards()">Check guards</button>
+<!-- A site that isn't allowlisted (127.0.0.1, while the tests allow localhost) starts a download, then comes back. -->
+<a id="away">Leave and come back</a>
+<pre id="log" aria-label="Log"></pre>
+<script>
+  function log(msg) { document.getElementById("log").textContent += msg + "\n"; }
+  function checkGuards() {
+    // Like the user's own right click, after zenpilot's clicks are done.
+    const menu = new MouseEvent("contextmenu", {bubbles: true, cancelable: true});
+    document.body.dispatchEvent(menu);
+    log("menu canceled:" + menu.defaultPrevented);
+  }
+  document.getElementById("away").href = `http://127.0.0.1:${location.port}/away.html`;
+  const card = document.getElementById("card"), done = document.getElementById("done");
+  card.addEventListener("dragstart", (e) => e.dataTransfer.setData("text/plain", "card"));
+  done.addEventListener("dragover", (e) => e.preventDefault());
+  done.addEventListener("drop", (e) => {
+    e.preventDefault();
+    if (e.dataTransfer.getData("text/plain") === "card") done.append(card);
+    log("drop:" + e.dataTransfer.getData("text/plain"));
+  });
+  const thumb = document.getElementById("thumb"), track = document.getElementById("track");
+  let dragging = false;
+  thumb.addEventListener("pointerdown", (e) => { dragging = true; thumb.setPointerCapture(e.pointerId); });
+  thumb.addEventListener("pointermove", (e) => {
+    if (!dragging) return;
+    const x = Math.max(0, Math.min(e.clientX - track.getBoundingClientRect().left - 12, 276));
+    thumb.style.left = x + "px";
+  });
+  thumb.addEventListener("pointerup", () => {
+    dragging = false;
+    const value = Math.round(parseFloat(thumb.style.left || "0") / 276 * 100);
+    thumb.setAttribute("aria-valuenow", value);
+    log("slider:" + value);
+  });
+</script>
+</body>
+</html>

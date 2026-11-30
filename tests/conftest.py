@@ -1,6 +1,16 @@
-import pytest
+import os
+import tempfile
+from pathlib import Path
 
-from zenpilot import safety
+# Before zenpilot is imported, which reads these: a test that loads the config without faking it
+# writes the default file, and that must never be the user's.
+_scratch = Path(tempfile.mkdtemp(prefix="zenpilot-tests-"))
+os.environ.setdefault("ZENPILOT_CONFIG", str(_scratch / "config.toml"))
+os.environ.setdefault("ZENPILOT_STATE", str(_scratch / "state"))
+
+import pytest  # noqa: E402
+
+from zenpilot import safety  # noqa: E402
 
 
 @pytest.fixture(autouse=True)

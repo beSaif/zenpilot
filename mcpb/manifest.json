@@ -2,18 +2,24 @@
   "manifest_version": "0.4",
   "name": "zenpilot",
   "display_name": "zenpilot",
-  "version": "0.8.0",
-  "description": "Let Claude drive the Zen browser: tabs, reading pages, clicking and typing, behind a site allowlist.",
-  "long_description": "On first use, a dialog asks which Zen profile Claude should use: a separate, logged-out profile zenpilot creates, or your own. zenpilot then starts Zen with remote debugging (offering to reopen it if it's already open) and controls it over WebDriver BiDi. Sites must be allowed first: a dialog asks when Claude needs a new one. Requires Zen (in /Applications on a Mac; on Linux, on PATH or set ZENPILOT_ZEN, plus zenity or kdialog for dialogs). Settings: ~/.config/zenpilot/config.toml.",
+  "version": "0.9.0",
+  "description": "Let Claude use your Zen browser, on the sites you allow.",
+  "long_description": "Let Claude use your Zen browser, kind of like Claude in Chrome but for Zen. There's no browser extension: zenpilot starts Zen with its remote control on and talks to it directly.\n\n### What Claude can do\n\n- Open, switch and close tabs, go to pages, and go back, forward or reload\n- Read a page and find its links, buttons and fields\n- Click, type, fill in forms, pick options, press keys, drag, scroll and upload files\n- Take screenshots, and read the console and network requests to help you debug a site\n\n### You stay in control\n\n- **Only sites you allow.** When Claude needs a new site, a popup asks you. You can also list sites under Allowed sites in this extension's settings.\n- **A glow, Pause and Stop.** While Claude works, the page glows orange and a badge says what it's doing. Press Pause to hold its actions until you resume, or Stop to halt it.\n- **A separate profile.** By default Claude uses its own Zen profile, logged out of everything. You can pick your everyday profile instead.\n- **A log.** Every action is written to a log on your computer. Typed text is left out.\n- **Read-only mode.** Turn it on in the settings to let Claude look but not click or type.\n\nMore settings are in `~/.config/zenpilot/config.toml`.\n\n### Requirements\n\n- [Zen](https://zen-browser.app), in /Applications on a Mac\n- macOS for Claude Desktop\n- On Linux, zenity or kdialog for the popups",
   "author": {
     "name": "beSaif",
     "url": "https://github.com/beSaif"
   },
-  "homepage": "https://github.com/beSaif/zenpilot",
+  "homepage": "https://zenpilot.codesaif.dev",
+  "documentation": "https://github.com/beSaif/zenpilot#readme",
+  "support": "https://github.com/beSaif/zenpilot/issues",
   "repository": {
     "type": "git",
     "url": "https://github.com/beSaif/zenpilot.git"
   },
+  "icon": "icon.png",
+  "screenshots": [
+    "screenshot.png"
+  ],
   "server": {
     "type": "uv",
     "entry_point": "server.py",
@@ -23,22 +29,50 @@
         "run",
         "--directory",
         "${__dirname}",
-        "server.py"
-      ]
+        "server.py",
+        "--upload-dirs",
+        "${user_config.upload_dirs}"
+      ],
+      "env": {
+        "ZENPILOT_DESKTOP": "1",
+        "ZENPILOT_EXTRA_ALLOWLIST": "${user_config.allowed_sites}",
+        "ZENPILOT_READ_ONLY": "${user_config.read_only}"
+      }
+    }
+  },
+  "user_config": {
+    "allowed_sites": {
+      "type": "string",
+      "title": "Allowed sites",
+      "description": "Sites Claude may use, like github.com. Separate several with commas. Adds to the list in config.toml.",
+      "default": ""
+    },
+    "read_only": {
+      "type": "boolean",
+      "title": "Read-only mode",
+      "description": "Claude can look but not click or type.",
+      "default": false
+    },
+    "upload_dirs": {
+      "type": "directory",
+      "title": "Upload folders",
+      "description": "Folders Claude may attach files from.",
+      "multiple": true,
+      "default": []
     }
   },
   "tools": [
     {
       "name": "list_tabs",
-      "description": "List open tabs with ids. The active tab is marked with *. A tab keeps its id while it's open."
+      "description": "List open tabs with ids, marking the user's tab and the one calls without tab_id go to."
     },
     {
       "name": "new_tab",
-      "description": "Open a new tab (it becomes active), optionally loading url."
+      "description": "Open a new tab, optionally loading url. It becomes active and the default for calls without tab_id. Returns the page's outline, like navigate."
     },
     {
       "name": "switch_tab",
-      "description": "Make a tab the active one."
+      "description": "Make a tab the active one and the default for calls without tab_id."
     },
     {
       "name": "close_tab",
@@ -46,15 +80,15 @@
     },
     {
       "name": "navigate",
-      "description": "Load url in a tab and wait for the page to finish loading."
+      "description": "Load url in a tab, or pass 'back', 'forward' or 'reload'. Waits for the page and returns its outline, so you don't need read_page next."
     },
     {
       "name": "read_page",
-      "description": "Outline of the page's visible interactive elements and text."
+      "description": "Outline of the whole page, or of one section by ref: its interactive elements, headings and text."
     },
     {
       "name": "find",
-      "description": "List only the interactive elements whose read_page line contains query, ignoring case."
+      "description": "List the interactive elements whose read_page line contains query, ignoring case, then the text."
     },
     {
       "name": "read_console",
@@ -85,12 +119,20 @@
       "description": "Click an element by ref (from read_page) with a real mouse event."
     },
     {
+      "name": "drag",
+      "description": "Drag an element (by ref) and drop it on another, e.g. to reorder a list or move a card."
+    },
+    {
       "name": "type",
       "description": "Replace the content of a field (by ref) with text using real key events."
     },
     {
       "name": "select",
       "description": "Choose an option in a dropdown (by ref): a <select>, a combobox or a listbox."
+    },
+    {
+      "name": "fill_form",
+      "description": "Fill several form fields (text, dropdowns, checkboxes, radios) in one go, then optionally submit."
     },
     {
       "name": "hover",
@@ -110,7 +152,7 @@
     },
     {
       "name": "scroll",
-      "description": "Scroll the page with the mouse wheel by amount pixels."
+      "description": "Scroll the page with the mouse wheel by amount pixels (down if no direction is given)."
     },
     {
       "name": "resize_window",
@@ -122,7 +164,7 @@
     },
     {
       "name": "get_text",
-      "description": "Readable main text of the page (prefers <main> or a single <article>)."
+      "description": "Readable text of the page (prefers <main> or a single <article>), or of one element by ref."
     },
     {
       "name": "wait_for",

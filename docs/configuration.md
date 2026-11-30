@@ -1,10 +1,13 @@
 # Settings
 
-They live in `~/.config/zenpilot/config.toml`, and changes apply right away.
+They live in `~/.config/zenpilot/config.toml`, and changes apply right away. The easy way to
+change one is `zenpilot config set`, for example `zenpilot config set read_only true`.
+`zenpilot config edit` opens the file and checks it when you're done, and `zenpilot config path`
+says where it is.
 
 ```toml
 allowlist = ["localhost", "127.0.0.1"]   # "example.com" covers its subdomains too
-read_only = false                        # true: Claude can look but not click or type
+read_only = false                        # true: Claude can look but not click, type or resize
 profile = "zenpilot"                     # which Zen profile Claude uses
 auto_launch = true                       # open Zen when Claude needs it
 prompts = true                           # show the popups described in the README
@@ -16,6 +19,13 @@ upload_dirs = []                         # folders Claude may upload files from,
 allow_request_mocking = false            # true: Claude may make a page's requests fail or return stub data
 dangerously_allow_all_sites = false      # skips the allowlist. Please don't.
 ```
+
+On/off settings take `true` or `false`, without quotes. `"true"` or `1` won't work.
+`zenpilot doctor` points out settings it doesn't know, which are often typos.
+
+In Claude Desktop, the extension's settings (Allowed sites, Read-only mode, Upload folders)
+add to these values: sites and folders you list there join the ones here, and Read-only mode
+can turn read-only on but not off.
 
 Uploads need one Firefox setting (`dom.file.createInChild`) in the profile. zenpilot adds it
 once `upload_dirs` isn't empty, and it takes effect the next time Zen starts.
