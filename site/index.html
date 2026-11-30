@@ -129,6 +129,9 @@
   }
   .demo .play:hover { border-color: var(--accent); }
   .demo .play svg { width: 12px; height: 12px; fill: currentColor; }
+  .demo .clips { margin: 16px 0 0; flex-wrap: wrap; gap: 0 28px; }
+  .demo .clips button { padding: 10px 0 8px; min-height: 44px; }
+  .demo .clips button:hover { color: var(--ink); }
   .demo figcaption { font-size: 14px; color: var(--muted); margin-top: 12px; }
 
   section { padding: 72px 0 0; }
@@ -196,6 +199,7 @@
     .hero .sub { font-size: 17px; }
     .demo { margin-top: 28px; }
     .demo .play { right: 8px; bottom: 8px; padding: 6px 10px; }
+    .demo .clips { column-gap: 20px; }
     section { padding-top: 56px; }
     .worth { padding: 16px 18px; }
   }
@@ -247,23 +251,40 @@
     <p class="meta">Alpha · macOS and Linux · MIT · Not made by Anthropic or Zen</p>
 
     <figure class="demo">
-      <div class="frame">
-        <video id="demo" autoplay muted loop playsinline poster="demo-poster.jpg" width="1280" height="720"
-               aria-label="zenpilot demo: Claude fills in a Mozilla job application in Zen from a CV, then stops before Submit">
-          <source src="demo.mp4" type="video/mp4">
-        </video>
-        <script>
-          // Decide before the video starts: with reduced motion it waits for a click.
-          if (matchMedia("(prefers-reduced-motion: reduce)").matches) {
-            const v = document.getElementById("demo");
-            v.removeAttribute("autoplay");
-            v.preload = "none";
-          }
-        </script>
+      <div class="frame" id="clip" role="tabpanel">
+        <video id="demo" autoplay muted loop playsinline width="1280" height="720"></video>
         <button class="play" type="button" hidden></button>
       </div>
-      <figcaption>Claude fills in a job application from a CV, then stops before Submit.</figcaption>
+      <!-- Each tab plays <data-clip>.mp4 with <data-clip>-poster.jpg. The real clips are cart, tabs and demo.
+           The selected tab loads first: if its poster changes, change the preload link in <head> too. -->
+      <div class="tabs clips" role="tablist" aria-label="Demos">
+        <button role="tab" id="t-cart" aria-controls="clip" aria-selected="true" tabindex="0" data-clip="demo"
+                data-label="zenpilot demo: Claude adds a shopping list to a cart in Zen, then stops before checkout"
+                data-caption="Claude adds a shopping list to the cart, then stops before checkout.">Fill my cart</button>
+        <button role="tab" id="t-tabs" aria-controls="clip" aria-selected="false" tabindex="-1" data-clip="demo"
+                data-label="zenpilot demo: Claude goes through the open tabs in Zen and closes the ones you're done with"
+                data-caption="Claude goes through your open tabs and closes the ones you're done with.">Tame my tabs</button>
+        <button role="tab" id="t-apply" aria-controls="clip" aria-selected="false" tabindex="-1" data-clip="demo"
+                data-label="zenpilot demo: Claude fills in a Mozilla job application in Zen from a CV, then stops before Submit"
+                data-caption="Claude fills in a job application from a CV, then stops before Submit.">Apply for me</button>
+      </div>
+      <figcaption id="clip-caption"></figcaption>
     </figure>
+    <script>
+      // Decide before the video starts: with reduced motion it waits for a click.
+      const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
+      const video = document.getElementById("demo");
+      if (reduce) { video.removeAttribute("autoplay"); video.preload = "none"; }
+      // Show a demo tab's clip. Only this clip downloads.
+      function showClip(t) {
+        video.poster = t.dataset.clip + "-poster.jpg";
+        video.src = t.dataset.clip + ".mp4";
+        video.setAttribute("aria-label", t.dataset.label);
+        document.getElementById("clip").setAttribute("aria-labelledby", t.id);
+        document.getElementById("clip-caption").textContent = t.dataset.caption;
+      }
+      showClip(document.querySelector('.clips [aria-selected="true"]'));
+    </script>
   </div>
 
   <section id="how">
@@ -446,28 +467,38 @@
     setTimeout(() => b.textContent = "copy", 1500);
   }));
 
-  // Tabs: one tab stop for the group, arrow keys move between tabs.
-  const tabs = [...document.querySelectorAll('[role="tab"]')];
-  const pick = t => tabs.forEach(o => {
-    const on = o === t;
-    o.setAttribute("aria-selected", on);
-    o.tabIndex = on ? 0 : -1;
-    document.getElementById(o.getAttribute("aria-controls")).hidden = !on;
-  });
-  tabs.forEach((t, i) => {
-    t.addEventListener("click", () => pick(t));
-    t.addEventListener("keydown", e => {
-      const n = tabs.length;
-      const to = { ArrowRight: (i + 1) % n, ArrowLeft: (i - 1 + n) % n, Home: 0, End: n - 1 }[e.key];
-      if (to === undefined) return;
-      e.preventDefault();
-      pick(tabs[to]);
-      tabs[to].focus();
+  // Tabs: one tab stop per group, arrow keys move between tabs.
+  // The demo tabs share one panel and switch its clip instead.
+  document.querySelectorAll('[role="tablist"]').forEach(list => {
+    const tabs = [...list.querySelectorAll('[role="tab"]')];
+    const pick = t => {
+      if (t.getAttribute("aria-selected") === "true") return;
+      tabs.forEach(o => {
+        o.setAttribute("aria-selected", o === t);
+        o.tabIndex = o === t ? 0 : -1;
+        if (!t.dataset.clip) document.getElementById(o.getAttribute("aria-controls")).hidden = o !== t;
+      });
+      if (t.dataset.clip) {
+        showClip(t);
+        video.autoplay = !reduce;
+        if (video.autoplay) video.play().catch(() => { video.autoplay = false; sync(); });
+        sync();
+      }
+    };
+    tabs.forEach((t, i) => {
+      t.addEventListener("click", () => pick(t));
+      t.addEventListener("keydown", e => {
+        const n = tabs.length;
+        const to = { ArrowRight: (i + 1) % n, ArrowLeft: (i - 1 + n) % n, Home: 0, End: n - 1 }[e.key];
+        if (to === undefined) return;
+        e.preventDefault();
+        pick(tabs[to]);
+        tabs[to].focus();
+      });
     });
   });
 
   // A visible pause/play control for the demo.
-  const video = document.getElementById("demo");
   const play = document.querySelector(".demo .play");
   const icons = {
     pause: '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 1h3v10H2zM7 1h3v10H7z"/></svg>',
