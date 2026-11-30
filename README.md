@@ -37,7 +37,7 @@ Setup asks which Zen profile and sites Claude may use, connects zenpilot to Clau
 Claude Desktop, if you have it; restart it afterwards) and opens Zen.
 
 Either way, zenpilot updates itself to the newest release each time Claude starts it. To stay
-on one version with uv, install it pinned: `uv tool install zenpilot==0.8.0`.
+on one version with uv, install it pinned: `uv tool install zenpilot==0.9.0`.
 
 <details>
 <summary>What you need, and Linux notes</summary>
