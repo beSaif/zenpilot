@@ -19,7 +19,7 @@
 <meta name="twitter:description" content="Like Claude in Chrome, but for Zen. Claude Desktop and Claude Code can open tabs, read pages, click and type, only on sites you allow.">
 <meta name="twitter:image" content="https://zenpilot.codesaif.dev/og.png">
 <link rel="icon" href="logo.svg" type="image/svg+xml">
-<link rel="preload" as="image" href="cart-poster.jpg" fetchpriority="high">
+<link rel="preload" as="image" href="demo-poster.jpg" fetchpriority="high">
 <!-- The code font is a nice-to-have, so it loads without holding up the page. -->
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap">
@@ -175,15 +175,15 @@
 
   <figure class="demo wrap wide">
     <div class="clips" role="tablist" aria-label="Demos">
-      <button role="tab" id="t-cart" aria-controls="clip" aria-selected="true" tabindex="0" data-clip="cart"
+      <button role="tab" id="t-apply" aria-controls="clip" aria-selected="true" tabindex="0" data-clip="demo"
+              data-label="zenpilot demo: Claude fills in a Mozilla job application in Zen from a CV, then stops before Submit"
+              data-caption="Claude fills in a job application from a CV, then stops before Submit.">Apply for me</button>
+      <button role="tab" id="t-cart" aria-controls="clip" aria-selected="false" tabindex="-1" data-clip="cart"
               data-label="zenpilot demo: Claude fills an IKEA guest cart with a desk setup in Zen, then stops before checkout"
               data-caption="Claude fills an IKEA cart for a desk setup, then stops before checkout.">Fill my cart</button>
       <button role="tab" id="t-tabs" aria-controls="clip" aria-selected="false" tabindex="-1" data-clip="tabs"
               data-label="zenpilot demo: Claude reads 15 open tabs in Zen, writes a one-line note on each, then closes them"
               data-caption="Claude reads your open tabs, notes one line on each, then closes them.">Tame my tabs</button>
-      <button role="tab" id="t-apply" aria-controls="clip" aria-selected="false" tabindex="-1" data-clip="demo"
-              data-label="zenpilot demo: Claude fills in a Mozilla job application in Zen from a CV, then stops before Submit"
-              data-caption="Claude fills in a job application from a CV, then stops before Submit.">Apply for me</button>
     </div>
     <div class="frame" id="clip" role="tabpanel">
       <video id="demo" autoplay muted loop playsinline width="1280" height="720"></video>

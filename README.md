@@ -16,20 +16,20 @@ Let Claude use your [Zen browser](https://zen-browser.app). Works with Claude De
 Claude Code, kind of like Claude in Chrome but for Zen. More at
 [zenpilot.codesaif.dev](https://zenpilot.codesaif.dev).
 
+**Apply for me.** Claude fills in a job application from a CV, then stops before Submit.
+
+![zenpilot demo: Claude fills in a Mozilla job application in Zen from a CV, then stops before Submit](https://raw.githubusercontent.com/beSaif/zenpilot/main/docs/demo.gif)
+
+<details>
+<summary>Two more: fill my cart, tame my tabs</summary>
+
 **Fill my cart.** Claude fills an IKEA cart for a desk setup, then stops before checkout.
 
 ![zenpilot demo: Claude fills an IKEA guest cart with a desk setup in Zen, then stops before checkout](https://raw.githubusercontent.com/beSaif/zenpilot/main/docs/demo-cart.gif)
 
-<details>
-<summary>Two more: tame my tabs, apply for a job</summary>
-
 **Tame my tabs.** Claude reads your open tabs, notes one line on each, then closes them.
 
 ![zenpilot demo: Claude reads 15 open tabs in Zen, writes a one-line note on each, then closes them](https://raw.githubusercontent.com/beSaif/zenpilot/main/docs/demo-tabs.gif)
-
-**Apply for me.** Claude fills in a job application from a CV, then stops before Submit.
-
-![zenpilot demo: Claude fills in a Mozilla job application in Zen from a CV, then stops before Submit](https://raw.githubusercontent.com/beSaif/zenpilot/main/docs/demo.gif)
 
 </details>
 
