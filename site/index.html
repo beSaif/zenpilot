@@ -22,435 +22,270 @@
 <link rel="preload" as="image" href="cart-poster.jpg" fetchpriority="high">
 <!-- The code font is a nice-to-have, so it loads without holding up the page. -->
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&display=swap" media="print" onload="this.media='all'">
-<noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&display=swap"></noscript>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap">
 <style>
+  /* Option C: Option A's layout and shapes in zenpilot's cream, ink and orange, light and dark. */
   :root {
-    --bg: #fbf6ee;
-    --ink: #1f1d1a;
-    --muted: #6b645a;
-    --line: #ddd3c3;
-    --accent: #e8603c;
-    --accent-ink: #b8431f;
-    /* White on --accent is only 3.4:1, so buttons use a deeper orange (4.6:1). */
-    --btn: #c4502b;
-    --btn-hover: #a83d1b;
-    --code-bg: #1f1d1a;
-    --code-ink: #fbf6ee;
-    --code-line: #7a7168;
-    --box: #f3ebdd;
+    --bg: #fbf6ee; --panel: #f3ebdd; --raise: #e9dfcd; --fg: #1f1d1a; --muted: #6b645a; --line: #ddd3c3; --line-hi: #c9bca7;
+    --accent: #e8603c; --btn: #c4502b; --btn-hover: #a83d1b; --btn-ink: #fff; --overlay: rgba(31, 29, 26, .85); --overlay-ink: #fbf6ee;
+    --glow: rgba(232, 96, 60, .28); --frame: #1f1d1a;
+    --sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+    --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
   }
   @media (prefers-color-scheme: dark) {
-    :root {
-      --bg: #161412;
-      --ink: #fbf6ee;
-      --muted: #a89f92;
-      --line: #35302b;
-      --accent-ink: #f08a6a;
-      --code-bg: #0d0c0b;
-      --box: #201d1a;
-    }
+    :root:not([data-theme="light"]) { --bg: #161412; --panel: #1d1a17; --raise: #2a2622; --fg: #fbf6ee; --muted: #a89f92; --line: #35302b; --line-hi: #4a433c; --glow: rgba(232, 96, 60, .22); --frame: #0d0c0b; color-scheme: dark; }
+    :root:not([data-theme="light"]) .logo img { content: url(logo-wordmark-dark.svg); }
   }
+  :root[data-theme="dark"] { --bg: #161412; --panel: #1d1a17; --raise: #2a2622; --fg: #fbf6ee; --muted: #a89f92; --line: #35302b; --line-hi: #4a433c; --glow: rgba(232, 96, 60, .22); --frame: #0d0c0b; color-scheme: dark; }
+  :root[data-theme="dark"] .logo img { content: url(logo-wordmark-dark.svg); }
   * { box-sizing: border-box; }
-  html { -webkit-text-size-adjust: 100%; }
-  @media (prefers-reduced-motion: no-preference) {
-    html { scroll-behavior: smooth; }
-  }
-  body {
-    margin: 0; background: var(--bg); color: var(--ink);
-    font: 16px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
-  }
-  a { color: var(--accent-ink); text-underline-offset: 3px; }
-  :focus-visible { outline: 2px solid var(--accent-ink); outline-offset: 3px; }
-  h1, h2, h3 { margin: 0; line-height: 1.15; }
-  code, pre, .mono { font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
-  /* JetBrains Mono would turn the "-<" in "zenpilot-<version>" into an arrow. */
-  code, pre, .mono { font-variant-ligatures: none; }
-  code { font-size: .9em; }
-  .wrap { max-width: 960px; margin: 0 auto; padding: 0 24px; }
-  .sr-only {
-    position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden;
-    clip: rect(0 0 0 0); white-space: nowrap; border: 0;
-  }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 16px/1.6 var(--sans); -webkit-font-smoothing: antialiased; }
+  a { color: var(--fg); text-underline-offset: 3px; text-decoration-color: var(--accent); }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+  h1, h2, h3 { margin: 0; line-height: 1.1; text-wrap: balance; }
+  code { font: .88em var(--mono); font-variant-ligatures: none; background: var(--raise); padding: 1px 6px; border-radius: 4px; }
+  .wrap { max-width: 1000px; margin: 0 auto; padding-left: max(24px, env(safe-area-inset-left, 0px)); padding-right: max(24px, env(safe-area-inset-right, 0px)); }
+  .wrap.wide { max-width: 1140px; }
+  .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 
-  .nav .wrap { display: flex; align-items: center; justify-content: space-between; height: 64px; border-bottom: 1px solid var(--line); }
-  .nav img { height: 24px; display: block; image-rendering: pixelated; }
-  .nav nav { display: flex; gap: 24px; font-size: 15px; }
-  .nav nav a { color: var(--ink); text-decoration: none; }
-  .nav nav a:hover { color: var(--accent-ink); }
+  .btn { display: inline-flex; align-items: center; gap: 8px; padding: 10px 18px; border-radius: 8px; font-weight: 500; font-size: 15px; text-decoration: none; border: 1px solid transparent; }
+  .btn.primary { background: var(--btn); color: var(--btn-ink); }
+  .btn.primary:hover { background: var(--btn-hover); }
+  .btn.ghost { border-color: var(--line); color: var(--fg); background: var(--bg); }
+  .btn.ghost:hover { border-color: var(--line-hi); }
+  .btn.sm { padding: 6px 12px; font-size: 14px; }
 
-  .hero { padding: 40px 0 0; }
-  .hero h1 { font-size: clamp(32px, 5vw, 48px); font-weight: 700; letter-spacing: -0.02em; }
-  .hero h1 em { font-style: normal; color: var(--accent); }
-  .hero .sub { font-size: 18px; color: var(--muted); margin: 12px 0 0; max-width: 620px; }
-  .meta { font-size: 14px; color: var(--muted); margin: 18px 0 0; }
+  .nav { border-bottom: 1px solid var(--line); }
+  .nav .wrap { display: flex; align-items: center; justify-content: space-between; height: 60px; max-width: 1140px; }
+  .nav img { height: 22px; width: auto; display: block; image-rendering: pixelated; }
+  .nav nav { display: flex; align-items: center; gap: 22px; font-size: 14px; }
+  .nav nav > a:not(.btn) { color: var(--muted); text-decoration: none; }
+  .nav nav > a:not(.btn):hover { color: var(--fg); }
+  .nav nav .btn.ghost { margin-left: 4px; }
 
-  .btn {
-    display: inline-flex; align-items: center; gap: 8px; padding: 11px 20px; font-weight: 600; font-size: 15px;
-    text-decoration: none; background: var(--btn); color: #fff; border: 0;
-  }
-  .btn:hover { color: #fff; background: var(--btn-hover); }
+  .hero { text-align: center; padding-block: 88px 0; }
+  .meta { display: inline-block; margin: 0 0 24px; padding: 3px 12px; font-size: 13px; color: var(--muted); border: 1px solid var(--line); border-radius: 999px; background: var(--panel); }
+  .hero h1 { font-size: clamp(40px, 7vw, 72px); font-weight: 600; letter-spacing: -0.04em; max-width: 16ch; margin: 0 auto; }
+  .hero .sub { font-size: clamp(17px, 2vw, 20px); color: var(--muted); max-width: 540px; margin: 20px auto 0; line-height: 1.5; }
+  .ctas { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; margin-top: 32px; }
+  .cmd { display: inline-flex; align-items: center; gap: 12px; max-width: 100%; margin-top: 20px; padding: 6px 6px 6px 14px; font-size: 13px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
+  .cmd .lbl { color: var(--muted); white-space: nowrap; }
+  .cmd code { background: none; padding: 0; color: var(--fg); overflow-x: auto; white-space: nowrap; min-width: 0; }
+  .cmd.block { display: flex; width: 100%; margin-top: 12px; padding-left: 12px; }
+  .cmd.block code { flex: 1; }
+  .copy { flex: none; font: 500 12px var(--sans); color: var(--muted); background: var(--raise); border: 0; border-radius: 6px; padding: 5px 10px; cursor: pointer; }
+  .copy:hover { color: var(--fg); }
 
-  .tabs { display: flex; gap: 24px; margin: 24px 0 14px; border-bottom: 1px solid var(--line); }
-  .tabs button {
-    font: inherit; font-weight: 600; color: var(--muted); background: none; border: 0; padding: 0 0 8px;
-    margin-bottom: -1px; border-bottom: 2px solid transparent; cursor: pointer;
-  }
-  .tabs button small { font-weight: 400; font-size: 13px; }
-  .tabs button[aria-selected="true"] { color: var(--ink); border-color: var(--accent); }
-  .panel[hidden] { display: none; }
-  .panel p { margin: 0; }
-  .panel .row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; }
-  .panel .note { font-size: 15px; color: var(--muted); }
+  .demo { margin-top: 72px; margin-bottom: 0; position: relative; }
+  .demo::before { content: ""; position: absolute; inset: 20% 10% -5%; z-index: -1; background: radial-gradient(closest-side, var(--glow), transparent); filter: blur(30px); }
+  .clips { display: flex; width: max-content; max-width: 100%; margin: 0 auto 20px; padding: 4px; gap: 2px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); overflow-x: auto; }
+  .clips button { font: 500 14px var(--sans); color: var(--muted); background: none; border: 0; border-radius: 7px; padding: 7px 14px; white-space: nowrap; cursor: pointer; }
+  .clips button:hover { color: var(--fg); }
+  .clips button[aria-selected="true"] { color: var(--fg); background: var(--raise); box-shadow: inset 0 0 0 1px var(--line-hi); }
+  .frame { position: relative; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: var(--frame); }
+  .frame video { display: block; width: 100%; height: auto; aspect-ratio: 16 / 9; }
+  .play { position: absolute; right: 12px; bottom: 12px; display: inline-flex; align-items: center; gap: 6px; font: 500 13px/1 var(--sans); padding: 8px 12px; color: var(--overlay-ink); background: var(--overlay); border: 1px solid rgba(251, 246, 238, .25); border-radius: 8px; cursor: pointer; }
+  .play svg { width: 11px; height: 11px; fill: currentColor; }
+  .demo figcaption { text-align: center; font-size: 14px; color: var(--muted); margin-top: 14px; }
 
-  .cmd { position: relative; max-width: 620px; }
-  .cmd pre {
-    margin: 0; background: var(--code-bg); color: var(--code-ink); padding: 14px 18px; padding-right: 76px;
-    overflow-x: auto; line-height: 1.8; font-size: 14px;
-  }
-  .cmd .p { color: var(--accent); user-select: none; }
-  .copy {
-    position: absolute; top: 50%; transform: translateY(-50%); right: 12px; font: 600 12px "JetBrains Mono", ui-monospace, monospace;
-    background: var(--code-bg); color: var(--code-ink); border: 1px solid var(--code-line); padding: 4px 8px; cursor: pointer;
-  }
-  .copy:hover { border-color: var(--accent); color: var(--accent); }
+  section { padding-top: 112px; }
+  section h2 { text-align: center; font-size: clamp(30px, 4.5vw, 48px); font-weight: 600; letter-spacing: -0.03em; margin-bottom: 40px; }
+  .grid { display: grid; gap: 1px; background: var(--line); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; margin: 0; padding: 0; list-style: none; }
+  .grid.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .grid.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .grid > * { background: var(--bg); padding: 24px 26px; min-width: 0; }
+  .grid h3 { font-size: 16px; font-weight: 600; margin-bottom: 6px; }
+  .grid h3 small { font-weight: 400; color: var(--muted); font-size: 13px; }
+  .grid p, .grid ul { margin: 0; color: var(--muted); font-size: 15px; }
+  .grid ul { padding: 0; list-style: none; }
+  .grid ul li { padding: 2px 0; }
+  .steps { counter-reset: s; }
+  .steps li::before { counter-increment: s; content: "0" counter(s); display: block; font: 500 13px var(--mono); color: var(--accent); margin-bottom: 14px; }
+  .badge { text-align: center; margin-bottom: 32px; }
+  .badge img { width: 400px; max-width: 100%; height: auto; border-radius: 14px; box-shadow: 0 8px 24px -12px rgba(31, 29, 26, .35); }
+  .badge p { color: var(--muted); margin: 12px auto 0; max-width: 520px; }
+  .note { text-align: center; color: var(--muted); font-size: 14px; max-width: 640px; margin: 24px auto 0; }
 
-  /* The same orange glow zenpilot draws around a page Claude is using. */
-  .demo { margin: 32px 0 0; }
-  .demo .frame { position: relative; }
-  .demo video {
-    display: block; width: 100%; height: auto; aspect-ratio: 16 / 9; background: #1f1d1a;
-    box-shadow: 0 0 0 2px var(--accent), 0 0 28px 2px rgba(232, 96, 60, .4);
-  }
-  .demo .play {
-    position: absolute; right: 12px; bottom: 12px; display: inline-flex; align-items: center; gap: 6px;
-    font: 600 13px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
-    padding: 8px 12px; color: #fbf6ee; background: rgba(31, 29, 26, .85); border: 1px solid #7a7168; cursor: pointer;
-  }
-  .demo .play:hover { border-color: var(--accent); }
-  .demo .play svg { width: 12px; height: 12px; fill: currentColor; }
-  .demo .clips { margin: 16px 0 0; flex-wrap: wrap; gap: 0 28px; }
-  .demo .clips button { padding: 10px 0 8px; min-height: 44px; }
-  .demo .clips button:hover { color: var(--ink); }
-  .demo figcaption { font-size: 14px; color: var(--muted); margin-top: 12px; }
+  .faq details { max-width: 720px; margin: 0 auto; border-bottom: 1px solid var(--line); }
+  .faq summary { cursor: pointer; padding: 18px 0; font-weight: 500; font-size: 17px; list-style: none; display: flex; justify-content: space-between; gap: 16px; }
+  .faq summary::-webkit-details-marker { display: none; }
+  .faq summary::after { content: "+"; color: var(--muted); font-weight: 400; }
+  .faq details[open] summary::after { content: "−"; }
+  .faq details p { margin: 0 0 18px; color: var(--muted); }
 
-  section { padding: 72px 0 0; }
-  section h2 { font-size: 26px; letter-spacing: -0.01em; padding-bottom: 14px; border-bottom: 1px solid var(--line); }
-  section > .lead { color: var(--muted); margin: 16px 0 0; max-width: 680px; }
+  .end { text-align: center; }
+  .end h2 { margin-bottom: 12px; }
+  .end p { color: var(--muted); margin: 0; }
 
-  .list { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); column-gap: 32px; }
-  .list > div { padding: 20px 0; border-bottom: 1px solid var(--line); }
-  .list h3 { font-size: 16px; margin-bottom: 4px; }
-  .list p { margin: 0; color: var(--muted); font-size: 15px; }
-  .list ul { margin: 0; padding: 0; list-style: none; color: var(--muted); font-size: 15px; }
-  .list li { padding: 2px 0; }
-
-  .steps { counter-reset: step; }
-  .steps h3::before {
-    counter-increment: step; content: counter(step); display: inline-block; width: 24px; height: 24px; margin-right: 8px;
-    font-size: 13px; line-height: 24px; text-align: center; color: #fff; background: var(--btn); vertical-align: 1px;
-  }
-
-  .control { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 32px; }
-  .control > div { padding: 20px 0; border-bottom: 1px solid var(--line); }
-  .control h3 { font-size: 16px; margin-bottom: 4px; }
-  .control p { margin: 0; color: var(--muted); font-size: 15px; }
-  .control .wide { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 12px 32px; }
-  .control .wide > div { flex: 1 1 320px; }
-  .control .wide img { display: block; width: 270px; max-width: 100%; height: auto; border-radius: 18px; }
-
-  .worth { margin: 28px 0 0; padding: 18px 22px; background: var(--box); border-left: 3px solid var(--accent); }
-  .worth h3 { font-size: 16px; margin-bottom: 6px; }
-  .worth ul { margin: 0; padding-left: 20px; color: var(--muted); font-size: 15px; }
-  .worth li { padding: 2px 0; }
-
-  .ways { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 32px; margin-top: 20px; }
-  .ways h3 { font-size: 16px; margin-bottom: 8px; }
-  .ways h3 small { font-weight: 400; font-size: 14px; color: var(--muted); }
-  .ways p { margin: 0 0 14px; color: var(--muted); font-size: 15px; }
-  .ways .then { margin: 14px 0 0; }
-  .needs h3 { font-size: 16px; margin: 32px 0 6px; }
-  .needs ul { margin: 0; padding-left: 20px; color: var(--muted); font-size: 15px; max-width: 720px; }
-  .needs li { padding: 2px 0; }
-  .tip { margin: 20px 0 0; color: var(--muted); font-size: 15px; }
-  .tip strong { color: var(--ink); }
-
-  .faq details { border-bottom: 1px solid var(--line); }
-  .faq summary { cursor: pointer; padding: 16px 0; font-weight: 600; }
-  .faq summary::marker { color: var(--accent); }
-  .faq details p { margin: 0 0 16px; color: var(--muted); max-width: 680px; }
-
-  footer .wrap {
-    margin-top: 72px; padding-top: 20px; padding-bottom: 40px; border-top: 1px solid var(--line);
-    display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; font-size: 14px; color: var(--muted);
-  }
+  footer.wrap { margin-top: 112px; padding-bottom: 40px; }
+  .foot { padding-top: 24px; border-top: 1px solid var(--line); display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; font-size: 14px; color: var(--muted); }
   footer nav { display: flex; gap: 20px; }
-  footer a { color: var(--muted); }
+  footer a { color: var(--muted); text-decoration: none; }
+  footer a:hover { color: var(--fg); }
 
   @media (max-width: 760px) {
-    .list, .control, .ways { grid-template-columns: 1fr; }
-    .ways { gap: 8px; }
+    .grid.three, .grid.two { grid-template-columns: 1fr; }
+    .nav .hide-sm { display: none; }
+    .hero { padding-top: 56px; }
+    section { padding-top: 80px; }
+    footer.wrap { margin-top: 80px; }
   }
-  @media (max-width: 640px) {
-    .wrap { padding: 0 16px; }
-    .nav nav { gap: 18px; }
-    .nav nav a.hide-sm { display: none; }
-    .hero { padding-top: 28px; }
-    .hero .sub { font-size: 17px; }
-    .demo { margin-top: 28px; }
-    .demo .play { right: 8px; bottom: 8px; padding: 6px 10px; }
-    .demo .clips { column-gap: 20px; }
-    section { padding-top: 56px; }
-    .worth { padding: 16px 18px; }
+  @media (max-width: 480px) {
+    .wrap { padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+    .cmd .lbl { display: none; }
+    .cmd code { white-space: normal; overflow-wrap: anywhere; text-align: left; }
+    .ctas { flex-direction: column; align-items: stretch; max-width: 320px; margin-inline: auto; }
+    .ctas .btn { justify-content: center; }
+    .clips button { padding: 7px 10px; font-size: 13.5px; }
+    .demo { margin-top: 48px; }
   }
 </style>
 </head>
 <body>
-
 <header class="nav">
   <div class="wrap">
-    <a href="./" aria-label="zenpilot home">
-      <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="logo-wordmark-dark.svg">
-        <img src="logo-wordmark.svg" alt="zenpilot" width="87" height="24">
-      </picture>
-    </a>
+    <a href="./" class="logo" aria-label="zenpilot home"><img src="logo-wordmark.svg" alt="zenpilot" width="87" height="24"></a>
     <nav aria-label="Main">
-      <a href="#install">Install</a>
+      <a href="#how" class="hide-sm">How it works</a>
       <a href="#control" class="hide-sm">Safety</a>
       <a href="#faq" class="hide-sm">FAQ</a>
-      <a href="https://github.com/beSaif/zenpilot">GitHub</a>
+      <a href="https://github.com/beSaif/zenpilot" class="btn ghost sm">GitHub</a>
+      <a href="#install" class="btn primary sm">Install</a>
     </nav>
   </div>
 </header>
 
-<main class="wrap">
-  <div class="hero">
-    <h1>Let Claude use your <em>Zen</em> browser</h1>
-    <p class="sub">Like Claude in Chrome, but for Zen. Claude Desktop and Claude Code can open tabs, read pages,
-      click and type, only on sites you allow.</p>
-
-    <div class="tabs" role="tablist" aria-label="Install for">
-      <button role="tab" aria-selected="true" aria-controls="p-desktop" id="t-desktop" tabindex="0">Claude Desktop <small>macOS</small></button>
-      <button role="tab" aria-selected="false" aria-controls="p-code" id="t-code" tabindex="-1">Claude Code</button>
+<main>
+  <div class="hero wrap">
+    <p class="meta">Alpha · macOS and Linux · MIT</p>
+    <h1>Let Claude use your Zen browser</h1>
+    <p class="sub">Like Claude in Chrome, but for Zen. Claude opens tabs, reads pages, clicks and types. Only on sites you allow.</p>
+    <div class="ctas">
+      <a class="btn primary" href="https://github.com/beSaif/zenpilot/releases/latest">
+        <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M7 1h2v8.6l2.8-2.8 1.4 1.4L8 13.4 2.8 8.2l1.4-1.4L7 9.6zM2 14h12v2H2z"/></svg>
+        Get it for Claude Desktop</a>
+      <a class="btn ghost" href="https://github.com/beSaif/zenpilot">View on GitHub</a>
     </div>
-    <div class="panel" role="tabpanel" id="p-desktop" aria-labelledby="t-desktop">
-      <div class="row">
-        <a class="btn" href="https://github.com/beSaif/zenpilot/releases/latest">
-          <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M7 1h2v8.6l2.8-2.8 1.4 1.4L8 13.4 2.8 8.2l1.4-1.4L7 9.6zM2 14h12v2H2z"/></svg>
-          Download the .mcpb</a>
-        <p class="note">Open it, and Claude Desktop installs it.</p>
-      </div>
+    <div class="cmd">
+      <span class="lbl">Claude Code</span>
+      <code>uv tool install zenpilot && zenpilot setup</code>
+      <button class="copy" type="button" data-copy="uv tool install zenpilot && zenpilot setup" aria-label="Copy the install command">copy</button>
     </div>
-    <div class="panel" role="tabpanel" id="p-code" aria-labelledby="t-code" hidden>
-      <div class="cmd">
-        <pre><span class="p">$ </span>uv tool install zenpilot && zenpilot setup</pre>
-        <button class="copy" data-copy="uv tool install zenpilot && zenpilot setup" aria-label="Copy the install command">copy</button>
-      </div>
-    </div>
-    <p class="meta">Alpha · macOS and Linux · MIT · Not made by Anthropic or Zen</p>
-
-    <figure class="demo">
-      <div class="frame" id="clip" role="tabpanel">
-        <video id="demo" autoplay muted loop playsinline width="1280" height="720"></video>
-        <button class="play" type="button" hidden></button>
-      </div>
-      <!-- Each tab plays <data-clip>.mp4 with <data-clip>-poster.jpg. The real clips are cart, tabs and demo.
-           The selected tab loads first: if its poster changes, change the preload link in <head> too. -->
-      <div class="tabs clips" role="tablist" aria-label="Demos">
-        <button role="tab" id="t-cart" aria-controls="clip" aria-selected="true" tabindex="0" data-clip="cart"
-                data-label="zenpilot demo: Claude fills an IKEA guest cart with a desk setup in Zen, then stops before checkout"
-                data-caption="Claude fills an IKEA cart for a desk setup, then stops before checkout.">Fill my cart</button>
-        <button role="tab" id="t-tabs" aria-controls="clip" aria-selected="false" tabindex="-1" data-clip="tabs"
-                data-label="zenpilot demo: Claude reads 15 open tabs in Zen, writes a one-line note on each, then closes them"
-                data-caption="Claude reads your open tabs, notes one line on each, then closes them.">Tame my tabs</button>
-        <button role="tab" id="t-apply" aria-controls="clip" aria-selected="false" tabindex="-1" data-clip="demo"
-                data-label="zenpilot demo: Claude fills in a Mozilla job application in Zen from a CV, then stops before Submit"
-                data-caption="Claude fills in a job application from a CV, then stops before Submit.">Apply for me</button>
-      </div>
-      <figcaption id="clip-caption"></figcaption>
-    </figure>
-    <script>
-      // Decide before the video starts: with reduced motion it waits for a click.
-      const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
-      const video = document.getElementById("demo");
-      if (reduce) { video.removeAttribute("autoplay"); video.preload = "none"; }
-      // Show a demo tab's clip. Only this clip downloads.
-      function showClip(t) {
-        video.poster = t.dataset.clip + "-poster.jpg";
-        video.src = t.dataset.clip + ".mp4";
-        video.setAttribute("aria-label", t.dataset.label);
-        document.getElementById("clip").setAttribute("aria-labelledby", t.id);
-        document.getElementById("clip-caption").textContent = t.dataset.caption;
-      }
-      showClip(document.querySelector('.clips [aria-selected="true"]'));
-    </script>
   </div>
 
-  <section id="how">
+  <figure class="demo wrap wide">
+    <div class="clips" role="tablist" aria-label="Demos">
+      <button role="tab" id="t-cart" aria-controls="clip" aria-selected="true" tabindex="0" data-clip="cart"
+              data-label="zenpilot demo: Claude fills an IKEA guest cart with a desk setup in Zen, then stops before checkout"
+              data-caption="Claude fills an IKEA cart for a desk setup, then stops before checkout.">Fill my cart</button>
+      <button role="tab" id="t-tabs" aria-controls="clip" aria-selected="false" tabindex="-1" data-clip="tabs"
+              data-label="zenpilot demo: Claude reads 15 open tabs in Zen, writes a one-line note on each, then closes them"
+              data-caption="Claude reads your open tabs, notes one line on each, then closes them.">Tame my tabs</button>
+      <button role="tab" id="t-apply" aria-controls="clip" aria-selected="false" tabindex="-1" data-clip="demo"
+              data-label="zenpilot demo: Claude fills in a Mozilla job application in Zen from a CV, then stops before Submit"
+              data-caption="Claude fills in a job application from a CV, then stops before Submit.">Apply for me</button>
+    </div>
+    <div class="frame" id="clip" role="tabpanel">
+      <video id="demo" autoplay muted loop playsinline width="1280" height="720"></video>
+      <button class="play" type="button" hidden></button>
+    </div>
+    <figcaption id="clip-caption"></figcaption>
+  </figure>
+  <script>
+    const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const video = document.getElementById("demo");
+    if (reduce) { video.removeAttribute("autoplay"); video.preload = "none"; }
+    function showClip(t) {
+      video.poster = t.dataset.clip + "-poster.jpg";
+      video.src = t.dataset.clip + ".mp4";
+      video.setAttribute("aria-label", t.dataset.label);
+      document.getElementById("clip").setAttribute("aria-labelledby", t.id);
+      document.getElementById("clip-caption").textContent = t.dataset.caption;
+    }
+    showClip(document.querySelector('.clips [aria-selected="true"]'));
+  </script>
+
+  <section id="how" class="wrap">
     <h2>How it works</h2>
-    <div class="list steps">
-      <div><h3>Install it.</h3><p>Open the extension in Claude Desktop, or run <code>zenpilot setup</code> for Claude Code.</p></div>
-      <div><h3>Allow a site.</h3><p>The first time Claude wants a site, a popup asks you. Only you see it, not Claude.</p></div>
-      <div><h3>Ask Claude.</h3><p>Say what you want done in Zen. Claude opens a tab and does it while you watch.</p></div>
-    </div>
-    <p class="lead">There's no browser extension. zenpilot starts Zen with remote control on and talks to it directly.
-      Claude Desktop and Claude Code can both use it, taking turns.</p>
+    <ol class="grid three steps">
+      <li><h3>Install it</h3><p>Open the .mcpb in Claude Desktop, or run <code>zenpilot setup</code>.</p></li>
+      <li><h3>Allow a site</h3><p>A popup asks you the first time. Only you see it, not Claude.</p></li>
+      <li><h3>Ask Claude</h3><p>Claude opens a tab in Zen and does it while you watch.</p></li>
+    </ol>
   </section>
 
-  <section id="control">
+  <section id="control" class="wrap">
     <h2>You stay in control</h2>
-    <div class="control">
-      <div>
-        <h3>Only sites you allow</h3>
-        <p>Claude works only on sites you've allowed, for 12 hours or for good. Change the list any time with <code>zenpilot allow</code>.</p>
-      </div>
-      <div>
-        <h3>A separate profile</h3>
-        <p>The <code>zenpilot</code> profile is logged out of everything, so Claude can't act as you.</p>
-      </div>
-      <div class="wide">
-        <div>
-          <h3>You can see it, and stop it</h3>
-          <p>An orange glow goes around every page Claude uses, and a badge in the corner says what it's doing.
-            Press Pause or Stop on it and Claude waits for you.</p>
-        </div>
-        <img src="badge.png" width="540" height="88" alt="The zenpilot badge on a page: Working, Typing in “Last Name”, with Pause and Stop buttons">
-      </div>
-      <div>
-        <h3>A log of what it did</h3>
-        <p><code>zenpilot log</code> shows what Claude clicked and typed into. The text it typed isn't logged, only its length.</p>
-      </div>
-      <div>
-        <h3>Read-only mode</h3>
-        <p>Set <code>read_only = true</code> and Claude can look but not click or type.</p>
-      </div>
+    <div class="badge">
+      <img src="badge.png" width="540" height="88" alt="The zenpilot badge on a page: Working, Typing in “Last Name”, with Pause and Stop buttons">
+      <p>An orange glow marks every page Claude uses. Press Pause or Stop and it waits.</p>
     </div>
-    <aside class="worth" aria-labelledby="worth-h">
-      <h3 id="worth-h">Worth knowing</h3>
-      <ul>
-        <li>On your own profile, a shady page could try to trick Claude into doing things in your accounts. Only allow sites you trust.</li>
-        <li>While Zen runs with remote control on, other apps on your computer could connect to it too.</li>
-        <li>Quit Zen when you're done, and open it normally next time.</li>
-      </ul>
-    </aside>
+    <div class="grid two">
+      <div><h3>Only sites you allow</h3><p>For 12 hours or for good. Change it with <code>zenpilot allow</code>.</p></div>
+      <div><h3>A separate profile</h3><p>The <code>zenpilot</code> profile is logged out, so Claude can't act as you.</p></div>
+      <div><h3>A log of what it did</h3><p><code>zenpilot log</code> shows every click and field. Typed text isn't stored.</p></div>
+      <div><h3>Read-only mode</h3><p>Set <code>read_only = true</code> and Claude can look but not touch.</p></div>
+    </div>
+    <p class="note">Only allow sites you trust. Quit Zen when you're done.</p>
   </section>
 
-  <section id="tools">
+  <section id="tools" class="wrap">
     <h2>What Claude can do</h2>
-    <div class="list">
-      <div>
-        <h3>Browse</h3>
-        <ul>
-          <li>Open, switch and close tabs</li>
-          <li>Go to a URL, back and forward</li>
-          <li>Read the page</li>
-          <li>Find a button or field by name</li>
-        </ul>
-      </div>
-      <div>
-        <h3>Act</h3>
-        <ul>
-          <li>Click and type</li>
-          <li>Fill in forms, pick options</li>
-          <li>Upload files from folders you choose</li>
-          <li>Press keys, drag and drop</li>
-          <li>Answer a page's alerts and prompts</li>
-        </ul>
-      </div>
-      <div>
-        <h3>Debug</h3>
-        <ul>
-          <li>Console errors</li>
-          <li>Network requests and responses</li>
-          <li>Save them as a HAR file</li>
-          <li>Mock a request (off by default)</li>
-          <li>Phone and tablet sizes</li>
-        </ul>
-      </div>
+    <div class="grid three">
+      <div><h3>Browse</h3><ul><li>Open, switch, close tabs</li><li>Go to a URL, back, forward</li><li>Read the page</li><li>Find a button or field</li></ul></div>
+      <div><h3>Act</h3><ul><li>Click and type</li><li>Fill in forms</li><li>Upload files you allow</li><li>Keys, drag and drop</li></ul></div>
+      <div><h3>Debug</h3><ul><li>Console errors</li><li>Network requests, HAR</li><li>Mock a request (off by default)</li><li>Phone and tablet sizes</li></ul></div>
     </div>
   </section>
 
-  <section id="install">
+  <section id="install" class="wrap">
     <h2>Install</h2>
-    <div class="ways">
+    <div class="grid two">
       <div>
         <h3>Claude Desktop <small>macOS</small></h3>
-        <p>Download <code>zenpilot-&lt;version&gt;.mcpb</code> from the
-          <a href="https://github.com/beSaif/zenpilot/releases/latest">latest release</a> and open it.
-          Claude Desktop installs it.</p>
+        <p>Download the <code>.mcpb</code> from the <a href="https://github.com/beSaif/zenpilot/releases/latest">latest release</a> and open it.</p>
       </div>
       <div>
         <h3>Claude Code <small>macOS and Linux</small></h3>
-        <p>With <a href="https://docs.astral.sh/uv/">uv</a> installed, run:</p>
-        <div class="cmd">
-          <pre><span class="p">$ </span>uv tool install zenpilot
-<span class="p">$ </span>zenpilot setup</pre>
-          <button class="copy" data-copy="uv tool install zenpilot && zenpilot setup" aria-label="Copy the install commands">copy</button>
-        </div>
-        <p class="then">Setup asks which Zen profile to use and which sites Claude may visit, then connects
-          zenpilot to Claude Code (and Claude Desktop, if you have it).</p>
+        <p>With <a href="https://docs.astral.sh/uv/">uv</a> installed:</p>
+        <div class="cmd block"><code>uv tool install zenpilot && zenpilot setup</code><button class="copy" type="button" data-copy="uv tool install zenpilot && zenpilot setup" aria-label="Copy the install command">copy</button></div>
       </div>
     </div>
-    <div class="needs">
-      <h3>You need</h3>
-      <ul>
-        <li><a href="https://zen-browser.app">Zen</a> installed: in <code>/Applications</code> on a Mac, or on Linux on your
-          <code>PATH</code>, in <code>/opt/zen</code>, <code>~/.local/share/zen</code> or as the Flatpak.</li>
-        <li>For Claude Code: <a href="https://docs.astral.sh/uv/">uv</a>.</li>
-        <li>Claude Desktop is macOS only. On Linux, use Claude Code.</li>
-        <li>On Linux: <code>zenity</code> or <code>kdialog</code>, and <code>notify-send</code>, for the popups.</li>
-      </ul>
-    </div>
-    <p class="tip"><strong>Something not working?</strong> Run <code>zenpilot doctor</code>. It checks your setup and says how to fix what's broken.</p>
+    <p class="note">You need <a href="https://zen-browser.app">Zen</a>. On Linux, also <code>zenity</code> or <code>kdialog</code>. Stuck? Run <code>zenpilot doctor</code>.</p>
   </section>
 
-  <section id="faq" class="faq">
+  <section id="faq" class="wrap faq">
     <h2>FAQ</h2>
-    <details>
-      <summary>How is this different from Claude in Chrome?</summary>
-      <p>It does a similar job, but in Zen. There's no browser extension: zenpilot starts Zen with remote control on and
-        talks to it directly. Both Claude Desktop and Claude Code can use it.</p>
-    </details>
-    <details>
-      <summary>Does anything leave my computer?</summary>
-      <p>zenpilot runs on your computer. What Claude reads from a page goes to Claude as part of your conversation.
-        The audit log and reports stay on your computer. A report is only sent if you file it.</p>
-    </details>
-    <details>
-      <summary>Is this made by Anthropic or Zen?</summary>
-      <p>No. It's an independent open source project.</p>
-    </details>
-    <details>
-      <summary>Does it work on Windows?</summary>
-      <p>Not yet. Follow <a href="https://github.com/beSaif/zenpilot/issues/1">issue #1</a>.</p>
-    </details>
-    <details>
-      <summary>Can Claude see my passwords or cookies?</summary>
-      <p>No. It can't read cookies, passwords or the files it downloads, and unless you turn on request mocking it
-        can't put its own JavaScript in a page. On a profile you're
-        logged into it can act as you on the sites you allow, so use the logged-out <code>zenpilot</code> profile if you can.</p>
-    </details>
-    <details>
-      <summary>Is remote control risky?</summary>
-      <p>While it's on, other apps on your computer could connect to Zen too, and some sites may think you're a bot.
-        Quit Zen and open it normally when you're done.</p>
-    </details>
-    <details>
-      <summary>What if Claude gets stuck?</summary>
-      <p>It notes what it couldn't do. <code>zenpilot report --issue</code> files it on GitHub.</p>
-    </details>
+    <details><summary>How is this different from Claude in Chrome?</summary>
+      <p>Same idea, in Zen. No extension: zenpilot talks to Zen directly, and both Claude Desktop and Claude Code can use it.</p></details>
+    <details><summary>Does anything leave my computer?</summary>
+      <p>Only what Claude reads, as part of your chat. The log and reports stay local.</p></details>
+    <details><summary>Can Claude see my passwords or cookies?</summary>
+      <p>No. On a logged-in profile it can act as you on allowed sites, so prefer the logged-out <code>zenpilot</code> profile.</p></details>
+    <details><summary>Does it work on Windows?</summary>
+      <p>Not yet. Follow <a href="https://github.com/beSaif/zenpilot/issues/1">issue #1</a>.</p></details>
+    <details><summary>Is this made by Anthropic or Zen?</summary>
+      <p>No. It's an independent open source project.</p></details>
+  </section>
+
+  <section class="wrap end">
+    <h2>Get zenpilot</h2>
+    <p>Free and open source.</p>
+    <div class="ctas">
+      <a class="btn primary" href="https://github.com/beSaif/zenpilot/releases/latest">Get it for Claude Desktop</a>
+      <a class="btn ghost" href="https://github.com/beSaif/zenpilot#readme">Read the docs</a>
+    </div>
   </section>
 </main>
 
-<footer>
-  <div class="wrap">
-    <span>Not affiliated with Anthropic or Zen.</span>
-    <nav aria-label="Footer">
-      <a href="https://github.com/beSaif/zenpilot">GitHub</a>
-      <a href="https://pypi.org/project/zenpilot/">PyPI</a>
-      <a href="https://github.com/beSaif/zenpilot#readme">Docs</a>
-    </nav>
+<footer class="wrap">
+  <div class="foot">
+  <span>Not affiliated with Anthropic or Zen.</span>
+  <nav aria-label="Footer">
+    <a href="https://github.com/beSaif/zenpilot">GitHub</a>
+    <a href="https://pypi.org/project/zenpilot/">PyPI</a>
+    <a href="https://github.com/beSaif/zenpilot#readme">Docs</a>
+  </nav>
   </div>
 </footer>
 
@@ -458,47 +293,33 @@
 
 <script>
   const live = document.getElementById("status");
-  // Clear first so saying the same thing twice is still announced.
   const say = text => { live.textContent = ""; setTimeout(() => live.textContent = text, 50); };
-
   document.querySelectorAll(".copy").forEach(b => b.addEventListener("click", async () => {
     try { await navigator.clipboard.writeText(b.dataset.copy); b.textContent = "copied"; say("Copied"); }
     catch { b.textContent = "select it"; say("Couldn't copy. Select the text instead."); }
     setTimeout(() => b.textContent = "copy", 1500);
   }));
 
-  // Tabs: one tab stop per group, arrow keys move between tabs.
-  // The demo tabs share one panel and switch its clip instead.
-  document.querySelectorAll('[role="tablist"]').forEach(list => {
-    const tabs = [...list.querySelectorAll('[role="tab"]')];
-    const pick = t => {
-      if (t.getAttribute("aria-selected") === "true") return;
-      tabs.forEach(o => {
-        o.setAttribute("aria-selected", o === t);
-        o.tabIndex = o === t ? 0 : -1;
-        if (!t.dataset.clip) document.getElementById(o.getAttribute("aria-controls")).hidden = o !== t;
-      });
-      if (t.dataset.clip) {
-        showClip(t);
-        video.autoplay = !reduce;
-        if (video.autoplay) video.play().catch(() => { video.autoplay = false; sync(); });
-        sync();
-      }
-    };
-    tabs.forEach((t, i) => {
-      t.addEventListener("click", () => pick(t));
-      t.addEventListener("keydown", e => {
-        const n = tabs.length;
-        const to = { ArrowRight: (i + 1) % n, ArrowLeft: (i - 1 + n) % n, Home: 0, End: n - 1 }[e.key];
-        if (to === undefined) return;
-        e.preventDefault();
-        pick(tabs[to]);
-        tabs[to].focus();
-      });
+  // Demo tabs: one tab stop, arrow keys move, each tab swaps the clip.
+  const tabs = [...document.querySelectorAll('.clips [role="tab"]')];
+  const pick = t => {
+    if (t.getAttribute("aria-selected") === "true") return;
+    tabs.forEach(o => { o.setAttribute("aria-selected", o === t); o.tabIndex = o === t ? 0 : -1; });
+    showClip(t);
+    video.autoplay = !reduce;
+    if (video.autoplay) video.play().catch(() => { video.autoplay = false; sync(); });
+    sync();
+  };
+  tabs.forEach((t, i) => {
+    t.addEventListener("click", () => pick(t));
+    t.addEventListener("keydown", e => {
+      const n = tabs.length;
+      const to = { ArrowRight: (i + 1) % n, ArrowLeft: (i - 1 + n) % n, Home: 0, End: n - 1 }[e.key];
+      if (to === undefined) return;
+      e.preventDefault(); pick(tabs[to]); tabs[to].focus();
     });
   });
 
-  // A visible pause/play control for the demo.
   const play = document.querySelector(".demo .play");
   const icons = {
     pause: '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 1h3v10H2zM7 1h3v10H7z"/></svg>',
@@ -506,20 +327,16 @@
   };
   const sync = () => {
     const running = !video.paused || video.autoplay;
-    play.innerHTML = running ? icons.pause + "Pause" : icons.play + "Play demo";
+    play.innerHTML = running ? icons.pause + "Pause" : icons.play + "Play";
     play.setAttribute("aria-label", running ? "Pause the demo" : "Play the demo");
   };
-  const toggle = () => {
-    if (video.paused) video.play(); else { video.autoplay = false; video.pause(); }
-  };
+  const toggle = () => { if (video.paused) video.play(); else { video.autoplay = false; video.pause(); } };
   play.addEventListener("click", toggle);
   video.addEventListener("click", toggle);
   video.addEventListener("play", sync);
   video.addEventListener("pause", () => { video.autoplay = false; sync(); });
   play.hidden = false;
   sync();
-  // If the browser blocks autoplay, show Play instead of a Pause that does nothing.
-  if (video.autoplay) video.play().catch(() => { video.autoplay = false; sync(); });
 </script>
 </body>
 </html>
