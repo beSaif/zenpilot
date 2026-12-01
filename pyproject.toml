@@ -25,7 +25,8 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/beSaif/zenpilot"
+Homepage = "https://zenpilot.codesaif.dev"
+Repository = "https://github.com/beSaif/zenpilot"
 Issues = "https://github.com/beSaif/zenpilot/issues"
 
 [project.scripts]

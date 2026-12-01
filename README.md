@@ -10,12 +10,28 @@
 [![CI](https://github.com/beSaif/zenpilot/actions/workflows/ci.yml/badge.svg)](https://github.com/beSaif/zenpilot/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/zenpilot)](https://pypi.org/project/zenpilot/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Website](https://img.shields.io/badge/website-zenpilot.codesaif.dev-e8603c)](https://zenpilot.codesaif.dev)
 
 Let Claude use your [Zen browser](https://zen-browser.app). Works with Claude Desktop and
 Claude Code, kind of like Claude in Chrome but for Zen. More at
 [zenpilot.codesaif.dev](https://zenpilot.codesaif.dev).
 
+**Fill my cart.** Claude fills an IKEA cart for a desk setup, then stops before checkout.
+
+![zenpilot demo: Claude fills an IKEA guest cart with a desk setup in Zen, then stops before checkout](https://raw.githubusercontent.com/beSaif/zenpilot/main/docs/demo-cart.gif)
+
+<details>
+<summary>Two more: tame my tabs, apply for a job</summary>
+
+**Tame my tabs.** Claude reads your open tabs, notes one line on each, then closes them.
+
+![zenpilot demo: Claude reads 15 open tabs in Zen, writes a one-line note on each, then closes them](https://raw.githubusercontent.com/beSaif/zenpilot/main/docs/demo-tabs.gif)
+
+**Apply for me.** Claude fills in a job application from a CV, then stops before Submit.
+
 ![zenpilot demo: Claude fills in a Mozilla job application in Zen from a CV, then stops before Submit](https://raw.githubusercontent.com/beSaif/zenpilot/main/docs/demo.gif)
+
+</details>
 
 ## Install
 
