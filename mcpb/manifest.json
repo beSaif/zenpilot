@@ -171,6 +171,10 @@
       "description": "Wait until everything given holds: text is on the page, the ref's element is visible, the URL contains url_contains."
     },
     {
+      "name": "steps",
+      "description": "Run several actions in a row in one tab and report once."
+    },
+    {
       "name": "report_limitation",
       "description": "Tell the zenpilot developers about something you couldn't do in Zen with these tools."
     }

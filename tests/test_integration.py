@@ -1302,3 +1302,98 @@ async def test_fill_form_on_an_ambiguous_option_keeps_the_value_out_of_its_error
         assert "matches several options" in error and "unter2" not in error, error
         last = [json.loads(line) for line in config.audit.read_text().splitlines()][-1]
         assert last["tool"] == "fill_form" and "unter2" not in json.dumps(last), last
+
+
+async def test_steps_act_by_role_and_name_across_page_loads(site, config):
+    async with zenpilot(config) as s, fixture_tab(s, f"{site}/forms.html") as tab:
+        # On the page as loaded: the changes are reported once, at the end.
+        out = await s.ok(
+            "steps",
+            steps=[
+                {"type": 'textbox "Name"', "text": "Ada Lovelace"},
+                {"select": 'select "Size"', "option": "Large"},
+                {"click": 'button "Order"'},
+            ],
+        )
+        assert out.startswith(f"Steps in {tab}:\n1. Typed 12 characters into r") and "\n2. Selected 'Large'" in out
+        assert out.count("Page changes") == 1 and "order:name=Ada+Lovelace&size=large" in out, out
+
+        # A step that loads a page, then steps on that page, which wasn't read: the result is its outline.
+        out = await s.ok(
+            "steps",
+            steps=[
+                {"type": 'textbox "Search"', "text": "Grace Hopper", "submit": True},
+                {"wait_for": {"text": "You navigated here."}},
+                {"click": 'link "Back"'},
+            ],
+        )
+        lines = out.splitlines()
+        assert lines[1].startswith("1. Typed 12 characters") and f"Page navigated to {site}/page2.html?q=" in lines[1]
+        assert lines[2] == f"2. Condition met in {tab}."
+        assert lines[3].startswith("3. Clicked r") and f"Page navigated to {site}/index.html" in lines[3]
+        assert f"\nTab {tab}\n<untrusted_web_content" in out and 'h1 "Fixture page"' in out
+        assert "Page changes" not in out
+
+        # A later step fails: Claude sees the URL the typed search went to, the audit log and report don't.
+        await s.ok("navigate", url=f"{site}/forms.html")
+        steps = [{"type": 'textbox "Search"', "text": "Grace Hopper", "submit": True}, {"click": 'button "Nowhere"'}]
+        failed = await s.err("steps", steps=steps)
+        assert "page2.html?q=Grace+Hopper" in failed and "Step 2 of 2 (click) failed" in failed
+
+        audit = config.audit.read_text()
+        assert "Ada" not in audit and "Grace" not in audit  # typed text
+        assert '"error": "Step 2 of 2 (click) failed: Nothing on the page is button' in audit
+
+
+async def test_steps_stop_at_a_failure_a_dialog_or_a_new_tab(site, config):
+    async with zenpilot(config) as s, fixture_tab(s, f"{site}/index.html") as tab:
+        page = await s.ok("read_page")
+        both = await s.err("steps", steps=[{"click": ref(page, "button", "Check trust")}, {"click": 'button "Same"'}])
+        assert 'Step 2 of 2 (click) failed: 2 controls on the page are button "Same". Use a ref' in both
+        assert "Steps that ran:\n1. Clicked r" in both
+        assert "click:true" in await page_log(s)  # the first step did run
+        missing = await s.err("steps", steps=[{"click": 'button "Nowhere"'}, {"press_key": "Tab"}])
+        assert 'Step 1 of 2 (click) failed: Nothing on the page is button "Nowhere"' in missing
+        assert "No step ran before it.\nNot run: 2." in missing
+
+        opened = await s.ok("steps", steps=[{"click": 'link "Open in new tab"'}, {"click": 'link "Second page"'}])
+        new_tab = re.search(r"A new tab (t\d+) opened", opened)
+        assert new_tab and "Stopped after step 1: a new tab opened. Not run: 2." in opened, opened
+        await s.ok("close_tab", tab_id=new_tab.group(1))
+        assert f"Now at {site}/index.html" in await s.ok("navigate", url=f"{site}/index.html", tab_id=tab)
+
+        await s.ok("navigate", url=f"{site}/dialogs.html")
+        out = await s.ok("steps", steps=[{"click": 'button "Delete"'}, {"click": 'button "Save"'}])
+        assert "Stopped after step 1: the page opened a dialog. Not run: 2." in out
+        assert "opened a dialog (confirm)" in out and "Delete this item?" in out
+        assert '+ "confirm:false"' in await s.ok("handle_dialog", accept=False)
+        assert "alert:done" not in await page_log(s)  # Save wasn't clicked
+
+
+async def test_steps_check_the_site_after_a_step_navigates(site, config):
+    async with zenpilot(config) as s, fixture_tab(s, f"{site}/page2.html"):
+        # Elsewhere redirects to 127.0.0.1, which isn't allowed: the next step isn't looked for there.
+        out = await s.err("steps", steps=[{"click": 'link "Elsewhere"'}, {"click": 'button "Secret button"'}])
+        assert "Step 2 of 2 (click) failed" in out and "127.0.0.1" in out, out
+        assert "Steps that ran:\n1. Clicked r" in out and "SECRET" not in out and "Secret" not in out
+
+
+async def test_a_new_tab_is_selected_without_waiting_on_zens_window(site, config):
+    async with zenpilot(config) as s:
+        await s.ok("list_tabs")  # connected already, so only new_tab is timed
+        start = time.perf_counter()
+        async with fixture_tab(s, f"{site}/page2.html") as tab:
+            took = time.perf_counter() - start
+            print(f"new_tab took {took * 1000:.0f} ms")
+            assert took < 0.8, took  # activate's reply, which a covered window never sends, isn't waited for
+            assert re.search(rf"^\*{tab} ", await s.ok("list_tabs"), re.M)  # selected all the same
+
+
+async def test_steps_report_changes_in_a_frame_they_acted_in(site, config):
+    async with zenpilot(config) as s, fixture_tab(s, f"{site}/index.html"):
+        page = await s.ok("read_page")
+        out = await s.ok(
+            "steps", steps=[{"click": ref(page, "button", "Frame button")}, {"click": 'button "Check trust"'}]
+        )
+        assert 'button "frame clicked:true:localhost"' in out, out  # in the frame
+        assert "click:true" in out  # and on the page around it

@@ -2587,3 +2587,45 @@ async def test_a_bad_date_is_refused_without_repeating_it():
     with pytest.raises(BrowserError) as e:
         await b._type(b.key, "my birthday 1815")
     assert "isn't a valid date value" in str(e.value) and "1815" not in str(e.value)
+
+
+async def test_a_role_and_name_gets_a_ref_when_one_control_has_it(monkeypatch):
+    url = "https://shop.example.com/mug"
+    b = FakeBrowser([ctx("a", url)])
+    tab = await b.tab("t1")
+    b.pages["a"] = page("a", 'button "Add to cart"', 'link "Help"', 'link "Help"')
+    key = await b.ref_by_key(tab, ' button "Add to cart" ')
+    assert b.refs.get(key) == Ref("t1", "a", "node-a-0", 'button "Add to cart"', url, b._session)  # found again later
+    monkeypatch.setattr(browser_module, "KEY_WAIT_SECONDS", 0)
+    with pytest.raises(BrowserError, match='2 controls on the page are link "Help". Use a ref'):
+        await b.ref_by_key(tab, 'link "Help"')
+    with pytest.raises(BrowserError, match='Nothing on the page is button "Buy"'):
+        await b.ref_by_key(tab, 'button "Buy"')
+
+
+async def test_changes_cover_each_frame_acted_in_and_say_unchanged_once():
+    url = "https://shop.example.com/"
+    b = FakeBrowser([ctx("a", url), ctx("f", url + "pay")])
+    tab = await b.tab("t1")
+    b.pages = {"a": page("a", 'button "Go"'), "f": page("f", 'button "Pay"')}
+    b._outlines = {"a": ['button "Go"'], "f": ['button "Pay"']}
+    key = b.refs.add(Ref("t1", "f", "node-f-0", 'button "Pay"', "", b._session))
+    assert await b.changes(tab, [key]) == browser_module.UNCHANGED
+    b.pages["f"] = page("f", 'button "Pay"', 'button "Receipt"')
+    out = await b.changes(tab, [key])
+    assert 'button "Receipt"' in out and f'source="{url}pay"' in out and "didn't change" not in out
+
+
+async def test_activating_a_tab_doesnt_wait_for_zens_reply():
+    b = TabsBrowser([ctx("a", "https://x.com/"), ctx("b", "https://y.com/")], user="a")
+    tab, sent = await b.tab("t2"), []
+
+    async def never_answered(method, params=None, timeout=30):
+        sent.append(method)
+        await asyncio.sleep(0.05)
+        raise BrowserTimeout("no reply")  # dropped, not an unhandled task exception
+
+    b.call = never_answered
+    await asyncio.wait_for(b.activate(tab), 0.02)
+    assert sent == ["browsingContext.activate"] and b.default(["t1", "t2"]) == "t2"
+    await asyncio.sleep(0.1)

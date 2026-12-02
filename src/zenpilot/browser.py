@@ -78,6 +78,7 @@ HISTORY_STEPS = {"back": -1, "forward": 1}
 # The tab ({"id", "context"}) an input action loaded a page in. Per call, since tool calls run
 # at the same time: each MCP request runs in its own task, with its own copy.
 landed: ContextVar[dict | None] = ContextVar("landed", default=None)
+_pending: set[asyncio.Future] = set()  # activate commands whose reply nothing waits for
 NETWORK_IDLE_MS = 500  # with no request in flight for this long, wait_for's network_idle holds
 SETTLE_MS = 400  # a page whose URL and requests stayed still this long is done going somewhere
 SETTLE_SECONDS = 3  # the longest a history step or a move within the page waits for that
@@ -92,6 +93,8 @@ RELEASED_SECONDS = 10
 WAITING_SECONDS = 8  # with no tool call for this long, the badge says Claude is idle
 STEPS = 5  # recent actions the badge lists when its text is clicked
 READ_RETRIES = 3  # extra read_page attempts, 0.5s apart, while the page is near-empty
+UNCHANGED = "\nThe page outline didn't change (yet)."
+KEY_WAIT_SECONDS = 2  # how long ref_by_key waits for a control to show up, e.g. on a page still rendering
 MAX_NEAR = 400  # find matches that get where they are added, about as many as fit in its result
 NEAR_CHARS = 60  # of each match's where
 CONSOLE_LIMIT = 200  # console entries kept per tab
@@ -1566,12 +1569,12 @@ class Browser:
 
     async def activate(self, tab: dict) -> None:
         self.use(tab["id"])
-        try:
-            # Selects the tab at once, but the reply waits on window focus and
-            # visibility changes that a covered window never delivers.
-            await self.call("browsingContext.activate", {"context": tab["context"]}, timeout=1)
-        except BrowserTimeout:
-            pass
+        # Selects the tab at once, but the reply waits on window focus and visibility changes
+        # that a covered window never delivers, so nothing waits for it. Errors are dropped too.
+        sent = asyncio.ensure_future(self.call("browsingContext.activate", {"context": tab["context"]}, timeout=10))
+        _pending.add(sent)  # the loop keeps only a weak reference to a task
+        sent.add_done_callback(lambda t: _pending.discard(t) or t.cancelled() or t.exception())
+        await asyncio.sleep(0)  # sent now, before the commands that follow it
 
     async def close_tab(self, tab: dict) -> str:
         """Close a tab. Returns where calls without tab_id go now if it was the default, else ""."""
@@ -1952,14 +1955,40 @@ class Browser:
         context = self._contexts.get(ref.tab)
         if not ref.url or not context or (await self.url_of(context)).split("#")[0] != ref.url.split("#")[0]:
             return None
-        same = [it for it, _ in (await self._walk(context))[0] if it.key == ref.key]
-        if not same:  # maybe a footnote marker, which only find lists
-            same = [it for it, _ in (await self._walk(context, search=True))[0] if it.key == ref.key]
+        same = await self._with_key(context, ref.key)
         if len(same) != 1:
             return None
         ref = replace(ref, context=context, shared_id=same[0].shared_id, session=self._session)
         self.refs.replace(key, ref)
         return ref
+
+    async def _with_key(self, context: str, key: str) -> list[Item]:
+        """The frame's controls whose role and name is key."""
+        same = [it for it, _ in (await self._walk(context))[0] if it.key == key]
+        if not same:  # maybe a footnote marker, which only find lists
+            same = [it for it, _ in (await self._walk(context, search=True))[0] if it.key == key]
+        return same
+
+    async def ref_by_key(self, tab: dict, key: str, wait: float = KEY_WAIT_SECONDS) -> str:
+        """A ref for the one control in the tab's page whose role and name is key, e.g. 'button "Apply"'.
+
+        Waits up to wait seconds for it to show up. Controls in frames aren't looked at.
+        """
+        key = key.strip()
+        for i in range(int(wait / 0.25) + 1):
+            if i:
+                await asyncio.sleep(0.25)
+            if same := await self._with_key(tab["context"], key):
+                break
+        if not same:
+            raise BrowserError(
+                f"Nothing on the page is {key}. Give a role and name exactly as read_page shows them, "
+                'like button "Apply", or a ref.'
+            )
+        if len(same) > 1:
+            raise BrowserError(f"{len(same)} controls on the page are {key}. Use a ref: find lists them with refs.")
+        url = await self.url_of(tab["context"])  # where it was found, so it can be found again there
+        return self.refs.add(Ref(tab["id"], tab["context"], same[0].shared_id, key, url, self._session))
 
     async def _target[T](self, key: str, check: Callable[[str, Ref], Awaitable[T]]) -> tuple[Ref, T, str]:
         """The ref's element, found again by role and name if needed. Returns (ref, check's result, note)."""
@@ -2178,7 +2207,7 @@ class Browser:
             else:
                 removed.append(line)
         if not added and not removed:
-            return "\nThe page outline didn't change (yet)."
+            return UNCHANGED
         lines = []
         where = _contexts(items)
         for i in added[:MAX_ADDED]:
@@ -2196,7 +2225,18 @@ class Browser:
             lines += [f"- {line}" for line in removed]
         return "\nPage changes:\n" + untrusted("\n".join(lines), url)
 
-    async def click(self, key: str, double: bool = False, button: str = "left") -> str:
+    async def changes(self, tab: dict, keys: Iterable[str] = ()) -> str:
+        """What changed on the tab's page since it was last read, and in the frames of the refs keys."""
+        top = Ref(tab["id"], tab["context"], "")
+        if self._tab_dialogs(tab["context"]):
+            return await self._changes(top)  # the dialog: reading a frame would wait for its answer
+        frames = {top.context: top} | {r.context: r for k in keys if (r := self.refs.get(k))}
+        found = [c for r in frames.values() if (c := await self._changes(r))]
+        changed = [c for c in found if c != UNCHANGED]
+        return "".join(changed) if changed else "".join(found[:1])  # "didn't change" once, not per frame
+
+    async def click(self, key: str, double: bool = False, button: str = "left", changes: bool = True) -> str:
+        """Click the ref's element. changes=False leaves out what changed on the page, for steps to report once."""
         if button not in BUTTONS:
             raise BrowserError(f"button must be 'left' or 'right', not {button!r}.")
         ref, (_, _, cover), note = await self._target(key, self._prepare)
@@ -2221,7 +2261,7 @@ class Browser:
             result += " The page has no menu of its own there, so Zen's menu was kept closed."
         if nav:
             return result + f" {nav}."
-        return result + await self._changes(ref)
+        return result + (await self._changes(ref) if changes else "")
 
     async def drag(self, from_key: str, to_key: str) -> str:
         """Drag one element onto another: a mouse drag, or HTML drag and drop events where that won't do."""
@@ -2310,14 +2350,14 @@ class Browser:
             opened.cancel()
             self._busy_input, self._acted = False, time.monotonic()
 
-    async def type(self, key: str, text: str, submit: bool) -> str:
+    async def type(self, key: str, text: str, submit: bool, changes: bool = True) -> str:
         ref, result = await self._type(key, text)
         if submit and (nav := await self._settle(ref, lambda: self._keys(ref, [ENTER]))):
             return result + f" Pressed Enter. {nav}."
         if submit:
             result += " Pressed Enter."
         await asyncio.sleep(0.3)  # suggestion lists and validation messages show up as you type
-        return result + await self._changes(ref)
+        return result + (await self._changes(ref) if changes else "")
 
     async def _type(self, key: str, text: str) -> tuple[Ref, str]:
         """Replace the field's content with text. Errors never repeat the text: it's the user's."""
@@ -2362,13 +2402,13 @@ class Browser:
             result += f" Note: its center was covered by <{cover}>, which got the pointer."
         return result + await self._changes(ref)
 
-    async def press(self, tab: dict, spec: str) -> str:
+    async def press(self, tab: dict, spec: str, changes: bool = True) -> str:
         """Press keys in the tab's focused element. Reports a navigation, or what changed on the page."""
         keys = parse_keys(spec)
         ref = Ref(tab["id"], tab["context"], "")  # the tab itself: keys go to whatever has focus
         if nav := await self._settle(ref, lambda: self._keys(ref, keys)):
             return f"Pressed {spec}. {nav}."
-        return f"Pressed {spec}." + await self._changes(ref)
+        return f"Pressed {spec}." + (await self._changes(ref) if changes else "")
 
     async def wait_for(
         self,
@@ -2429,9 +2469,11 @@ class Browser:
                 break
         return found
 
-    async def select(self, key: str, option: str) -> str:
+    async def select(self, key: str, option: str, changes: bool = True) -> str:
         ref, result, nav = await self._choose(key, option, repr(option))
-        return result + (f" {nav}." if nav else await self._changes(ref))
+        if nav:
+            return result + f" {nav}."
+        return result + (await self._changes(ref) if changes else "")
 
     async def _choose(self, key: str, option: str, said: str, quote_matches: bool = True) -> tuple[Ref, str, str]:
         """Pick the option. Returns (ref, result, navigation note or ""). Errors name the option as said.
