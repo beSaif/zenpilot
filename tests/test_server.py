@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import re
 import sys
 import time
 from contextlib import asynccontextmanager
@@ -70,7 +71,7 @@ class FakeBrowser:
         return 'button "Apply"' if key.strip() == "r1" else None  # like Refs.get, which needs a string
 
     def ref(self, key):
-        return key
+        return ref_in("t1")
 
     def top_context(self, ref):
         return "c1"
@@ -95,12 +96,30 @@ class FakeBrowser:
     async def ref_url(self, key):
         return "https://ok.com/form"
 
-    async def click(self, key, double=False, button="left"):
+    async def click(self, key, double=False, button="left", changes=True):
         self.clicked = (key, double, button)
+        self.done = [*getattr(self, "done", []), f"click {key}" + ("" if changes else " quietly")]
         if getattr(self, "click_lands", False):  # like _settle after a navigation
             landed.set({"id": "t1", "context": "c1"})
             return f"Clicked {key}. Page navigated to {self.landing}."
         return f"Clicked {key}."
+
+    async def type(self, key, text, submit, changes=True):
+        self.done = [*getattr(self, "done", []), f"type {key}" + ("" if changes else " quietly")]
+        return f"Typed {len(text)} characters into {key}."
+
+    async def select(self, key, option, changes=True):
+        self.done = [*getattr(self, "done", []), f"select {key}" + ("" if changes else " quietly")]
+        return f"Selected {option!r} in {key}."
+
+    async def ref_by_key(self, tab, key, wait=2):
+        self.key_wait = wait
+        self.found = [*getattr(self, "found", []), key]
+        return "r9"
+
+    async def changes(self, tab, keys=()):
+        self.changed_in = list(keys)
+        return '\nPage changes:\n+ r10 button "Checkout"'
 
     async def drag(self, from_key, to_key):
         self.dragged = (from_key, to_key)
@@ -119,7 +138,8 @@ class FakeBrowser:
             raise error
         return f"Filled {len(fields)} fields."
 
-    async def press(self, tab, spec):
+    async def press(self, tab, spec, changes=True):
+        self.done = [*getattr(self, "done", []), f"press {spec}" + ("" if changes else " quietly")]
         return f"Pressed {spec}."
 
     async def answer_dialog(self, tab, accept, text):
@@ -1308,3 +1328,206 @@ async def test_errors_leave_typed_text_out(env, monkeypatch, capsys):
     with pytest.raises(server.ToolError, match=r"Zen reported an error \(invalid argument\)\."):
         await server.fill_form(fields=[{"ref": "r1", "value": "hunter2"}])
     assert "hunter2" not in config.audit_log.read_text()
+
+
+async def test_steps_run_in_order_and_report_the_page_changes_once(env):
+    config, _ = env
+    b = server.browser
+    out = await server.steps(
+        steps=[
+            {"type": "r1", "text": "blue mug", "submit": True},
+            {"click": 'link "Blue mug"'},
+            {"select": 'combobox "Size"', "option": "Large"},
+            {"press_key": "Escape"},
+        ]
+    )
+    assert out == (
+        "Steps in t1:\n1. Typed 8 characters into r1.\n2. Clicked r9.\n3. Selected 'Large' in r9.\n"
+        '4. Pressed Escape.\nPage changes:\n+ r10 button "Checkout"'
+    )
+    # Each step leaves out the page changes, which come once at the end.
+    assert b.done == ["type r1 quietly", "click r9 quietly", "select r9 quietly", "press Escape quietly"]
+    assert b.found == ['link "Blue mug"', 'combobox "Size"']  # found by role and name when the step runs
+    record = records(config)[-1]
+    assert record["tool"] == "steps" and record["ok"]
+    assert record["params"]["steps"][0] == {"type": "r1", "text": {"chars": 8}, "submit": True}
+    assert record["params"]["steps"][3] == {"press_key": {"chars": 6}}
+    # The badge names each step's element as its own tool would.
+    assert "Typing in “Apply”" in b.actions and "Choosing “Large”" in b.actions
+
+
+async def test_steps_that_load_a_page_return_its_outline(env):
+    server.browser.click_lands = True
+    out = await server.steps(steps=[{"click": 'button "Search"'}, {"wait_for": {"text": "Results"}}])
+    assert out.startswith("Steps in t1:\n1. Clicked r9. Page navigated to https://ok.com/done.\n2. Condition met")
+    assert "Page changes" not in out and '<untrusted_web_content source="https://ok.com/done">' in out
+
+
+async def test_a_failing_step_stops_the_rest_and_says_which_ran(env):
+    b = server.browser
+
+    async def missing(tab, key, wait=2):
+        raise server.BrowserError(f"Nothing on the page is {key}.")
+
+    b.ref_by_key = missing
+    with pytest.raises(server.ToolError) as e:
+        await server.steps(steps=[{"press_key": "Tab"}, {"click": 'button "Nope"'}, {"press_key": "Enter"}])
+    assert str(e.value) == (
+        'Step 2 of 3 (click) failed: Nothing on the page is button "Nope".\nSteps that ran:\n1. Pressed Tab.\n'
+        "Not run: 3."
+    )
+    assert b.done == ["press Tab quietly"]
+
+
+async def test_steps_check_the_site_again_after_a_step_navigates(env):
+    config, answers = env
+    b = server.browser
+    b.click_lands, click = True, b.click
+
+    async def leave(*args, **kwargs):
+        b.landing = "https://mail.example.com/"
+        return await click(*args, **kwargs)
+
+    b.click = leave
+    answers.append("Don't Allow")
+    with pytest.raises(server.ToolError) as e:
+        await server.steps(steps=[{"click": 'button "Go"'}, {"click": 'button "Archive"'}])
+    assert "Step 2 of 2 (click) failed" in str(e.value) and "didn't allow zenpilot to use 'mail.example.com'" in str(
+        e.value
+    )
+    assert "Steps that ran:\n1. Clicked r9. Page navigated to https://mail.example.com/." in str(e.value)
+    assert b.done == ["click r9 quietly"] and b.found == ['button "Go"']  # the blocked page wasn't searched
+    assert answers == []  # asked once; the first step didn't run again
+    assert records(config)[-1]["ok"] is False
+
+
+async def test_steps_stop_when_a_dialog_opens(env):
+    b = server.browser
+
+    async def dialog_note(context):
+        return "The page opened a dialog (confirm)."
+
+    b.dialog_note = dialog_note
+    out = await server.steps(steps=[{"click": "r1"}, {"click": "r2"}, {"press_key": "Enter"}])
+    assert "1. Clicked r1.\nStopped after step 1: the page opened a dialog. Not run: 2, 3." in out
+    assert b.done == ["click r1 quietly"]
+
+
+async def test_steps_wait_out_a_pause_between_steps_like_their_own_tools(env):
+    b = server.browser
+
+    async def click(key, double=False, button="left", changes=True):
+        b.paused = True  # pressed while the first step ran
+        return f"Clicked {key}."
+
+    b.click = click
+    with pytest.raises(server.ToolError) as e:
+        await server.steps(steps=[{"click": "r1"}, {"press_key": "Enter"}])
+    assert "Step 2 of 2 (press_key) failed: The user paused zenpilot" in str(e.value)
+    assert not hasattr(b, "done")
+
+
+@pytest.mark.parametrize(
+    "steps, error",
+    [
+        ([], "Give 1 to 20 steps"),
+        ([{"press_key": "Tab"}] * 21, "Give 1 to 20 steps"),
+        ([{"click": "r1", "press_key": "Enter"}], "Step 1 must have one of click, type"),
+        ([{"double": True}], "Step 1 must have one of"),
+        ([{"press_key": "Tab"}, {"type": "r1"}], "Step 2 (type) needs text"),
+        ([{"click": "r1", "text": "x"}], "Step 1 (click) doesn't take text"),
+        ([{"wait_for": {"timeout_ms": 900}}], "Step 1 (wait_for) needs something to wait for"),
+        ([{"click": "r1"}, {"click": "r2"}], "Some refs aren't from t1"),
+    ],
+)
+async def test_steps_are_checked_before_any_runs(env, steps, error):
+    server.browser.ref = lambda key: ref_in({"r1": "t1", "r2": "t2"}[key])
+    with pytest.raises(server.ToolError, match=re.escape(error)):
+        await server.steps(steps=steps)
+    assert not hasattr(server.browser, "done")
+
+
+async def test_steps_are_blocked_in_read_only_mode(env):
+    config, _ = env
+    config.read_only = True
+    with pytest.raises(server.ToolError, match="read-only mode"):
+        await server.steps(steps=[{"click": "r1"}])
+    assert not hasattr(server.browser, "done")
+
+
+async def test_steps_go_through_mcp_with_their_schema(env):
+    config, _ = env
+    await server.mcp.call_tool("steps", {"steps": [{"click": "r1", "double": True}, {"wait_for": {"text": "Saved"}}]})
+    assert server.browser.clicked == ("r1", True, "left") and server.browser.waited["text"] == "Saved"
+    assert records(config)[-1]["ok"]
+    with pytest.raises(server.ToolError, match="doubel"):  # a misspelled key isn't dropped silently
+        await server.mcp.call_tool("steps", {"steps": [{"click": "r1", "doubel": True}]})
+
+
+async def test_a_failed_step_tells_claude_what_ran_but_logs_none_of_it(env):
+    config, _ = env
+    b = server.browser
+
+    async def search(key, text, submit, changes=True):
+        return f"Typed {len(text)} characters into {key}. Pressed Enter. Page navigated to https://ok.com/s?q={text}."
+
+    async def gone(key, double=False, button="left", changes=True):
+        raise server.BiDiError("no such node", f"node of {key} near 'hunter2'")
+
+    b.type, b.click = search, gone
+    with pytest.raises(server.ToolError) as e:
+        await server.steps(steps=[{"type": "r1", "text": "hunter2", "submit": True}, {"click": "r1"}])
+    assert str(e.value) == (
+        f"Step 2 of 2 (click) failed: Zen reported an error (no such node). {server.NEXT_STEP}\n"
+        "Steps that ran:\n1. Typed 7 characters into r1. Pressed Enter. Page navigated to https://ok.com/s?q=hunter2."
+    )
+    assert records(config)[-1]["error"] == "Step 2 of 2 (click) failed: no such node"
+    assert "hunter2" not in config.audit_log.read_text() and "hunter2" not in str(server.session_report.calls)
+
+    async def bug(key, double=False, button="left", changes=True):
+        raise KeyError("hunter2")
+
+    b.click = bug  # a zenpilot bug in a step keeps the report of what ran too
+    with pytest.raises(server.ToolError, match=r"Step 1 of 2 \(click\) failed: Something went wrong in zenpilot"):
+        await server.steps(steps=[{"click": "r1"}, {"press_key": "Enter"}])
+    assert records(config)[-1]["error"] == "Step 1 of 2 (click) failed: KeyError"
+
+
+async def test_steps_stop_once_their_time_is_up(env, monkeypatch):
+    monkeypatch.setattr(server, "STEPS_SECONDS", 0)
+    out = await server.steps(steps=[{"click": "r1"}, {"press_key": "Enter"}, {"press_key": "Tab"}])
+    assert "1. Clicked r1.\nStopped after step 1: out of time. Not run: 2, 3." in out
+
+
+async def test_a_wait_for_step_looks_for_its_control_as_long_as_its_timeout(env):
+    b = server.browser
+    await server.steps(steps=[{"wait_for": {"ref": 'button "Pay"', "timeout_ms": 9000}}])
+    assert 8.9 < b.key_wait <= 9 and b.waited["timeout_ms"] <= 9000
+
+
+async def test_steps_report_changes_in_each_frame_they_acted_in(env):
+    await server.steps(steps=[{"click": "r1"}, {"click": 'button "Pay"'}, {"press_key": "Enter"}])
+    assert server.browser.changed_in == ["r1", "r9"]
+
+
+async def test_steps_say_when_a_step_closed_its_tab_and_keep_the_report_if_a_check_fails(env):
+    b = server.browser
+
+    async def close(key, double=False, button="left", changes=True):
+        b.tabs_list = b.tabs_list[1:]
+        return f"Clicked {key}."
+
+    b.click = close
+    out = await server.steps(steps=[{"click": "r1"}, {"press_key": "Enter"}])
+    assert out == "Steps in t1:\n1. Clicked r1.\nStopped after step 1: the page closed its tab. Not run: 2."
+    assert not hasattr(b, "changed_in")  # no changes read from a closed tab
+
+    async def broken(context):
+        raise server.BiDiError("no such frame", "")
+
+    b.click, b.dialog_note = FakeBrowser.click.__get__(b), broken
+    b.tabs_list = FakeBrowser().tabs_list
+    with pytest.raises(
+        server.ToolError, match=r"Zen reported an error \(no such frame\).*\nSteps that ran:\n1\. Clicked"
+    ):
+        await server.steps(steps=[{"click": "r1"}, {"press_key": "Enter"}])

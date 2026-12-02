@@ -116,7 +116,8 @@ a popup asks whether to let it continue.
   page or one part of it; find a control or some text; scroll; wait for text, a URL or a quiet
   network; take screenshots.
 - **Act:** click (double and right click too), type, fill in a whole form, pick from dropdowns,
-  hover, drag and drop, press keys and answer a page's alerts and prompts. It can upload files,
+  hover, drag and drop, press keys and answer a page's alerts and prompts. Several actions can go
+  in one call, which saves Claude a turn each. It can upload files,
   but only from folders you list in `upload_dirs`. Claude is told when a click starts a download,
 but zenpilot never opens or moves the file.
 - **Debug:** read console errors and network requests with their responses, save them as a HAR
