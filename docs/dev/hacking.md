@@ -8,3 +8,10 @@ uv run pytest                        # all tests, needs Zen running (zenpilot la
 ZENPILOT_TEST_PORT=9333 uv run pytest   # against a second Zen on a test profile
 scripts/live-test.sh                 # integration tests on a throwaway Zen it starts and closes
 ```
+
+## Pull requests
+
+Write every PR body in the style of the [`pr` skill](../../.claude/skills/pr/SKILL.md):
+Summary, Evidence (screenshots for anything visible) and Merge Danger. Claude Code picks the
+skill up from this repo; other agents can install it with
+`pnpm dlx skills add beSaif/skills --skill pr`.
