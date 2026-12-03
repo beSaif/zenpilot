@@ -194,6 +194,7 @@ In Claude Desktop, remove the extension in Settings → Extensions.
 ## Hacking on it
 
 Setup and test commands are in [docs/dev/hacking.md](https://github.com/beSaif/zenpilot/blob/main/docs/dev/hacking.md).
+Open pull requests in the style of the [`pr` skill](https://github.com/beSaif/zenpilot/blob/main/.claude/skills/pr/SKILL.md): Summary, Evidence, Merge Danger.
 
 ## License
 

@@ -1,0 +1,12 @@
+{
+  "skills": {
+    "pr": {
+      "commit": "e14ec4fc04885fa0cee3ab8a98ba4cfe4136ebbb",
+      "computedHash": "a82b71db4ba680018414404b4d629d4dd8bf33c5994e47e1f11375b5aa69e037",
+      "skillPath": "skills/pr/SKILL.md",
+      "source": "beSaif/skills",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}
