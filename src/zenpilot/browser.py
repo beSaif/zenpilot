@@ -33,6 +33,7 @@ from .tree import (
     text_matches,
     unwrap,
 )
+from .zen import check_listener
 
 # BiDi errors that mean "this node or frame no longer exists".
 STALE_ERRORS = {"no such node", "no such element", "stale element reference", "detached shadow root", "no such frame"}
@@ -856,6 +857,7 @@ class Browser:
         async with self._lock:
             if self._bidi and self._bidi.connected:
                 return
+            await asyncio.to_thread(check_listener, port)  # nothing is sent to a process that isn't the user's Zen
             self._new_session(port)
             bidi = BiDi(f"ws://127.0.0.1:{port}/session")
             try:
