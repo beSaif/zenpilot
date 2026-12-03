@@ -3,26 +3,51 @@ name: Release
 # Push a tag like v0.2.0 (matching pyproject.toml) to publish to PyPI and create a
 # GitHub release with the wheel, sdist and Claude Desktop extension, then update the MCP Registry
 # (server.json must have the same version).
+#
+# Each job gets only the permission its own steps need. The tests, the build and the npx bundler
+# run in `build` with a read-only token and no OIDC token, so nothing they run can publish to PyPI
+# or the MCP Registry, or write to the repo. Actions are pinned by commit, and the MCP Registry's
+# publisher by checksum.
 on:
   push:
     tags: ["v*"]
 
+permissions: {}
+
 jobs:
-  release:
+  build:
     runs-on: ubuntu-latest
-    environment: pypi
     permissions:
-      contents: write # GitHub release
-      id-token: write # PyPI trusted publishing and the MCP Registry login
+      contents: read
     steps:
-      - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v10.3.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
       - name: Check the tag matches the version
         run: test "$GITHUB_REF_NAME" = "v$(uv version --short)"
       - run: uv sync --locked
       - run: uv run pytest -m "not integration"
       - run: uv build
       - run: npx -y @anthropic-ai/mcpb@2.1.2 pack mcpb "dist/zenpilot-${GITHUB_REF_NAME#v}.mcpb"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  pypi:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write # PyPI trusted publishing
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist/
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
       - run: uv publish dist/*.whl dist/*.tar.gz
       # The .mcpb installs zenpilot from PyPI, whose CDN can list the old versions for a few
       # minutes. Publish the release only once installing the bundle would work.
@@ -33,12 +58,39 @@ jobs:
             sleep 10
           done
           exit 1
-      - run: gh release create "$GITHUB_REF_NAME" dist/* --generate-notes
+
+  github-release:
+    needs: pypi
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # the GitHub release
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist/
+      - run: gh release create "$GITHUB_REF_NAME" dist/* --generate-notes --repo "$GITHUB_REPOSITORY"
         env:
           GH_TOKEN: ${{ github.token }}
-      # The registry trusts this repo's OIDC token for io.github.beSaif/*, so no login expires.
-      - name: Publish to the MCP Registry
+
+  mcp-registry:
+    needs: github-release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # the MCP Registry login: it trusts this repo's OIDC token for io.github.beSaif/*
+    env:
+      PUBLISHER_URL: https://github.com/modelcontextprotocol/registry/releases/download/v1.8.6/mcp-publisher_linux_amd64.tar.gz
+      # From registry_1.8.6_checksums.txt of that release. Update both together.
+      PUBLISHER_SHA256: 1fbe93fc0783c2394d8012c8d6e50a59e98cb2cc2d216264cc69f405d0e21340
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Download the publisher and check it
         run: |
-          curl -sfL https://github.com/modelcontextprotocol/registry/releases/download/v1.8.6/mcp-publisher_linux_amd64.tar.gz | tar xz mcp-publisher
-          ./mcp-publisher login github-oidc
-          ./mcp-publisher publish
+          curl -sfL -o mcp-publisher.tar.gz "$PUBLISHER_URL"
+          echo "$PUBLISHER_SHA256  mcp-publisher.tar.gz" | sha256sum -c -
+          tar xzf mcp-publisher.tar.gz mcp-publisher
+      - run: ./mcp-publisher login github-oidc
+      - run: ./mcp-publisher publish
