@@ -94,6 +94,11 @@ The first time, a few popups may show up. Only you see them, not Claude:
 
 In the other popups, Enter and Esc pick the safe answer.
 
+In the tabs Claude uses, and the tabs they open, a link, redirect or *back* that would leave
+for a site you haven't allowed is stopped before any request is sent to it, so Claude's clicks
+never reach such a site with your cookies. Claude is told where the page tried to go, and can
+ask you to allow it.
+
 While Claude works in a tab, an orange glow goes around the page and a zenpilot badge in the
 bottom-left corner says what it's doing. Click its text to see the last few steps. Press
 **Pause** and Claude's actions wait until you press **Resume**; it can still read pages

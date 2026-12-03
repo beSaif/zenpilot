@@ -18,7 +18,7 @@ from urllib.parse import unquote, urlsplit
 import websockets
 
 from .bidi import BiDi, BiDiError
-from .safety import load_state, save_state, untrusted
+from .safety import Blocked, allow_hint, domain_of, load_state, save_state, untrusted
 from .tree import (
     COUNT_MS,
     COUNT_TO,
@@ -87,6 +87,13 @@ SETTLE_SECONDS = 3  # the longest a history step or a move within the page waits
 # several Claude Code sessions take turns. Zen renames every tab and node in a new
 # session, so tabs get their old ids back by URL, and refs are found again by role and name.
 IDLE_RELEASE_SECONDS = 120
+# The navigation guard holds the top-level navigations of the tabs zenpilot drives until the allowlist
+# is checked, so a click, a redirect or going back never sends a request (with the user's cookies) to a
+# site that isn't allowed. A page can open a tab for this long after a click (Firefox's transient user
+# activation), so for this long after an action it holds every tab's requests, to catch that tab's first.
+OPEN_GUARD_SECONDS = 5
+NEW_TAB_STOP_WAIT = 0.5  # how long an action waits to see whether a tab it opened was stopped
+_NO_OPENER_INFO = object()  # contextCreated without originalOpener: an older Zen
 # After an idle release the badge says zenpilot let go, then goes by itself this much later. It
 # can't be told to go: the session has ended by then. Without it, the badge just vanished, and
 # the user, left with no Pause button, thought zenpilot was gone.
@@ -850,6 +857,14 @@ class Browser:
         # download id -> {"context", "name", "status": None/"complete"/"canceled", "told": what was reported}.
         # zenpilot only reports downloads; it never reads or moves the files.
         self._downloads: dict[str, dict] = {}
+        # The navigation guard (OPEN_GUARD_SECONDS). Tabs stay guarded across sessions; intercepts don't.
+        self._guarded: set[str] = set()  # tab contexts zenpilot drove, and the tabs they opened
+        self._guard_ids: set[str] = set()  # this session's guard intercepts (two while one replaces the other)
+        self._guard_scope: tuple[str, ...] | None = None  # the tabs it holds; () for every tab, None: none
+        self._guard_open_until = 0.0  # time.monotonic() until which it holds every tab
+        self._guard_lock = asyncio.Lock()
+        self._stopped_navs: dict[str, str] = {}  # tab context -> the URL the guard last kept it from
+        self._nav_stops: dict[str, list[asyncio.Future]] = {}  # tab context -> waiting for the guard to stop one
 
     # -- connection -------------------------------------------------------
 
@@ -927,6 +942,9 @@ class Browser:
             bidi.on("browsingContext.downloadWillBegin", self._on_download)
             bidi.on("browsingContext.downloadEnd", self._on_download)
             self._bidi = bidi
+            if self._guarded:  # the tabs zenpilot drove before an idle release are held again at once
+                with suppress(BrowserError, BiDiError):  # else the next action that guards fails, and says why
+                    await self._refresh_guard()
 
     def _new_session(self, port: int) -> None:
         """Forget this session's context ids; tabs are matched to their ids on the next getTree."""
@@ -942,6 +960,8 @@ class Browser:
         self._dialogs.clear()
         self._frame_tops.clear()
         self._routes.clear()  # Zen drops a session's intercepts when it ends
+        self._guard_ids.clear()
+        self._guard_scope = None
         self._downloads.clear()
         self._session += 1
 
@@ -1103,9 +1123,104 @@ class Browser:
             await self._badge(self._badge_tab, *self._look())
 
     def _show_soon(self) -> None:
-        task = asyncio.get_running_loop().create_task(self._show())
+        self._later(self._show())
+
+    def _later(self, coro) -> None:
+        """Run coro in the background, from an event handler. Its errors are dropped."""
+        task = asyncio.get_running_loop().create_task(coro)
         self._tasks.add(task)
-        task.add_done_callback(self._tasks.discard)
+        task.add_done_callback(lambda t: self._tasks.discard(t) or t.cancelled() or t.exception())
+
+    # -- navigation guard -------------------------------------------------
+
+    async def guard(self, context: str, every_tab_for: float = 0) -> None:
+        """Hold the tab's top-level navigations until the allowlist is checked, from now on.
+
+        every_tab_for holds every tab's for that many seconds, for a tab the page opens on an action.
+        Raises BrowserError if Zen can't hold them, rather than let the action run unguarded.
+        """
+        self._guarded.add(context)
+        if every_tab_for:
+            until = time.monotonic() + every_tab_for
+            if until > self._guard_open_until:
+                self._guard_open_until = until
+                loop = asyncio.get_running_loop()
+                loop.call_later(every_tab_for + 0.05, lambda: self._later(self._refresh_guard()))
+        try:
+            await self._refresh_guard()
+        except BiDiError as e:
+            raise BrowserError(
+                f"Zen couldn't hold this tab's navigations for zenpilot to check their sites ({e}), so zenpilot "
+                "won't act in it. Update Zen and retry."
+            ) from None
+
+    async def _refresh_guard(self) -> None:
+        """Make the guard's intercept cover the guarded tabs, or every tab while an action may open one."""
+        async with self._guard_lock:
+            if not self.connected:
+                return
+            if time.monotonic() < self._guard_open_until:
+                scope: tuple[str, ...] | None = ()
+            else:
+                live = {c["context"] for c in (await self.call("browsingContext.getTree", {"maxDepth": 0}))["contexts"]}
+                self._guarded &= live  # an intercept naming a closed tab fails
+                scope = tuple(sorted(self._guarded)) or None
+            if scope != self._guard_scope:
+                await self._install_guard(scope)
+
+    async def _install_guard(self, scope: tuple[str, ...] | None) -> None:
+        """Replace the guard's intercept with one for scope's tabs (() for every tab, None for none).
+
+        The new one is added before the old one goes, so no navigation slips between them.
+        """
+        old = set(self._guard_ids)
+        if scope is not None:
+            params: dict = {"phases": ["beforeRequestSent"]}
+            if scope:
+                params["contexts"] = list(scope)
+            self._guard_ids.add((await self.call("network.addIntercept", params))["intercept"])
+        self._guard_scope = scope
+        for intercept in old:
+            with suppress(BrowserError, BiDiError):  # gone with its tab, say
+                await self.call("network.removeIntercept", {"intercept": intercept})
+            self._guard_ids.discard(intercept)
+
+    def _guard_stops(self, params: dict) -> bool:
+        """Whether a request the guard holds is a guarded tab's navigation to a site that isn't allowed.
+
+        Each redirect is a request of its own, so every site a navigation passes through is checked.
+        Frames are left alone: zenpilot only reads the ones on allowed sites.
+        """
+        held = any(i in self._guard_ids for i in params.get("intercepts") or [])
+        url = params["request"]["url"]
+        return (
+            held
+            and bool(params.get("navigation"))
+            and params.get("context") in self._guarded
+            and urlsplit(url).scheme in ("http", "https")  # data: and blob: (a download, say) reach no site
+            and not self.allowed(url)
+        )
+
+    def _stop_navigation(self, context: str, url: str) -> None:
+        self._stopped_navs[context] = url
+        for fut in self._nav_stops.pop(context, []):
+            if not fut.done():
+                fut.set_result(url)
+
+    def _expect_stop(self, context: str) -> asyncio.Future:
+        """Future resolving with the URL of the next navigation the guard stops in the tab."""
+        fut = asyncio.get_running_loop().create_future()
+        waiting = [f for f in self._nav_stops.get(context, []) if not f.done()]  # earlier calls cancel theirs
+        self._nav_stops[context] = [*waiting, fut]
+        return fut
+
+    def _stopped_note(self, url: str) -> str:
+        site = domain_of(url) or "a site"
+        return (
+            f"zenpilot stopped the tab from going to {site}, which isn't on the allowlist, so no request was "
+            f"sent to it. If the user wants you there, navigate to it, which asks them; or ask them to "
+            f"{allow_hint(site)}. Where the page tried to go:\n" + untrusted(url, url)
+        )
 
     async def mark(self, context: str, action: str | None = None) -> None:
         """Show the badge on the tab zenpilot uses, saying what it's doing (None keeps the last words).
@@ -1210,6 +1325,14 @@ class Browser:
     def _on_created(self, params: dict) -> None:
         if params.get("parent") is None:
             self._pages[params["context"]] = params.get("url") or ""
+            # A tab a guarded tab opened is guarded from its first request: this handler runs before
+            # that request's event, and the guard holds every tab right after an action. Without
+            # originalOpener (an older Zen), any tab opened in that time counts as opened by the action.
+            opener = params.get("originalOpener", _NO_OPENER_INFO)
+            opened_now = time.monotonic() < self._guard_open_until
+            if opener in self._guarded or (opener is _NO_OPENER_INFO and opened_now):
+                self._guarded.add(params["context"])
+                self._later(self._refresh_guard())  # hold it by itself once every tab isn't held any more
 
     def _on_request(self, params: dict) -> None:
         """Record a tab's request if its page is allowlisted. A page load counts for the page it loads."""
@@ -1388,8 +1511,19 @@ class Browser:
         return True
 
     async def _answer(self, params: dict) -> None:
-        """Fail or stub a request a route blocked, or let it through if its tab's page isn't allowlisted."""
+        """Answer a request an intercept holds.
+
+        The guard fails a guarded tab's navigation to a site that isn't allowed. A route fails or stubs
+        its requests, and lets them through if its tab's page isn't allowlisted. Any other goes on.
+        """
         req = params["request"]
+        if self._guard_stops(params):
+            self._stop_navigation(params["context"], req["url"])
+            try:
+                await self.call("network.failRequest", {"request": req["request"]})
+            except (BrowserError, BiDiError):
+                pass  # the session is gone, which drops the request's tab from zenpilot's hands too
+            return
         route = next((self._routes[i] for i in params.get("intercepts") or [] if i in self._routes), None)
         method, reply = "network.continueRequest", {}
         page = req["url"] if params.get("navigation") else self._pages.get(route and route[0], "")
@@ -1597,14 +1731,30 @@ class Browser:
         """Navigate and wait for load. Returns (final url, still_loading)."""
         self.refs.drop_tab(tab["id"])
         self.use(tab["id"])
+        await self.guard(tab["context"])  # url was checked; the sites it redirects to are checked as they come
+        self._stopped_navs.pop(tab["context"], None)
         try:
             await self.call("browsingContext.navigate", {"context": tab["context"], "url": url, "wait": "complete"})
             loading = False
         except BrowserTimeout:
             loading = True
         except BiDiError as e:
+            if stopped := self._stopped_navs.pop(tab["context"], None):
+                raise self._redirect_blocked(stopped) from None
             raise BrowserError(f"Navigation to {url} failed: {e.message or e.error}") from None
+        if stopped := self._stopped_navs.pop(tab["context"], None):
+            raise self._redirect_blocked(stopped)
         return await self.url_of(tab["context"]), loading
+
+    def _redirect_blocked(self, url: str) -> Blocked:
+        """A navigation the guard stopped on its way, for the server to ask the user to allow its site."""
+        site = domain_of(url)
+        return Blocked(
+            f"The page redirected to {site}, which isn't on the zenpilot allowlist, so zenpilot stopped it before "
+            f"any request went there. If they want you to use it, ask the user to {allow_hint(site)}.",
+            site or None,
+            url,
+        )
 
     async def go(self, tab: dict, where: str) -> tuple[str, bool]:
         """Go "back" or "forward" in the tab's history, or "reload" it, and wait until the page settles.
@@ -1614,6 +1764,8 @@ class Browser:
         self.refs.drop_tab(tab["id"])
         self.use(tab["id"])
         context = tab["context"]
+        await self.guard(context)  # the page it goes to may be on a site that's no longer allowed
+        self._stopped_navs.pop(context, None)
         try:
             if where == "reload":
                 await self._reload(tab)
@@ -1627,8 +1779,13 @@ class Browser:
         except BiDiError as e:
             if e.error == "no such history entry":
                 raise BrowserError(f"There's no page to go {where} to in {tab['id']}.") from None
-            what = "reload" if where == "reload" else f"go {where}"
-            raise BrowserError(f"Couldn't {what}: {e.message or e.error}") from None
+            if not (stopped := self._stopped_navs.pop(context, None)):
+                what = "reload" if where == "reload" else f"go {where}"
+                raise BrowserError(f"Couldn't {what}: {e.message or e.error}") from None
+            raise BrowserError(self._stopped_note(stopped)) from None
+        if stopped := self._stopped_navs.pop(context, None):
+            # Not retried on the user's say-so, as a redirect is: going back again would go further back.
+            raise BrowserError(self._stopped_note(stopped))
         if loading:
             return await self.url_of(context), True
         # The page the outline describes, and the one a reload right after this reloads.
@@ -2122,6 +2279,8 @@ class Browser:
         """
         top = self.top_context(ref)
         before = await self.url_of(top) if moves else ""
+        await self.guard(top, every_tab_for=OPEN_GUARD_SECONDS)
+        stopped = self._expect_stop(top)
         started = self._bidi.expect("browsingContext.navigationStarted", lambda p: p["context"] == top)
         loaded = self._bidi.expect("browsingContext.load", lambda p: p["context"] == top)
         created = self._bidi.expect("browsingContext.contextCreated", lambda p: p.get("parent") is None)
@@ -2130,10 +2289,13 @@ class Browser:
         moved = [self._bidi.expect(m, lambda p: p.get("context") == top) for m in MOVE_EVENTS]
         try:
             await action()
-            await asyncio.wait({started, created, began}, timeout=0.4)
+            await asyncio.wait({started, created, began, stopped}, timeout=0.4)
             notes = []
-            if started.done() and not started.exception():
-                await asyncio.wait({loaded, began}, timeout=15, return_when=asyncio.FIRST_COMPLETED)
+            if started.done() and not started.exception() and not stopped.done():
+                await asyncio.wait({loaded, began, stopped}, timeout=15, return_when=asyncio.FIRST_COMPLETED)
+            if stopped.done():  # the navigation's first request, or a redirect, went to a site that isn't allowed
+                notes.append(self._stopped_note(stopped.result()))
+            elif started.done() and not started.exception():
                 if loaded.done() and not loaded.exception():
                     notes.append(f"Page navigated to {await self.url_of(top)}")
                     landed.set({"id": ref.tab, "context": top})
@@ -2146,16 +2308,23 @@ class Browser:
                 landed.set(tab)
             if created.done() and not created.exception():
                 # The page opened it from zenpilot's action, so it's where the task goes on.
-                tab = self._tab_id(created.result()["context"])
+                new = created.result()["context"]
+                tab = self._tab_id(new)
                 self.use(tab)
                 notes.append(f"A new tab {tab} opened; calls without tab_id now go to it")
+                if new in self._guarded:  # its first request comes soon after; say if the guard stopped it
+                    if new not in self._stopped_navs:
+                        with suppress(TimeoutError):
+                            await asyncio.wait_for(asyncio.shield(self._expect_stop(new)), NEW_TAB_STOP_WAIT)
+                    if url := self._stopped_navs.pop(new, None):
+                        notes.append(f"In {tab}, " + self._stopped_note(url))
             if began.done() and not began.exception():
                 await self._wait_downloads(top)
             if downloads := self._download_note(top):
                 notes.append(downloads)
             return ". ".join(notes)
         finally:
-            for fut in (started, loaded, created, began, *moved):
+            for fut in (started, loaded, created, began, stopped, *moved):
                 fut.cancel()
 
     async def _moved(self, top: str, before: str, events: list[asyncio.Future]) -> bool:
