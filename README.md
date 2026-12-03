@@ -52,8 +52,11 @@ zenpilot setup
 Setup asks which Zen profile and sites Claude may use, connects zenpilot to Claude Code (and
 Claude Desktop, if you have it; restart it afterwards) and opens Zen.
 
-Either way, zenpilot updates itself to the newest release each time Claude starts it. To stay
-on one version with uv, install it pinned: `uv tool install zenpilot==0.10.0`.
+Either way, zenpilot stays on the version you installed: a new release runs only once you
+install it, never unreviewed at the next start. To update, run `uv tool upgrade zenpilot`, or
+download the newer `.mcpb`. To have it update itself each time Claude starts it instead, set
+`ZENPILOT_AUTO_UPDATE=1` in its environment, or turn on *Update automatically* in the Claude
+Desktop extension's settings.
 
 <details>
 <summary>What you need, and Linux notes</summary>

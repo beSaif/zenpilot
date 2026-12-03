@@ -1,5 +1,6 @@
-"""Claude Desktop runs this with `uv run`. It first updates zenpilot from PyPI, so the extension
-stays current without reinstalling it; offline or slow, the installed version starts."""
+"""Claude Desktop runs this with `uv run`. zenpilot stays at the version the extension installed,
+pinned in pyproject.toml. Only with "Update automatically" on in the extension's settings does it
+first update zenpilot from PyPI; offline or slow, the installed version starts."""
 
 import importlib
 import os
@@ -17,8 +18,9 @@ if "--upload-dirs" in args:
     os.environ["ZENPILOT_EXTRA_UPLOAD_DIRS"] = "\n".join(f for f in folders if not f.startswith("${"))
 del sys.argv[1:]
 
+auto_update = os.environ.get("ZENPILOT_AUTO_UPDATE", "").strip().lower() in ("1", "true", "yes")
 uv = os.environ.get("UV") or shutil.which("uv")  # uv run sets UV to itself
-if uv:
+if auto_update and uv:
     try:
         subprocess.run(
             [

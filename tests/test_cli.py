@@ -559,6 +559,10 @@ def test_server_command(tmp_path, monkeypatch):
     assert cli.server_command() == ["/home/me/.local/bin/zenpilot"]
     monkeypatch.setattr(sys, "prefix", str(tmp_path / "cache/archive-v0/abc"))
     monkeypatch.setattr(cli.shutil, "which", lambda name: f"/opt/bin/{name}")
+    monkeypatch.delenv("ZENPILOT_AUTO_UPDATE", raising=False)
+    version = cli.importlib.metadata.version("zenpilot")
+    assert cli.server_command() == ["/opt/bin/uvx", f"zenpilot@{version}"]  # pinned: no unreviewed releases
+    monkeypatch.setenv("ZENPILOT_AUTO_UPDATE", "1")
     assert cli.server_command() == ["/opt/bin/uvx", "zenpilot"]
 
 
@@ -718,6 +722,7 @@ def tool_env(tmp_path, monkeypatch):
     tools = tmp_path / "tools"
     monkeypatch.setenv("UV_TOOL_DIR", str(tools))
     monkeypatch.delenv("ZENPILOT_UPDATED", raising=False)
+    monkeypatch.setenv("ZENPILOT_AUTO_UPDATE", "1")  # the user opted in
     monkeypatch.setattr(sys, "prefix", str(tools / "zenpilot"))
     monkeypatch.setattr(cli.shutil, "which", lambda name: "/opt/bin/uv")
     env = {"installed": "0.4.1", "on_pypi": "0.4.1", "calls": []}
@@ -743,6 +748,17 @@ def test_update_restarts_into_a_newer_version(tool_env):
 def test_update_runs_the_installed_version_when_nothing_is_newer(tool_env):
     cli._update()
     assert tool_env["calls"] == [("run", ["tool", "upgrade", "zenpilot"])]
+
+
+@pytest.mark.parametrize("value", [None, "", "0", "false", "${user_config.auto_update}"])
+def test_update_is_off_unless_the_user_opts_in(tool_env, monkeypatch, value):
+    tool_env["on_pypi"] = "0.4.3"
+    if value is None:
+        monkeypatch.delenv("ZENPILOT_AUTO_UPDATE")
+    else:
+        monkeypatch.setenv("ZENPILOT_AUTO_UPDATE", value)
+    cli._update()
+    assert tool_env["calls"] == [] and tool_env["installed"] == "0.4.1"
 
 
 def test_update_leaves_a_clone_or_the_desktop_extension_alone(tool_env, monkeypatch, tmp_path):

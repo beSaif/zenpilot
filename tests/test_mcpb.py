@@ -4,6 +4,7 @@ import json
 import os
 import runpy
 import shutil
+import subprocess
 import sys
 import tomllib
 from pathlib import Path
@@ -21,8 +22,8 @@ async def test_bundle_matches_package():
     manifest = json.loads((ROOT / "mcpb/manifest.json").read_text())
     bundle = tomllib.loads((ROOT / "mcpb/pyproject.toml").read_text())["project"]
     assert manifest["version"] == bundle["version"] == version
-    # A fixed floor, not a pin: the bundle's server.py updates zenpilot on each start.
-    assert bundle["dependencies"] == ["zenpilot>=0.4.1"]
+    # Pinned, so the bundle runs the version it was built with unless the user turns on updates.
+    assert bundle["dependencies"] == [f"zenpilot=={version}"]
     server = json.loads((ROOT / "server.json").read_text())
     assert server["version"] == server["packages"][0]["version"] == version
     # Every registered tool, also those the config hides from the client's list.
@@ -37,13 +38,16 @@ def test_desktop_settings_reach_the_server():
         "allowed_sites": "string",
         "read_only": "boolean",
         "upload_dirs": "directory",
+        "auto_update": "boolean",
     }
+    assert settings["auto_update"]["default"] is False
     assert settings["upload_dirs"]["multiple"] is True and settings["read_only"]["default"] is False
     mcp_config = manifest["server"]["mcp_config"]
     assert mcp_config["env"] == {
         "ZENPILOT_DESKTOP": "1",
         "ZENPILOT_EXTRA_ALLOWLIST": "${user_config.allowed_sites}",
         "ZENPILOT_READ_ONLY": "${user_config.read_only}",
+        "ZENPILOT_AUTO_UPDATE": "${user_config.auto_update}",
     }
     # Claude Desktop expands a list only when it's a whole argument, into one argument per folder.
     assert mcp_config["args"][-2:] == ["--upload-dirs", "${user_config.upload_dirs}"]
@@ -74,3 +78,22 @@ def test_bundle_passes_upload_folders_in_the_environment(monkeypatch, args, dirs
     runpy.run_path(str(ROOT / "mcpb/server.py"))
     assert seen["argv"][1:] == []  # zenpilot's command line would take them for a command
     assert seen["env"].get("ZENPILOT_EXTRA_UPLOAD_DIRS") == dirs
+
+
+@pytest.mark.parametrize(
+    ("value", "updates"), [(None, False), ("false", False), ("${user_config.auto_update}", False), ("true", True)]
+)
+def test_bundle_updates_zenpilot_only_when_the_user_turns_it_on(monkeypatch, value, updates):
+    runs = []
+    environ = {k: v for k, v in os.environ.items() if k not in ("UV", "ZENPILOT_AUTO_UPDATE")}
+    if value is not None:
+        environ["ZENPILOT_AUTO_UPDATE"] = value
+    monkeypatch.setattr(os, "environ", environ)
+    monkeypatch.setattr(shutil, "which", lambda name: "/opt/bin/uv")
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: runs.append(cmd))
+    monkeypatch.setattr(sys, "argv", ["server.py"])
+    monkeypatch.setattr(zenpilot, "main", lambda: None)
+    runpy.run_path(str(ROOT / "mcpb/server.py"))
+    assert bool(runs) is updates
+    if updates:
+        assert "--upgrade-package" in runs[0]
