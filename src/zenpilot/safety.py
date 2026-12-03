@@ -211,7 +211,16 @@ def load_config(path: Path = CONFIG_PATH) -> Config:
             raise ValueError(f"{path}: {e}") from None
     v = defaults() | raw
     sites, read_only, dirs = desktop_settings()
-    allowlist = [normalize_domain(d) for d in v["allowlist"] if d.strip()]
+    # Each entry must name a site, as the CLI and Claude Desktop require: "." or "*." would become "" and
+    # match hostless URLs, and "com" or a typo would cover far more than the user meant.
+    allowlist, not_sites = [], []
+    for d in v["allowlist"]:
+        if not d.strip():
+            continue
+        if (site := site_name(d)) is None:
+            not_sites.append(d)
+        elif site not in allowlist:
+            allowlist.append(site)
     upload_dirs = [Path(d).expanduser().resolve() for d in v["upload_dirs"] if d.strip()]
     return Config(
         allowlist=allowlist + [d for d in sites if d not in allowlist],
@@ -226,7 +235,8 @@ def load_config(path: Path = CONFIG_PATH) -> Config:
         audit_redact_urls=v["audit_redact_urls"],
         upload_dirs=upload_dirs + [d for d in dirs if d not in upload_dirs],
         allow_request_mocking=v["allow_request_mocking"],
-        warnings=[unknown_setting(k) for k in raw if k not in SETTINGS],
+        warnings=[unknown_setting(k) for k in raw if k not in SETTINGS]
+        + [f"allowlist: {json.dumps(d)} isn't a site name like github.com, so it allows nothing" for d in not_sites],
     )
 
 
@@ -288,14 +298,52 @@ def domain_of(url: str) -> str:
     return url.split("?")[0].split("#")[0] if parts.scheme == "about" else f"{parts.scheme}:"
 
 
+# Zen reads URLs with the WHATWG parser, Python's urlsplit doesn't. Where the two could disagree on
+# the host, the URL is refused rather than guessed at: WHATWG takes "\" for "/" in http(s) URLs (so
+# urlsplit sees github.com in https://evil.example\@github.com/ while Zen loads evil.example), drops
+# tabs and newlines, and trims spaces and control characters around the URL. Only the part urlsplit
+# takes for user:password@host:port matters: Zen keeps a "\" or a space in the query or fragment as is.
+_AMBIGUOUS_AUTHORITY = re.compile(r"[\\\x00-\x20\x7f]")
+_EDGE_SPACE = re.compile(r"^[\x00-\x20]|[\x00-\x20]$")
+
+
+def _ambiguous(url: str) -> bool:
+    authority = re.split(r"[/?#]", url.partition("://")[2], maxsplit=1)[0]
+    return bool(_EDGE_SPACE.search(url) or _AMBIGUOUS_AUTHORITY.search(authority))
+
+
+# What a host from urlsplit may hold for Zen to read it the same: ASCII letters, digits, "-", "_" and
+# dots, or an IP address. Not "%" (Zen decodes escapes in a host) nor non-ASCII characters (Zen maps
+# them with UTS #46, which differs from Python's IDNA codec), and never empty (http:///evil.example/).
+_PLAIN_HOST = re.compile(r"[a-z0-9_-]+(\.[a-z0-9_-]+)*\.?")
+
+
+def _plain_host(domain: str) -> bool:
+    try:
+        ipaddress.ip_address(domain)
+        return True
+    except ValueError:
+        return bool(_PLAIN_HOST.fullmatch(domain))
+
+
 def check_url(url: str, cfg: Config) -> str:
     """Return the URL's domain, or raise Blocked if it isn't allowlisted."""
-    domain = domain_of(url)
+    try:
+        domain = domain_of(url)
+    except ValueError:  # urlsplit refuses some hosts, e.g. ones whose NFKC form holds "/" or "@"
+        domain = ""
     if domain in ALWAYS_ALLOWED:
         return domain
-    if urlsplit(url).scheme not in ("http", "https"):
+    if domain and urlsplit(url).scheme not in ("http", "https"):
         raise Blocked(f"'{domain}' URLs are not allowed; only http(s) sites on the allowlist.")
-    if cfg.allow_all_sites or any(domain == d or domain.endswith("." + d) for d in cfg.allowlist):
+    if _ambiguous(url) or not _plain_host(domain):
+        raise Blocked(
+            "This URL is refused: Zen could read its site differently from zenpilot (it has a backslash, a "
+            "space or control character, an empty host, or a host with % or non-ASCII characters). Write the "
+            "URL plainly, like https://example.com/path, with an internationalized host in its xn-- form."
+        )
+    domain = domain.rstrip(".")  # "github.com." is github.com
+    if cfg.allow_all_sites or any(domain == d or domain.endswith("." + d) for d in cfg.allowlist if d):
         return domain
     raise Blocked(
         f"Domain '{domain}' is not on the zenpilot allowlist. "
