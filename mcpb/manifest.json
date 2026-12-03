@@ -2,7 +2,7 @@
   "manifest_version": "0.4",
   "name": "zenpilot",
   "display_name": "zenpilot",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "description": "Let Claude use your Zen browser, on the sites you allow.",
   "long_description": "Let Claude use your Zen browser, kind of like Claude in Chrome but for Zen. There's no browser extension: zenpilot starts Zen with its remote control on and talks to it directly.\n\n### What Claude can do\n\n- Open, switch and close tabs, go to pages, and go back, forward or reload\n- Read a page and find its links, buttons and fields\n- Click, type, fill in forms, pick options, press keys, drag, scroll and upload files\n- Take screenshots, and read the console and network requests to help you debug a site\n\n### You stay in control\n\n- **Only sites you allow.** When Claude needs a new site, a popup asks you. You can also list sites under Allowed sites in this extension's settings.\n- **A glow, Pause and Stop.** While Claude works, the page glows orange and a badge says what it's doing. Press Pause to hold its actions until you resume, or Stop to halt it.\n- **A separate profile.** By default Claude uses its own Zen profile, logged out of everything. You can pick your everyday profile instead.\n- **A log.** Every action is written to a log on your computer. Typed text is left out.\n- **Read-only mode.** Turn it on in the settings to let Claude look but not click or type.\n\nMore settings are in `~/.config/zenpilot/config.toml`.\n\n### Requirements\n\n- [Zen](https://zen-browser.app), in /Applications on a Mac\n- macOS for Claude Desktop\n- On Linux, zenity or kdialog for the popups",
   "author": {
