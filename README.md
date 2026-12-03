@@ -58,6 +58,11 @@ download the newer `.mcpb`. To have it update itself each time Claude starts it 
 `ZENPILOT_AUTO_UPDATE=1` in its environment, or turn on *Update automatically* in the Claude
 Desktop extension's settings.
 
+zenpilot only talks to Zen's remote control once it has checked that the port is held by your
+own Zen (or Firefox): a program that grabbed the port first would otherwise receive every page
+and everything Claude types. If the check can't see your Zen (some sandboxed setups), set
+`ZENPILOT_TRUST_PORT=1` to skip it.
+
 <details>
 <summary>What you need, and Linux notes</summary>
 
