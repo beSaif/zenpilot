@@ -56,17 +56,22 @@ Either way, zenpilot updates itself to the newest release each time Claude start
 on one version with uv, install it pinned: `uv tool install zenpilot==0.10.0`.
 
 <details>
-<summary>What you need, and Linux notes</summary>
+<summary>What you need, and Linux and Windows notes</summary>
 
-zenpilot is alpha, built and tested on macOS and NixOS (Wayland) with Zen 1.23.
+zenpilot is alpha, built and tested on macOS and NixOS (Wayland) with Zen 1.23. Windows
+support is new and still being tested (Windows 11, Zen 1.25).
 
-You need Zen in `/Applications` on a Mac, or on Linux on `PATH`, in `/opt/zen`,
-`~/.local/share/zen` or as the Flatpak. If zenpilot can't find it on Linux, set `ZENPILOT_ZEN`
-to the command that starts it.
+You need Zen in `/Applications` on a Mac; on Linux on `PATH`, in `/opt/zen`,
+`~/.local/share/zen` or as the Flatpak; on Windows installed with its installer (or with
+Scoop). If zenpilot can't find it, set `ZENPILOT_ZEN` to the command that starts it, or on
+Windows to the path of `zen.exe`.
 
 **Linux:** popups use `zenity` (or `kdialog`) and `notify-send`. Without them zenpilot can't
 ask you, so allow sites ahead of time with `zenpilot allow <site>`. Claude Desktop has no Linux
 app, so use Claude Code.
+
+**Windows:** popups are small windows shown by PowerShell. To quit Zen, use Ctrl+Shift+Q.
+zenpilot opens its profile in a Zen of its own, next to the one you browse with.
 
 </details>
 

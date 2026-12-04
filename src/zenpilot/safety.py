@@ -143,9 +143,9 @@ def read_settings(path: Path = CONFIG_PATH) -> dict:
     """The settings as the file has them, after writing the default file if there's none."""
     if not path.exists():
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(DEFAULT_CONFIG)
+        path.write_text(DEFAULT_CONFIG, encoding="utf-8")
     try:
-        return tomllib.loads(path.read_text())
+        return tomllib.loads(path.read_text(encoding="utf-8-sig"))  # -sig: Notepad may add a BOM
     except tomllib.TOMLDecodeError as e:
         raise ValueError(f"{path}: {e}") from None
 
@@ -272,13 +272,13 @@ def set_config_value(key: str, value, path: Path = CONFIG_PATH) -> None:
         kept = {normalize_domain(d) for d in saved.get(key, []) if isinstance(d, str)}
         added = set(desktop_settings()[0]) - kept
         value = [d for d in value if normalize_domain(d) not in added]
-    text = path.read_text()
+    text = path.read_text(encoding="utf-8-sig")
     line = f"{key} = {json.dumps(value)}"  # JSON strings, lists and bools are valid TOML here
     pattern = re.compile(rf"(?ms)^{re.escape(key)}\s*=\s*(\[.*?\]|[^\n]*)")
     new = pattern.sub(lambda _: line, text, count=1) if pattern.search(text) else text.rstrip("\n") + f"\n{line}\n"
     if tomllib.loads(new).get(key) != value:
         raise ValueError(f"couldn't update {key} in {path}; edit it by hand")
-    path.write_text(new)
+    path.write_text(new, encoding="utf-8")
 
 
 def domain_of(url: str) -> str:
@@ -326,7 +326,7 @@ def check_upload(path: str, cfg: Config) -> str:
 
 def load_state(name: str) -> dict:
     try:
-        return json.loads((STATE_DIR / f"{name}.json").read_text())
+        return json.loads((STATE_DIR / f"{name}.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
 
@@ -334,7 +334,7 @@ def load_state(name: str) -> dict:
 def save_state(name: str, data: dict) -> None:
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     tmp = STATE_DIR / f".{name}.{os.getpid()}.tmp"
-    tmp.write_text(json.dumps(data))
+    tmp.write_text(json.dumps(data), encoding="utf-8")
     tmp.replace(STATE_DIR / f"{name}.json")
 
 
@@ -401,5 +401,5 @@ def audit(
     if tab:
         record["tab"] = tab
     cfg.audit_log.parent.mkdir(parents=True, exist_ok=True)
-    with cfg.audit_log.open("a") as f:
+    with cfg.audit_log.open("a", encoding="utf-8") as f:
         f.write(json.dumps(record) + "\n")

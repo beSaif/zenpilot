@@ -41,7 +41,8 @@ def test_desktop_settings_add_to_the_file(tmp_path, monkeypatch):
     path = config(tmp_path)
     monkeypatch.setenv("ZENPILOT_EXTRA_ALLOWLIST", "example.com, GitHub.com\nhttps://news.ycombinator.com/item  ::1")
     monkeypatch.setenv("ZENPILOT_READ_ONLY", "true")
-    monkeypatch.setenv("ZENPILOT_EXTRA_UPLOAD_DIRS", f"/srv/docs\n{tmp_path}/My Files\n")
+    # The file's folder again (a full path on this system: C:\srv\docs on Windows), and another.
+    monkeypatch.setenv("ZENPILOT_EXTRA_UPLOAD_DIRS", f"{Path('/srv/docs').resolve()}\n{tmp_path}/My Files\n")
     c = load_config(path)
     assert c.allowlist == ["localhost", "github.com", "example.com", "news.ycombinator.com", "::1"]
     assert c.read_only is True

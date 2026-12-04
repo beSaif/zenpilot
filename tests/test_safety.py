@@ -241,7 +241,7 @@ def test_uploads_are_off_until_folders_are_listed(tmp_path):
         check_upload(str(tmp_path / "cv.pdf"), cfg(tmp_path))
 
 
-def test_uploads_only_from_listed_folders(tmp_path):
+def test_uploads_only_from_listed_folders(tmp_path, symlinks):
     docs, other = tmp_path / "docs", tmp_path / "other"
     (docs / "sub").mkdir(parents=True)
     other.mkdir()

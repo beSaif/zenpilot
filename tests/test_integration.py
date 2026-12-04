@@ -80,8 +80,8 @@ def config(tmp_path):
             f"port = {PORT}\n"
             f"profile = {json.dumps(PROFILE)}\n"  # if Zen has to be started again, the test one
             "prompts = false\n"
-            f'audit_log = "{tmp_path / "audit.jsonl"}"\n'
-            f'report_dir = "{tmp_path / "reports"}"\n'
+            f"audit_log = '{tmp_path / 'audit.jsonl'}'\n"  # TOML literal strings keep a Windows path's \
+            f"report_dir = '{tmp_path / 'reports'}'\n"
         )
 
     write()

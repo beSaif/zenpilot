@@ -264,7 +264,11 @@ BADGE_JS = """(state, send, text, steps, linger) => {
     }, linger);
   }
 }""".replace(
-    "LOGO", (files("zenpilot") / "logo.svg").read_text().strip().replace("<svg ", '<svg aria-hidden="true" ', 1)
+    "LOGO",
+    (files("zenpilot") / "logo.svg")
+    .read_text(encoding="utf-8")
+    .strip()
+    .replace("<svg ", '<svg aria-hidden="true" ', 1),
 )
 
 # Where a click on the element lands, as WebDriver aims it: the middle of the visible part of its

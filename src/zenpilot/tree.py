@@ -7,7 +7,7 @@ from collections import Counter
 from dataclasses import dataclass
 from importlib.resources import files
 
-WALKER_JS = (files("zenpilot") / "walker.js").read_text()
+WALKER_JS = (files("zenpilot") / "walker.js").read_text(encoding="utf-8")
 MAX_ITEMS = 600  # per frame, enforced in the page
 COUNT_TO = MAX_ITEMS * 20  # lines counted past MAX_ITEMS, to say how much a cut outline left out
 # How long the walker goes on past MAX_ITEMS lines: counting, for read_page's note on a cut
