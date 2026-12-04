@@ -1,4 +1,4 @@
-"""Finding, preparing and launching Zen profiles (macOS and Linux)."""
+"""Finding, preparing and launching Zen profiles (macOS, Linux and Windows)."""
 
 import configparser
 import os
@@ -15,6 +15,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 MAC = sys.platform == "darwin"
+WINDOWS = sys.platform == "win32"
 ZEN_APP = Path("/Applications/Zen.app")
 ZEN_BIN = ZEN_APP / "Contents/MacOS/zen"
 FLATPAK_ID = "app.zen_browser.zen"
@@ -33,6 +34,8 @@ def _data_dir() -> Path:
     home = Path.home()
     if MAC:
         return home / "Library/Application Support/zen"
+    if WINDOWS:
+        return Path(os.environ.get("APPDATA") or home / "AppData/Roaming") / "zen"
     config = Path(os.environ.get("XDG_CONFIG_HOME") or home / ".config")
     flatpak = home / ".var/app" / FLATPAK_ID
     candidates = [home / ".zen", config / "zen", flatpak / ".zen", flatpak / "config/zen"]
@@ -40,6 +43,7 @@ def _data_dir() -> Path:
 
 
 ZEN_DIR = _data_dir()
+_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)  # no console flashing up on Windows
 DEFAULT_PROFILE = "zenpilot"  # the dedicated, logged-out profile zenpilot creates
 
 # With remote debugging, Firefox's remote agent rewrites ~40 prefs for test automation
@@ -79,6 +83,11 @@ def command() -> list[str] | None:
     """
     if MAC:
         return [str(ZEN_BIN)] if ZEN_BIN.exists() else None
+    if WINDOWS:
+        if override := os.environ.get("ZENPILOT_ZEN"):  # zen.exe of a portable install, say
+            return [override] if Path(override).is_file() else shlex.split(override, posix=False)
+        exe = _windows_zen()
+        return [str(exe)] if exe else None
     if override := os.environ.get("ZENPILOT_ZEN"):
         return shlex.split(override)
     for name in ("zen", "zen-browser", "zen-bin"):
@@ -92,24 +101,48 @@ def command() -> list[str] | None:
     return None
 
 
+def _windows_zen() -> Path | None:
+    """zen.exe from the registry, where its installer records it, else the usual install folders."""
+    import winreg
+
+    for root in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+        try:
+            with winreg.OpenKey(root, r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\zen.exe") as key:
+                exe = Path(winreg.QueryValue(key, None).strip('"'))
+        except OSError:
+            continue
+        if exe.is_file():
+            return exe
+    candidates = [
+        Path(os.environ.get("ProgramFiles") or r"C:\Program Files", "Zen Browser", "zen.exe"),
+        Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData/Local", "Programs", "Zen Browser", "zen.exe"),
+        Path.home() / "scoop/apps/zen-browser/current/zen.exe",
+    ]
+    return next((c for c in candidates if c.is_file()), None)
+
+
 def not_installed() -> str:
     if MAC:
         return f"Zen isn't installed at {ZEN_APP}. Get it from https://zen-browser.app"
+    if WINDOWS:
+        return "Can't find Zen. Install it from https://zen-browser.app, or set ZENPILOT_ZEN to the path of zen.exe."
     return "Can't find Zen. Install it from https://zen-browser.app, or set ZENPILOT_ZEN to the command that starts it."
 
 
 def installed_at() -> str:
     cmd = command()
-    return str(ZEN_APP if MAC else shlex.join(cmd)) if cmd else ""
+    if not cmd:
+        return ""
+    return str(ZEN_APP) if MAC else subprocess.list2cmdline(cmd) if WINDOWS else shlex.join(cmd)
 
 
 def quit_keys() -> str:
-    return "Cmd+Q" if MAC else "Ctrl+Q"
+    return "Cmd+Q" if MAC else "Ctrl+Shift+Q" if WINDOWS else "Ctrl+Q"
 
 
 def _profiles() -> dict[str, Path]:
     ini = configparser.ConfigParser(interpolation=None)
-    ini.read(ZEN_DIR / "profiles.ini")
+    ini.read(ZEN_DIR / "profiles.ini", encoding="utf-8")
     found = {}
     for section in ini.sections():
         s = ini[section]
@@ -131,8 +164,9 @@ def describe(name: str) -> str:
     path = profile_path(name)
     if not path or not (path / "prefs.js").exists():
         return "never used"
-    used = (path / "prefs.js").stat().st_mtime
-    notes = ["open now" if holder(path) else time.strftime("last used %b %-d, %Y", time.localtime(used))]
+    used = time.localtime((path / "prefs.js").stat().st_mtime)
+    # Not %-d, which Windows' strftime rejects.
+    notes = ["open now" if holder(path) else f"last used {time.strftime('%b', used)} {used.tm_mday}, {used.tm_year}"]
     if account := prefs(path, "prefs.js").get("services.sync.username"):
         notes.append("signed in as " + account.strip('"'))
     return ", ".join(notes)
@@ -184,12 +218,12 @@ def delete_profile(name: str, dry_run: bool = False) -> Path:
     if not path.resolve().is_relative_to(ZEN_DIR.resolve()) or path.resolve() == ZEN_DIR.resolve():
         raise ZenError(f"The '{name}' profile is at {path}, outside Zen's folder, so zenpilot leaves it. {manual}")
     ini = ZEN_DIR / "profiles.ini"
-    lines = ini.read_text().splitlines(keepends=True)
+    lines = ini.read_text(encoding="utf-8").splitlines(keepends=True)
     heads = [(i, m[1]) for i, line in enumerate(lines) if (m := re.match(r"\s*\[([^\]]+)\]\s*$", line))]
     parsed, installs = configparser.ConfigParser(interpolation=None), configparser.ConfigParser(interpolation=None)
     try:
         parsed.read_string("".join(lines))
-        installs.read(ZEN_DIR / "installs.ini")
+        installs.read(ZEN_DIR / "installs.ini", encoding="utf-8")
     except configparser.Error as e:
         raise ZenError(f"Can't read Zen's profile list: {e}. {manual}") from None
     section = next(s for _, s in heads if s.startswith("Profile") and parsed[s].get("Name") == name)
@@ -211,7 +245,7 @@ def delete_profile(name: str, dry_run: bool = False) -> Path:
         if not skip:
             out.append(line)
     tmp = ini.with_name("profiles.ini.zenpilot-tmp")
-    tmp.write_text("".join(out))
+    tmp.write_text("".join(out), encoding="utf-8")
     tmp.replace(ini)
     if path.exists():
         shutil.rmtree(path)
@@ -220,7 +254,7 @@ def delete_profile(name: str, dry_run: bool = False) -> Path:
 
 def prefs(profile: Path, file: str = "user.js") -> dict[str, str]:
     try:
-        return dict(_PREF_RE.findall((profile / file).read_text()))
+        return dict(_PREF_RE.findall((profile / file).read_text(encoding="utf-8")))
     except FileNotFoundError:
         return {}
 
@@ -310,7 +344,7 @@ def ensure_prefs(profile: Path, wanted: list[tuple[str, str]]) -> list[str]:
         block = [nl, *block] if rest else block
         at = len(rest)
     # Written in place rather than replaced, so a user.js that's a symlink stays one.
-    (profile / "user.js").write_text("".join(rest[:at] + block + rest[at:]), newline="")
+    (profile / "user.js").write_text("".join(rest[:at] + block + rest[at:]), encoding="utf-8", newline="")
     return changed
 
 
@@ -321,7 +355,7 @@ def remove_prefs(profile: Path) -> dict[str, str]:
         return {}
     rest = "".join(_without(lines, spans, keep_first=False)[0])
     if rest.strip():
-        (profile / "user.js").write_text(rest, newline="")
+        (profile / "user.js").write_text(rest, encoding="utf-8", newline="")
     else:  # only zenpilot ever wrote to it
         (profile / "user.js").unlink()
     return own
@@ -337,8 +371,26 @@ def port_open(port: int) -> bool:
         return s.connect_ex(("127.0.0.1", port)) == 0
 
 
+# The executable names a Zen (or a Firefox) has, to check a pid is Zen's before quitting it.
+_BROWSER_NAME = re.compile(r"(zen|firefox)(?![a-z])")
+
+
+def _is_browser(command: str) -> bool:
+    name = re.split(r"[\\/]", command.strip())[-1]  # a path's last part, with / or \ as on Windows
+    return bool(_BROWSER_NAME.match(name.lower()))
+
+
 def holder(profile: Path) -> int | None:
     """Pid of the Zen that has the profile open, if any."""
+    if WINDOWS:
+        # parent.lock stays on disk after Zen quits; only a process holding it open means it's in use.
+        lock = profile / "parent.lock"
+        if not lock.exists():
+            return None
+        from .winproc import file_holders
+
+        pids = file_holders(lock)
+        return pids[0] if pids else None
     if not MAC:
         # Firefox leaves a symlink "lock" -> "127.0.0.1:+<pid>" in the profile while it runs.
         try:
@@ -359,6 +411,15 @@ def quit_zen(pid: int, profile: Path, timeout: float = 30) -> None:
     if MAC:
         js = f"ObjC.import('AppKit'); $.NSRunningApplication.runningApplicationWithProcessIdentifier({pid}).terminate"
         subprocess.run(["osascript", "-l", "JavaScript", "-e", js], capture_output=True, check=True)
+    elif WINDOWS:
+        from .winproc import image
+
+        if not _is_browser(image(pid) or ""):  # a reused pid, or not ours to read
+            raise ZenError(f"Zen is open on this profile, but zenpilot can't stop it. Quit it ({quit_keys()}).")
+        # Without /F, taskkill asks Zen's windows to close, as clicking their X does, so it saves its session.
+        r = subprocess.run(["taskkill", "/PID", str(pid)], capture_output=True, creationflags=_NO_WINDOW)
+        if r.returncode and holder(profile):
+            raise ZenError(f"Couldn't ask Zen to quit. Quit it ({quit_keys()}) and retry.")
     else:
         try:  # Firefox shuts down cleanly on SIGTERM. Check it's Zen first: a pid in a Flatpak sandbox isn't ours.
             argv0 = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")[0].decode(errors="replace")
@@ -378,6 +439,25 @@ def _start(cmd: list[str], name: str, port: int) -> None:
     args = ["-P", name, "--remote-debugging-port", str(port)]
     if MAC:
         subprocess.run(["open", "-na", str(ZEN_APP), "--args", *args], check=True)
+    elif WINDOWS:
+        # A new process even when Zen already runs on another profile, which would otherwise open a window
+        # of its own and drop --remote-debugging-port. Detached from zenpilot's stdio (the MCP pipe), and
+        # out of the MCP client's job where it allows that, so Zen keeps running when Claude exits.
+        flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
+        for extra in (subprocess.CREATE_BREAKAWAY_FROM_JOB, 0):
+            try:
+                subprocess.Popen(
+                    [*cmd, "--new-instance", *args],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    creationflags=flags | extra,
+                    close_fds=True,
+                )
+                return
+            except PermissionError:  # the job doesn't allow breaking away
+                continue
+        raise ZenError(f"Couldn't start {cmd[0]}.")
     else:  # detached, so Zen outlives the MCP server
         subprocess.Popen(
             [*cmd, *args],
@@ -434,6 +514,14 @@ def launch(
 
 
 def version() -> str | None:
+    if WINDOWS:  # zen.exe --version prints nothing to a console; its install folder says
+        cmd = command()
+        ini = configparser.ConfigParser(interpolation=None)
+        try:
+            ini.read(Path(cmd[0]).parent / "application.ini", encoding="utf-8") if cmd else None
+            return ini.get("App", "Version", fallback=None)
+        except (OSError, configparser.Error):
+            return None
     if not MAC:
         cmd = command()
         try:

@@ -186,6 +186,7 @@ needs_proc = pytest.mark.skipif(sys.platform != "linux", reason="needs /proc")
 @needs_proc
 def test_holder_reads_the_linux_lock_symlink(tmp_path, monkeypatch):
     monkeypatch.setattr(zen, "MAC", False)
+    monkeypatch.setattr(zen, "WINDOWS", False)
     assert zen.holder(tmp_path) is None
     (tmp_path / "lock").symlink_to(f"127.0.0.1:+{os.getpid()}")
     assert zen.holder(tmp_path) == os.getpid()
@@ -197,6 +198,7 @@ def test_holder_reads_the_linux_lock_symlink(tmp_path, monkeypatch):
 @needs_proc
 def test_quit_zen_leaves_other_processes_alone(tmp_path, monkeypatch):
     monkeypatch.setattr(zen, "MAC", False)
+    monkeypatch.setattr(zen, "WINDOWS", False)
     killed = []
     monkeypatch.setattr(zen.os, "kill", lambda pid, sig: killed.append(pid))
     monkeypatch.setattr(zen, "holder", lambda profile: None)
@@ -207,6 +209,7 @@ def test_quit_zen_leaves_other_processes_alone(tmp_path, monkeypatch):
 
 def test_command_finds_zen_on_linux(tmp_path, monkeypatch):
     monkeypatch.setattr(zen, "MAC", False)
+    monkeypatch.setattr(zen, "WINDOWS", False)
     monkeypatch.setattr(zen, "LINUX_BINS", [tmp_path / "zen"])
     monkeypatch.setattr(zen.shutil, "which", lambda name: None)
     monkeypatch.delenv("ZENPILOT_ZEN", raising=False)
@@ -353,7 +356,7 @@ def test_config_path_and_get(config, monkeypatch, capsys, tmp_path):
     assert zenpilot(monkeypatch, "config", "get") == 0
     out = capsys.readouterr().out.splitlines()
     assert out[0] == 'allowlist = ["localhost", "127.0.0.1"]' and len(out) == len(safety.SETTINGS)
-    assert "profile = (not set)" in out and f'audit_log = "{tmp_path / "state/audit.jsonl"}"' in out
+    assert "profile = (not set)" in out and f"audit_log = {json.dumps(str(tmp_path / 'state/audit.jsonl'))}" in out
     assert zenpilot(monkeypatch, "config", "get", "reed_only") == 1
     assert "✗ unknown setting 'reed_only' (did you mean 'read_only'?)" in capsys.readouterr().out
     config.write_text("read_only = false\n")  # no allowlist in the file means no sites
@@ -555,8 +558,13 @@ def test_setup_says_what_it_did_and_what_to_do_next(fake_setup, zen_dir, config,
 
 def test_server_command(tmp_path, monkeypatch):
     monkeypatch.setenv("UV_CACHE_DIR", str(tmp_path / "cache"))
-    monkeypatch.setattr(sys, "argv", ["/home/me/.local/bin/zenpilot", "setup"])
-    assert cli.server_command() == ["/home/me/.local/bin/zenpilot"]
+    exe = tmp_path / "bin" / "zenpilot"
+    monkeypatch.setattr(sys, "argv", [str(exe), "setup"])
+    assert cli.server_command() == [str(exe)]
+    if cli.zen.WINDOWS:  # started as `zenpilot`: clients start the launcher by its full name
+        exe.parent.mkdir()
+        exe.with_suffix(".exe").touch()
+        assert cli.server_command() == [str(exe) + ".exe"]
     monkeypatch.setattr(sys, "prefix", str(tmp_path / "cache/archive-v0/abc"))
     monkeypatch.setattr(cli.shutil, "which", lambda name: f"/opt/bin/{name}")
     assert cli.server_command() == ["/opt/bin/uvx", "zenpilot"]
@@ -587,6 +595,9 @@ def browser_and_clipboard(monkeypatch):
     def run(cmd, input=None, **kw):
         if not env["clipboard"]:
             raise subprocess.CalledProcessError(1, cmd)
+        if isinstance(input, bytes):  # Windows' clip, given UTF-16 with a byte order mark
+            assert cmd == ["clip"] and input.startswith(b"\xff\xfe")
+            input = input.decode("utf-16-le").removeprefix("﻿")
         env["copied"].append(input)
         return subprocess.CompletedProcess(cmd, 0)
 
@@ -632,11 +643,22 @@ def test_report_issue_too_long_for_a_link(config, tmp_path, browser_and_clipboar
     assert f"so paste it from {tmp_path / 'r.md'} into the issue." in out and "issues/new?" in out
 
 
+@pytest.mark.parametrize("windows", [False, True])
+def test_the_clipboard_gets_the_text_as_is(browser_and_clipboard, monkeypatch, windows):
+    monkeypatch.setattr(cli.zen, "WINDOWS", windows)
+    assert cli._copy("Relatório ✓\n") is True
+    assert browser_and_clipboard["copied"] == ["Relatório ✓\n"]
+
+
 def test_report_of_a_missing_or_unreadable_file(config, tmp_path, capsys):
     assert report(tmp_path / "nope.md", issue=False) == 1
     assert capsys.readouterr().out == f"No report at {tmp_path / 'nope.md'}\n"
     assert report(tmp_path, issue=False) == 1
-    assert capsys.readouterr().out == f"Can't read {tmp_path}: Is a directory\n"
+    # Reading a folder: "Is a directory" on macOS and Linux, "Permission denied" on Windows.
+    assert capsys.readouterr().out in (
+        f"Can't read {tmp_path}: Is a directory\n",
+        f"Can't read {tmp_path}: Permission denied\n",
+    )
     (tmp_path / "bin.md").write_bytes(b"\xff\xfe\x00")
     assert report(tmp_path / "bin.md", issue=False) == 1
     assert capsys.readouterr().out == f"Can't read {tmp_path / 'bin.md'}: not a text file\n"
@@ -645,7 +667,7 @@ def test_report_of_a_missing_or_unreadable_file(config, tmp_path, capsys):
 def test_log_prints_a_timeline(tmp_path, monkeypatch, capsys):
     path = tmp_path / "config.toml"
     log = tmp_path / "audit.jsonl"
-    path.write_text(f'audit_log = "{log}"\n')
+    path.write_text(f"audit_log = '{log}'\n")  # a TOML literal string, so a Windows path's \ is kept
     monkeypatch.setattr(cli, "load_config", lambda: load_config(path))
     site = "career55.sapsf.eu"
     calls = [
@@ -669,7 +691,7 @@ def test_log_prints_a_timeline(tmp_path, monkeypatch, capsys):
 
 def test_log_names_the_tab_and_the_fields_a_call_worked_on(tmp_path, monkeypatch, capsys):
     path, log = tmp_path / "config.toml", tmp_path / "audit.jsonl"
-    path.write_text(f'audit_log = "{log}"\n')
+    path.write_text(f"audit_log = '{log}'\n")  # a TOML literal string, so a Windows path's \ is kept
     monkeypatch.setattr(cli, "load_config", lambda: load_config(path))
     fields = [{"ref": "r4", "value": {"chars": 3}}, {"ref": "r5", "value": {"chars": 4}}]
     calls = [
@@ -690,7 +712,7 @@ def test_log_names_the_tab_and_the_fields_a_call_worked_on(tmp_path, monkeypatch
 
 def test_log_fits_long_calls_in_120_columns(tmp_path, monkeypatch, capsys):
     path, log = tmp_path / "config.toml", tmp_path / "audit.jsonl"
-    path.write_text(f'audit_log = "{log}"\n')
+    path.write_text(f"audit_log = '{log}'\n")  # a TOML literal string, so a Windows path's \ is kept
     monkeypatch.setattr(cli, "load_config", lambda: load_config(path))
     record = {
         "ts": "2026-10-28T06:40:00+00:00",
@@ -775,6 +797,7 @@ def machine(tmp_path, monkeypatch):
     tools = Tools({"zenity", "notify-send"})
     monkeypatch.setattr(cli.shutil, "which", lambda name: f"/usr/bin/{name}" if name in tools else None)
     monkeypatch.setattr(zen, "MAC", False)
+    monkeypatch.setattr(zen, "WINDOWS", False)
     for name in (
         "ZENPILOT_CONFIG",
         "ZENPILOT_STATE",
@@ -939,8 +962,10 @@ def test_doctor_checks_popup_tools_on_linux(machine, monkeypatch):
 def test_doctor_skips_popup_tools_when_prompts_are_off_or_on_a_mac(machine, monkeypatch):
     machine.clear()
     monkeypatch.setattr(zen, "MAC", True)
+    monkeypatch.setattr(zen, "WINDOWS", False)
     assert doctor()[1]["Questions"]["status"] == "ok"
     monkeypatch.setattr(zen, "MAC", False)
+    monkeypatch.setattr(zen, "WINDOWS", False)
     set_config_value("prompts", False, cli.CONFIG_PATH)
     code, checks = doctor()
     assert checks["Questions"]["status"] == "na" and "Notifications" not in checks

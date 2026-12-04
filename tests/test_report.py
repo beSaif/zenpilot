@@ -82,7 +82,7 @@ class FakeBrowser:
 @pytest.fixture
 def env(tmp_path, monkeypatch):
     path = tmp_path / "config.toml"
-    path.write_text(f'prompts = false\naudit_log = "{tmp_path / "audit.jsonl"}"\nreport_dir = "{tmp_path / "r"}"\n')
+    path.write_text(f"prompts = false\naudit_log = '{tmp_path / 'audit.jsonl'}'\nreport_dir = '{tmp_path / 'r'}'\n")
     monkeypatch.setattr(server, "load_config", lambda: load_config(path))
     monkeypatch.setattr(server, "session_report", SessionReport())
     return tmp_path / "r"

@@ -34,7 +34,7 @@ def target(path: str | None, name: str) -> Path:
 def write(path: Path, entries: list[dict], bodies: dict[str, bytes]) -> None:
     log = {"version": "1.2", "creator": {"name": "zenpilot", "version": _version()}}
     log["entries"] = [_entry(e, bodies.get(e["id"])) for e in entries]
-    with path.open("x") as f:  # never overwrites, nor writes through a link put there
+    with path.open("x", encoding="utf-8") as f:  # never overwrites, nor writes through a link put there
         json.dump({"log": log}, f, indent=1)
 
 

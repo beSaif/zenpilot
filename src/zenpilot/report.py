@@ -143,7 +143,7 @@ class SessionReport:
             self.path = directory / f"{self.started:%Y-%m-%d_%H%M%S}_{os.getpid()}.md"
         directory.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_name(self.path.name + ".tmp")
-        tmp.write_text(self.render())
+        tmp.write_text(self.render(), encoding="utf-8")
         tmp.replace(self.path)
         return self.path
 
