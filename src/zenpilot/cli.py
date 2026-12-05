@@ -54,7 +54,8 @@ def server_command() -> list[str]:
         uvx = shutil.which("uvx")
         if not uvx:
             raise zen.ZenError("can't find uvx on PATH")
-        return [uvx, NAME]
+        # Pinned: a bare `uvx zenpilot` would run whatever PyPI has newest each time Claude starts it.
+        return [uvx, NAME] if auto_update_on() else [uvx, f"{NAME}@{importlib.metadata.version(NAME)}"]
     return [os.path.abspath(sys.argv[0])]  # not resolved: uv tool's ~/.local/bin symlink survives upgrades
 
 
@@ -870,12 +871,23 @@ def _cut(text: str, width: int) -> str:
     return text if len(text) <= width else text[: width - 1] + "…"
 
 
+AUTO_UPDATE = "ZENPILOT_AUTO_UPDATE"
+
+
+def auto_update_on() -> bool:
+    """Whether the user opted in to updating zenpilot from PyPI each time Claude starts it."""
+    return os.environ.get(AUTO_UPDATE, "").strip().lower() in ("1", "true", "yes")
+
+
 def _update() -> None:
     """Upgrade a `uv tool install` of zenpilot before serving, and restart into the new version.
 
-    Offline or slow, the installed version runs. A clone, the Desktop extension (which updates
-    itself) or a version pinned at install time is left alone.
+    Off unless ZENPILOT_AUTO_UPDATE=1: an update runs whatever was last published to PyPI, unreviewed,
+    with access to the user's Zen profiles. Offline or slow, the installed version runs. A clone, the
+    Desktop extension or a version pinned at install time is left alone.
     """
+    if not auto_update_on():
+        return
     data = Path(os.environ.get("XDG_DATA_HOME") or "~/.local/share").expanduser()
     tools = Path(os.environ.get("UV_TOOL_DIR") or data / "uv/tools").expanduser().resolve()
     uv = shutil.which("uv")

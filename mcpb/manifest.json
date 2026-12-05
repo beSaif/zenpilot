@@ -36,7 +36,8 @@
       "env": {
         "ZENPILOT_DESKTOP": "1",
         "ZENPILOT_EXTRA_ALLOWLIST": "${user_config.allowed_sites}",
-        "ZENPILOT_READ_ONLY": "${user_config.read_only}"
+        "ZENPILOT_READ_ONLY": "${user_config.read_only}",
+        "ZENPILOT_AUTO_UPDATE": "${user_config.auto_update}"
       }
     }
   },
@@ -59,6 +60,12 @@
       "description": "Folders Claude may attach files from.",
       "multiple": true,
       "default": []
+    },
+    "auto_update": {
+      "type": "boolean",
+      "title": "Update automatically",
+      "description": "Install the newest zenpilot from PyPI each time Claude starts it. Off: zenpilot stays at this extension's version until you install a new one.",
+      "default": false
     }
   },
   "tools": [
