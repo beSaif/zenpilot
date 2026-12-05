@@ -1150,11 +1150,12 @@ class Browser:
         try:
             yield
         finally:
-            self._guarded, self._guard_every_tab = set(), False
+            # Tabs stay guarded until the intercept is gone, so a request it still holds is checked.
             for intercept in list(self._guard_ids):
                 with suppress(BrowserError, BiDiError):  # the session is gone, which drops it too
                     await self.call("network.removeIntercept", {"intercept": intercept})
                 self._guard_ids.discard(intercept)
+            self._guarded, self._guard_every_tab = set(), False
 
     def _guard_stops(self, params: dict) -> bool:
         """Whether a request the guard holds is a guarded tab's navigation to a site that isn't allowed.
@@ -1308,7 +1309,8 @@ class Browser:
         """Record a tab's request if its page is allowlisted. A page load counts for the page it loads."""
         context, req = params.get("context"), params["request"]
         if params.get("isBlocked"):  # by a route; Zen holds it until it's answered
-            asyncio.get_running_loop().create_task(self._answer(params))
+            # Decided now, while the guard that held it is still up, not when the task runs.
+            asyncio.get_running_loop().create_task(self._answer(params, self._guard_stops(params)))
         if context not in self._pages:  # a frame's, or a tab not seen yet
             return
         page = req["url"] if params.get("navigation") else self._pages[context]
@@ -1480,14 +1482,14 @@ class Browser:
         await self.call("network.removeIntercept", {"intercept": route_id.strip()})
         return True
 
-    async def _answer(self, params: dict) -> None:
+    async def _answer(self, params: dict, stop: bool | None = None) -> None:
         """Answer a request an intercept holds.
 
         The guard fails a guarded tab's navigation to a site that isn't allowed. A route fails or stubs
         its requests, and lets them through if its tab's page isn't allowlisted. Any other goes on.
         """
         req = params["request"]
-        if self._guard_stops(params):
+        if self._guard_stops(params) if stop is None else stop:
             self._stop_navigation(params["context"], req["url"])
             try:
                 await self.call("network.failRequest", {"request": req["request"]})

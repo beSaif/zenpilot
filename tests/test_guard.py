@@ -1,5 +1,6 @@
 """The navigation guard: while zenpilot acts, its tab never sends a request to a site that isn't allowed."""
 
+import asyncio
 from types import SimpleNamespace
 
 import pytest
@@ -109,6 +110,14 @@ async def test_only_the_action_tabs_navigations_to_sites_not_allowed_are_stopped
         expected = "network.failRequest" if stops else "network.continueRequest"
         assert b.calls == [(expected, {"request": "r1"})]
         assert stop.done() is stops
+
+
+async def test_a_request_held_as_the_action_ends_is_still_stopped():
+    b = GuardBrowser()
+    async with b._guarding("tab"):
+        b._on_request(held("tab", "https://evil.test/late"))  # its answer runs after the guard is gone
+    await asyncio.sleep(0)
+    assert ("network.failRequest", {"request": "r1"}) in b.calls
 
 
 def created(context, **opener):
