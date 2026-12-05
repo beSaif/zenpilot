@@ -60,6 +60,54 @@ def test_blocked(tmp_path, url):
         check_url(url, cfg(tmp_path))
 
 
+@pytest.mark.parametrize(
+    "url",
+    [
+        # urlsplit reads example.com as the host of these; Zen, like any WHATWG parser, loads evil.test.
+        "https://evil.test\\@example.com/",
+        "https://evil.test\\.example.com/",
+        "http://evil.test\\@example.com:80/x",
+        # Zen drops tabs and newlines and trims spaces and control characters; urlsplit doesn't.
+        "https://evil.test\t@example.com/",
+        "https://evil.test\n.example.com/",
+        " https://example.com/",
+        "https://example.com/\x00",
+        # Hosts Zen decodes or maps where urlsplit doesn't, and a URL with no host.
+        "https://evil.test%2Fx.example.com/",
+        "https://exаmple.com/",  # Cyrillic a
+        "https://evil.test／.example.com/",  # fullwidth slash
+        "http:///evil.test/",
+    ],
+)
+def test_urls_zen_could_read_as_another_site_are_blocked(tmp_path, url):
+    with pytest.raises(Blocked, match="Zen could read its site differently"):
+        check_url(url, cfg(tmp_path))
+
+
+def test_urls_zen_could_read_as_another_site_are_blocked_in_dangerous_mode_too(tmp_path):
+    c = cfg(tmp_path, allowlist=())
+    c.allow_all_sites = True
+    with pytest.raises(Blocked):
+        check_url("https://evil.test\\@example.com/", c)
+
+
+@pytest.mark.parametrize(
+    ("url", "domain"),
+    [
+        ("https://example.com./a", "example.com"),
+        ("https://user:pw@example.com/", "example.com"),
+        ("https://xn--e1afmkfd.example.com/", "xn--e1afmkfd.example.com"),
+        ("https://example.com/a%20b?q=x%20y#top", "example.com"),
+        # Zen leaves a backslash in the query or fragment as is, and Claude may type a space there.
+        ("https://example.com/search?q=a\\b c#x\\y", "example.com"),
+        ("http://127.0.0.1:3000/", "127.0.0.1"),
+        ("http://[::1]:8080/", "::1"),
+    ],
+)
+def test_plain_urls_still_pass(tmp_path, url, domain):
+    assert check_url(url, cfg(tmp_path, allowlist=("example.com", "127.0.0.1", "::1"))) == domain
+
+
 def test_blocked_message_names_domain(tmp_path):
     with pytest.raises(Blocked, match="'mail.google.com'"):
         check_url("https://mail.google.com/x", cfg(tmp_path))
@@ -206,6 +254,16 @@ def test_load_config_normalizes(tmp_path):
     c = load_config(path)
     assert c.allowlist == ["example.com", "github.com"]
     assert c.read_only is True
+
+
+def test_load_config_drops_allowlist_entries_that_arent_sites(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_text('allowlist = [".", "*.", "com", "github.com", "GitHub.com:443"]\n')
+    c = load_config(path)
+    assert c.allowlist == ["github.com"]
+    assert sum("isn't a site name" in w for w in c.warnings) == 3
+    with pytest.raises(Blocked):  # "." used to become "", which matched URLs without a host
+        check_url("http:///evil.test/", c)
 
 
 def test_load_config_rejects_bad_allowlist(tmp_path):
