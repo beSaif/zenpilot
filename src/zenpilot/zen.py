@@ -337,6 +337,87 @@ def port_open(port: int) -> bool:
         return s.connect_ex(("127.0.0.1", port)) == 0
 
 
+# Zen's remote agent asks nothing of whoever connects, so zenpilot checks who listens before it sends
+# anything: a process that took the port first (any local user can bind one above 1024) would get every
+# URL, page, screenshot and typed password. The port must be held by a Zen or Firefox of this user.
+TRUST_PORT = "ZENPILOT_TRUST_PORT"  # "1" skips the check, for setups it can't see into
+_BROWSER_NAME = re.compile(r"(zen|firefox)(?![a-z])")
+
+
+def _is_browser(command: str) -> bool:
+    return bool(_BROWSER_NAME.match(os.path.basename(command.strip()).lower()))
+
+
+def _linux_listeners(port: int, proc: Path) -> dict[int, int]:
+    """Socket inode -> owner uid of every TCP socket listening on port, from /proc/net/tcp and tcp6."""
+    found = {}
+    for table in ("tcp", "tcp6"):
+        try:
+            rows = (proc / "net" / table).read_text().splitlines()[1:]
+        except OSError:
+            continue
+        for row in rows:
+            f = row.split()  # sl local_address rem_address st tx:rx tr:when retrnsmt uid timeout inode
+            if len(f) >= 10 and f[3] == "0A" and int(f[1].rsplit(":", 1)[1], 16) == port:  # 0A: LISTEN
+                found[int(f[9])] = int(f[7])
+    return found
+
+
+def _linux_browser_holding(inodes: set[int], proc: Path) -> int | None:
+    """Pid of a Zen or Firefox of this user with one of the sockets open."""
+    sockets = {f"socket:[{i}]" for i in inodes}
+    for p in proc.iterdir():
+        if not p.name.isdigit():
+            continue
+        try:
+            if p.stat().st_uid != os.getuid() or not _is_browser((p / "comm").read_text()):
+                continue
+            if any(os.readlink(fd) in sockets for fd in (p / "fd").iterdir()):
+                return int(p.name)
+        except OSError:  # gone, or not ours to look into
+            continue
+    return None
+
+
+def _mac_browser_holding(port: int) -> int | None:
+    """Pid of a Zen or Firefox of this user listening on port. lsof only shows this user's processes."""
+    cmd = ["lsof", "-nP", "-a", "-u", str(os.getuid()), f"-iTCP:{port}", "-sTCP:LISTEN", "-Fpc"]
+    out = subprocess.run(cmd, capture_output=True, text=True, timeout=10).stdout
+    pid = None
+    for line in out.splitlines():  # "p<pid>" then "c<command>" for each process
+        if line.startswith("p"):
+            pid = int(line[1:])
+        elif line.startswith("c") and pid and _is_browser(line[1:]):
+            return pid
+    return None
+
+
+def check_listener(port: int, proc: Path = Path("/proc")) -> None:
+    """Raise ZenError unless what listens on 127.0.0.1:port is a Zen (or Firefox) run by this user."""
+    if os.environ.get(TRUST_PORT, "").strip() == "1" or not port_open(port):
+        return  # nothing listening: connecting fails with its own message
+    hint = (
+        f"zenpilot won't connect: it would send pages and typed text to it. Find it with `lsof -i :{port}`, "
+        "quit it or pick another port (`zenpilot config set port <n>`), then restart Zen with `zenpilot launch`."
+    )
+    try:
+        if MAC:
+            if _mac_browser_holding(port) is None:
+                raise ZenError(f"Port {port} is held by a process that isn't Zen, or isn't yours. {hint}")
+        elif sys.platform.startswith("linux"):
+            listeners = _linux_listeners(port, proc)
+            if any(uid != os.getuid() for uid in listeners.values()):
+                raise ZenError(f"Port {port} is held by another user's process. {hint}")
+            if not listeners or _linux_browser_holding(set(listeners), proc) is None:
+                raise ZenError(f"Port {port} is held by a process that isn't Zen. {hint}")
+        # Other systems: zenpilot doesn't run Zen there, so there's nothing to check against.
+    except (OSError, ValueError, subprocess.SubprocessError) as e:
+        raise ZenError(
+            f"zenpilot couldn't check which process holds port {port} ({e}). If it's your Zen, "
+            f"set {TRUST_PORT}=1 to skip this check."
+        ) from None
+
+
 def holder(profile: Path) -> int | None:
     """Pid of the Zen that has the profile open, if any."""
     if not MAC:

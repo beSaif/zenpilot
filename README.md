@@ -55,6 +55,11 @@ Claude Desktop, if you have it; restart it afterwards) and opens Zen.
 Either way, zenpilot updates itself to the newest release each time Claude starts it. To stay
 on one version with uv, install it pinned: `uv tool install zenpilot==0.10.0`.
 
+zenpilot only talks to Zen's remote control once it has checked that the port is held by your
+own Zen (or Firefox): a program that grabbed the port first would otherwise receive every page
+and everything Claude types. If the check can't see your Zen (some sandboxed setups), set
+`ZENPILOT_TRUST_PORT=1` to skip it.
+
 <details>
 <summary>What you need, and Linux notes</summary>
 

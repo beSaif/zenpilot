@@ -125,7 +125,7 @@ async def _print_tabs(port: int) -> bool:
         for t in tabs:
             print(("   *" if t["active"] else "    ") + f"{t['id']}  {t['url']}  {t['title']}")
         return True
-    except BrowserError as e:
+    except (BrowserError, zen.ZenError) as e:  # ZenError: the port isn't held by the user's Zen
         print(f"✗ {e}")
         return False
     finally:
@@ -352,7 +352,7 @@ def _checks() -> list[Check]:
         try:
             tabs = asyncio.run(_tab_lines(cfg.port))
             add("Zen", "Remote control", "ok", f"on port {cfg.port}. Tabs (* = active):\n" + "\n".join(tabs))
-        except BrowserError as e:
+        except (BrowserError, zen.ZenError) as e:
             add("Zen", "Remote control", "problem", str(e), f"Quit Zen ({zen.quit_keys()}) and run `zenpilot launch`.")
     elif cfg and path and zen.holder(path):
         add(
