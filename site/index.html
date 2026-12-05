@@ -54,6 +54,10 @@
   .btn.ghost { border-color: var(--line); color: var(--fg); background: var(--bg); }
   .btn.ghost:hover { border-color: var(--line-hi); }
   .btn.sm { padding: 6px 12px; font-size: 14px; }
+  .gh-stats { display: inline-flex; gap: 10px; margin-left: 4px; padding-left: 12px; border-left: 1px solid var(--line); color: var(--muted); font-size: 14px; font-variant-numeric: tabular-nums; }
+  .gh-stats[hidden] { display: none; }
+  .gh-stats > span { display: inline-flex; align-items: center; gap: 4px; }
+  .gh-stats svg { width: 14px; height: 14px; fill: currentColor; }
 
   .nav { border-bottom: 1px solid var(--line); }
   .nav .wrap { display: flex; align-items: center; justify-content: space-between; height: 60px; max-width: 1140px; }
@@ -132,8 +136,9 @@
   }
   @media (max-width: 480px) {
     .wrap { padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
-    .cmd .lbl { display: none; }
-    .cmd code { white-space: normal; overflow-wrap: anywhere; text-align: left; }
+    .cmd { flex-wrap: wrap; row-gap: 8px; padding: 8px 8px 10px 12px; }
+    .cmd .copy { margin-left: auto; }
+    .cmd code, .cmd.block code { order: 1; flex: 0 0 100%; font-size: 11px; text-align: left; }
     .ctas { flex-direction: column; align-items: stretch; max-width: 320px; margin-inline: auto; }
     .ctas .btn { justify-content: center; }
     .clips button { padding: 7px 10px; font-size: 13.5px; }
@@ -164,7 +169,7 @@
       <a class="btn primary" href="https://github.com/beSaif/zenpilot/releases/latest">
         <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M7 1h2v8.6l2.8-2.8 1.4 1.4L8 13.4 2.8 8.2l1.4-1.4L7 9.6zM2 14h12v2H2z"/></svg>
         Get it for Claude Desktop</a>
-      <a class="btn ghost" href="https://github.com/beSaif/zenpilot">View on GitHub</a>
+      <a class="btn ghost" href="https://github.com/beSaif/zenpilot">View on GitHub<span class="gh-stats" id="gh-stats" hidden></span></a>
     </div>
     <div class="cmd">
       <span class="lbl">Claude Code</span>
@@ -292,6 +297,15 @@
 <p class="sr-only" aria-live="polite" id="status"></p>
 
 <script>
+  // GitHub stars and forks on the hero button; stays hidden if the API fails.
+  fetch("https://api.github.com/repos/beSaif/zenpilot").then(r => r.ok ? r.json() : Promise.reject()).then(d => {
+    const el = document.getElementById("gh-stats");
+    const star = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 .25a.75.75 0 0 1 .673.418l1.882 3.815 4.21.612a.75.75 0 0 1 .416 1.279l-3.046 2.97.719 4.192a.75.75 0 0 1-1.088.791L8 12.347l-3.766 1.98a.75.75 0 0 1-1.088-.79l.72-4.194L.818 6.374a.75.75 0 0 1 .416-1.28l4.21-.611L7.327.668A.75.75 0 0 1 8 .25z"/></svg>';
+    const fork = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5 5.372v.878c0 .414.336.75.75.75h4.5a.75.75 0 0 0 .75-.75v-.878a2.25 2.25 0 1 1 1.5 0v.878a2.25 2.25 0 0 1-2.25 2.25h-1.5v2.128a2.251 2.251 0 1 1-1.5 0V8.5h-1.5A2.25 2.25 0 0 1 3.5 6.25v-.878a2.25 2.25 0 1 1 1.5 0zM5 3.25a.75.75 0 1 0-1.5 0 .75.75 0 0 0 1.5 0zm6.75.75a.75.75 0 1 0 0-1.5.75.75 0 0 0 0 1.5zm-3 8.75a.75.75 0 1 0-1.5 0 .75.75 0 0 0 1.5 0z"/></svg>';
+    el.innerHTML = `<span>${star}${d.stargazers_count}<span class="sr-only"> stars</span></span><span>${fork}${d.forks_count}<span class="sr-only"> forks</span></span>`;
+    el.hidden = false;
+  }).catch(() => {});
+
   const live = document.getElementById("status");
   const say = text => { live.textContent = ""; setTimeout(() => live.textContent = text, 50); };
   document.querySelectorAll(".copy").forEach(b => b.addEventListener("click", async () => {
