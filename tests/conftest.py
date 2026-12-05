@@ -18,3 +18,23 @@ def state_dir(tmp_path, monkeypatch):
     """Tab ids and site grants go to a temp folder, never the user's."""
     monkeypatch.setattr(safety, "STATE_DIR", tmp_path / "state")
     return tmp_path / "state"
+
+
+@pytest.fixture(autouse=True)
+def no_navigation_guard(request, monkeypatch):
+    """Most tests fake only the BiDi calls they're about, so the navigation guard's intercepts are left out.
+
+    Tests marked real_guard keep it.
+    """
+    if request.node.get_closest_marker("real_guard"):
+        return
+
+    from contextlib import asynccontextmanager
+
+    from zenpilot.browser import Browser
+
+    @asynccontextmanager
+    async def unguarded(self, context, every_tab=False):
+        yield
+
+    monkeypatch.setattr(Browser, "_guarding", unguarded)

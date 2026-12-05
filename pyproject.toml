@@ -51,4 +51,7 @@ select = ["E", "F", "I", "B", "UP"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
-markers = ["integration: needs a live Zen on port 9222, or the one in ZENPILOT_TEST_PORT"]
+markers = [
+    "integration: needs a live Zen on port 9222, or the one in ZENPILOT_TEST_PORT",
+    "real_guard: keeps the navigation guard's intercepts, which other unit tests leave out",
+]

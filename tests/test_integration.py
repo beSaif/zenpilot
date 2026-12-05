@@ -42,11 +42,20 @@ pytestmark = [
 ]
 
 
+# (host, path) of every request the fixture site got, to check none went to a site that isn't allowed.
+SEEN: list[tuple[str, str]] = []
+
+
+def requests_to(host: str) -> list[str]:
+    return [path for h, path in SEEN if h.split(":")[0] == host]
+
+
 class Quiet(http.server.SimpleHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
     def do_GET(self):
+        SEEN.append((self.headers.get("Host", ""), self.path))
         if self.path.startswith("/to-127/"):  # a redirect to the same page on 127.0.0.1, another site
             self.send_response(302)
             port = self.server.server_address[1]
@@ -550,8 +559,10 @@ async def test_a_tab_on_a_declined_site_can_be_taken_elsewhere_but_not_reloaded(
 async def test_a_new_tab_whose_site_is_refused_is_closed_again(site, config):
     async with zenpilot(config) as s:
         before = await s.ok("list_tabs")
+        SEEN.clear()
         refused = await s.err("new_tab", url=f"{site}/to-127/declined.html")  # redirected to a site not allowed
-        assert "ended up on a site that isn't allowed. Now on 127.0.0.1." in refused
+        assert "redirected to 127.0.0.1, which isn't on the zenpilot allowlist" in refused
+        assert requests_to("127.0.0.1") == []  # the guard stopped the redirect before it was sent
         closed = re.search(r"Closed the new tab (t\d+) again\.", refused)
         assert closed, refused
         assert "SECRET" not in refused and "declined.html" not in refused
@@ -1268,6 +1279,23 @@ async def test_a_download_a_declined_site_started_isnt_reported_later(site, conf
         assert "DECLINED" not in out and "Download" not in out, out
 
 
+async def test_a_link_to_a_site_not_allowed_sends_it_no_request(site, config):
+    async with zenpilot(config) as s, fixture_tab(s, f"{site}/extras.html"):
+        page = await s.ok("read_page")
+        SEEN.clear()
+        out = await s.ok("click", ref=ref(page, "link", "Leave and come back"))  # to 127.0.0.1
+        assert "zenpilot stopped the tab from going to 127.0.0.1, which isn't on the allowlist" in out, out
+        assert "Page navigated" not in out
+        assert requests_to("127.0.0.1") == []
+        page = await s.ok("read_page")
+        assert "Double me" in page  # still on the page it was on
+        # Allowed now, the same link goes through: the guard checks each navigation as it comes.
+        config(allowlist=("localhost", "127.0.0.1"))
+        out = await s.ok("click", ref=ref(page, "link", "Leave and come back"))
+        assert "Page navigated to http://127.0.0.1" in out, out
+        assert requests_to("127.0.0.1") == ["/away.html"]
+
+
 async def test_a_frame_sent_to_a_declined_site_shows_none_of_its_changes(site, config):
     async with zenpilot(config) as s, fixture_tab(s, f"{site}/frame-go.html"):
         page = await s.ok("read_page")
@@ -1280,16 +1308,20 @@ async def test_a_frame_sent_to_a_declined_site_shows_none_of_its_changes(site, c
 async def test_a_new_tab_still_loading_a_declined_site_isnt_read(site, config):
     async with zenpilot(config) as s, fixture_tab(s, f"{site}/frame-go.html"):
         page = await s.ok("read_page")
+        SEEN.clear()
         opened = await s.ok("click", ref=ref(page, "link", "Open a slow declined page"))
         new_tab = re.search(r"A new tab (t\d+) opened; calls without tab_id now go to it", opened)
         assert new_tab, opened
+        # The guard holds a tab the action opens from its first request, so the page never loads.
+        assert f"In {new_tab.group(1)}, zenpilot stopped the tab from going to 127.0.0.1" in opened, opened
         try:
             for tool in ("read_page", "get_text"):  # at once, while the tab may still be on about:blank
                 r = await s.call(tool)
                 text = "\n".join(b.text for b in r.content if b.type == "text")
                 assert "SECRET" not in text and "Secret button" not in text, text
             await asyncio.sleep(1.5)
-            assert "127.0.0.1" in await s.err("read_page")  # loaded by now
+            assert "SECRET" not in await s.ok("read_page")  # nothing loaded, even by now
+            assert requests_to("127.0.0.1") == []
         finally:
             config(allowlist=("localhost", "127.0.0.1"))  # so the tab can be closed
             await s.call("close_tab", tab_id=new_tab.group(1))
@@ -1370,12 +1402,17 @@ async def test_steps_stop_at_a_failure_a_dialog_or_a_new_tab(site, config):
         assert "alert:done" not in await page_log(s)  # Save wasn't clicked
 
 
-async def test_steps_check_the_site_after_a_step_navigates(site, config):
+async def test_a_step_that_follows_a_redirect_to_a_site_not_allowed_is_stopped(site, config):
     async with zenpilot(config) as s, fixture_tab(s, f"{site}/page2.html"):
-        # Elsewhere redirects to 127.0.0.1, which isn't allowed: the next step isn't looked for there.
+        # Elsewhere redirects to 127.0.0.1, which isn't allowed: the guard stops the redirect before it's
+        # sent, so the tab stays on page2, where the next step doesn't find the button.
+        SEEN.clear()
         out = await s.err("steps", steps=[{"click": 'link "Elsewhere"'}, {"click": 'button "Secret button"'}])
-        assert "Step 2 of 2 (click) failed" in out and "127.0.0.1" in out, out
-        assert "Steps that ran:\n1. Clicked r" in out and "SECRET" not in out and "Secret" not in out
+        assert "Step 2 of 2 (click) failed: Nothing on the page is button" in out, out
+        assert "Steps that ran:\n1. Clicked r" in out
+        assert "zenpilot stopped the tab from going to 127.0.0.1" in out
+        assert "SECRET" not in out and requests_to("127.0.0.1") == []
+        assert requests_to("localhost")[-1] == "/to-127/declined.html"  # the allowed site's own hop was sent
 
 
 async def test_a_new_tab_is_selected_without_waiting_on_zens_window(site, config):
