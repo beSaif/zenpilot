@@ -53,7 +53,7 @@ class FakeBrowser(Browser):
         contexts = [c for c in self.contexts if c["context"] == params.get("root", c["context"])]
         return {"contexts": contexts}
 
-    stopped = False  # the walker ran out of time before the page's end
+    walk_cut = False  # the walker ran out of time before the page's end
 
     async def _walk(self, context, root=None, count_to=0, max_items=600, budget=300, search=False):
         items = self.pages.get(context, [])
@@ -61,7 +61,7 @@ class FakeBrowser(Browser):
             start = next((i for i, it in enumerate(items) if it.shared_id == root["sharedId"]), len(items))
             end = next((j for j in range(start + 1, len(items)) if items[j].depth <= items[start].depth), len(items))
             items = [replace(it, depth=it.depth - items[start].depth) for it in items[start:end]]
-        return [(it, None) for it in items], len(items), [], self.stopped
+        return [(it, None) for it in items], len(items), [], self.walk_cut
 
 
 async def ids(b):
@@ -530,7 +530,7 @@ async def test_a_walk_that_ran_out_of_time_says_so():
     b = FakeBrowser([ctx("a", "https://shop.example.com/")])
     await ids(b)
     b.pages["a"] = [Item(0, f'button "Pay {i}"', "a", f"n{i}", f'button "Pay {i}"') for i in range(3)]
-    b.stopped, b.run = True, no_near
+    b.walk_cut, b.run = True, no_near
     tab = await b.tab("t1")
     # It counted only these 3 lines before its time ran out, so there are more.
     assert (await b.read_page(tab, lambda url: None)).endswith(
@@ -540,7 +540,7 @@ async def test_a_walk_that_ran_out_of_time_says_so():
         'r4 button "Pay 1"',
         "[only the first 3 lines of the page were searched. To look further, read one section with read_page(ref=…)]",
     ]
-    b.stopped = False
+    b.walk_cut = False
     assert "searched" not in await b.read_page(tab, lambda url: None, "pay 1")
 
 

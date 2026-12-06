@@ -741,6 +741,17 @@ async def test_combobox_options_and_select(site, config):
         assert "details:Job Posting: Other" in await page_log(s)
 
 
+async def test_select_on_a_react_select_combobox_reads_the_choice_beside_it(site, config):
+    # react-select (Greenhouse's forms) empties its input once an option is chosen and shows the choice beside it.
+    async with zenpilot(config) as s, fixture_tab(s, f"{site}/react-select.html"):
+        page = await s.ok("read_page")
+        assert re.search(r'r\d+ combobox "Country" collapsed', page)  # "Select..." is a placeholder, not a value
+        result = await s.ok("select", ref=ref(page, "combobox", "Country"), option="switz")
+        assert result.startswith("Selected 'Switzerland'")
+        assert "country:Switzerland" in await page_log(s)
+        assert 'combobox "Country" value="Switzerland" collapsed' in await s.ok("read_page")
+
+
 async def test_type_into_a_combobox_points_to_select(site, config):
     async with zenpilot(config) as s, fixture_tab(s, f"{site}/index.html"):
         page = await s.ok("read_page")

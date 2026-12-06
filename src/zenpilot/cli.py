@@ -10,15 +10,16 @@ import shutil
 import subprocess
 import sys
 import webbrowser
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime
 from pathlib import Path
 
+from . import enginesock, host, safety, updater, zen
 from . import report as reports
-from . import safety, zen
 from .safety import (
     CONFIG_PATH,
     SETTINGS,
+    chat_target,
     check_value,
     defaults,
     grants,
@@ -37,6 +38,7 @@ DESKTOP_CONFIG = Path(
     else "~/.config/Claude/claude_desktop_config.json"  # no official Linux app; community builds use this
 ).expanduser()
 DESKTOP_REGISTERED = "✓ Claude Desktop: registered; restart Claude Desktop to load it"
+AMO_URL = "https://addons.mozilla.org/firefox/addon/zenpilot/"  # the sidebar extension; listed in Phase 4
 
 
 def _claude_code_config() -> Path:
@@ -194,6 +196,8 @@ def setup(args) -> int:
         print(register_claude_code(cmd))
         print(desktop := register_desktop(cmd, DESKTOP_CONFIG))
         restart_desktop = desktop == DESKTOP_REGISTERED
+        print(register_host())
+        print(f"  To chat with zenpilot in Zen's sidebar, add the extension: {AMO_URL}")
     if not args.no_launch:
         if _launch(name, cfg, _yes if interactive else None):
             print(f"✓ Started Zen on profile “{name}”")
@@ -209,22 +213,111 @@ def _prefs(cfg) -> list[tuple[str, str]]:
     return [zen.UPLOAD_PREF] if cfg.upload_dirs else []
 
 
-def _launch(name: str, cfg, confirm) -> bool:
+def _launch(name: str, cfg, confirm, port: int | None = None) -> bool:
     """zen.launch, saying so first: waiting for Zen can take 20s."""
-    if zen.port_open(cfg.port):
+    port = port or cfg.port
+    if zen.port_open(port):
         return False
     print(f"Starting Zen on profile “{name}”…", flush=True)
-    return zen.launch(name, cfg.port, confirm, prefs=_prefs(cfg))
+    return zen.launch(name, port, confirm, prefs=_prefs(cfg))
+
+
+def _ask_restart(question: str) -> bool:
+    """For the "Zen with zenpilot" launcher, which has no terminal to ask in."""
+    from . import dialogs
+
+    return dialogs.ask(question, ["Restart Zen", "Cancel"], "Restart Zen", "Cancel") == "Restart Zen"
 
 
 def launch(args) -> int:
     cfg = load_config()
-    name = args.profile or cfg.profile or zen.DEFAULT_PROFILE
-    if _launch(name, cfg, _yes if _interactive() else None):
-        print(f"✓ Started Zen on profile “{name}” with remote control on port {cfg.port}.")
+    chat = getattr(args, "chat", False)
+    if chat:  # the sidebar chat's profile and port
+        if args.profile:
+            cfg = replace(cfg, chat_profile=args.profile)
+        name, port = chat_target(cfg, zen.default_profile())
+        name = name or zen.DEFAULT_PROFILE
     else:
-        print(f"· Something is already listening on port {cfg.port}, probably Zen with remote control. Nothing to do.")
+        name, port = args.profile or cfg.profile or zen.DEFAULT_PROFILE, cfg.port
+    confirm = _yes if _interactive() else _ask_restart if chat else None
+    if _launch(name, cfg, confirm, port):
+        print(f"✓ Started Zen on profile “{name}” with remote control on port {port}.")
+    else:
+        print(f"· Something is already listening on port {port}, probably Zen with remote control. Nothing to do.")
+        if chat and zen.MAC:
+            subprocess.run(["/usr/bin/open", "-a", str(zen.ZEN_APP)])  # bring it to the front
     return 0
+
+
+def register_host() -> str:
+    """Register the native host that connects the sidebar extension to zenpilot."""
+    if host.temporary_install():
+        return (
+            "· Sidebar: zenpilot runs from uvx's cache, which can vanish, so the sidebar helper isn't registered.\n"
+            "  For the sidebar, install zenpilot with `uv tool install zenpilot` (or the .pkg) and run setup again."
+        )
+    if not (path := host.launcher()):
+        return f"✗ Sidebar: can't find {host.LAUNCHER} next to {os.path.abspath(sys.argv[0])}; reinstall zenpilot"
+    return f"✓ Sidebar: registered the helper with Zen ({host.register(path)})"
+
+
+def _extension_profiles() -> list[str]:
+    """The Zen profiles that have the sidebar extension installed."""
+    found = []
+    for name, path in zen._profiles().items():
+        try:
+            if host.EXTENSION_ID in (path / "extensions.json").read_text():
+                found.append(name)
+        except OSError:
+            continue
+    return found
+
+
+def bundled_xpi() -> Path | None:
+    """The extension the .pkg ships for the clean profile, if this build has it."""
+    xpi = Path(sys.prefix).parent / "extension" / "zenpilot.xpi"
+    return xpi if xpi.is_file() else None
+
+
+def clean_profile(xpi: Path | None) -> str:
+    """Prepare the 'zenpilot' profile for the sidebar: the extension preinstalled, the sidebar on the right."""
+    existed = zen.profile_path(zen.DEFAULT_PROFILE) is not None
+    path = zen.resolve(zen.DEFAULT_PROFILE)
+    prefs = [zen.SAFE_PREF, zen.WELCOME_PREF, zen.DIALOG_PREF, zen.SIDEBAR_RIGHT_PREF]
+    if xpi:
+        (path / "extensions").mkdir(exist_ok=True)
+        shutil.copyfile(xpi, path / "extensions" / f"{host.EXTENSION_ID}.xpi")
+        prefs.append(zen.SIDELOAD_PREF)  # in this profile only: Zen would leave a sideloaded add-on off
+    zen.ensure_prefs(path, prefs)
+    what = f"✓ Zen profile '{zen.DEFAULT_PROFILE}' " + ("prepared" if existed else "created") + " for the sidebar"
+    if not xpi:
+        what += f"\n  Add the extension in that profile: {AMO_URL}"
+    return what
+
+
+def sidebar(args) -> int:
+    """`zenpilot sidebar register|unregister|clean-profile`."""
+    if args.action == "register":
+        print(line := register_host())
+        return 1 if line.startswith("✗") else 0
+    if args.action == "unregister":
+        print("✓ Unregistered the sidebar helper" if host.unregister() else "· The sidebar helper wasn't registered")
+        return 0
+    print(clean_profile(Path(args.xpi).expanduser() if args.xpi else bundled_xpi()))
+    return 0
+
+
+def chat_engine(args) -> int:
+    """`zenpilot chat-engine`: started by the native host, detached. --fake runs the stand-in for tests."""
+    if args.fake:
+        from .fake_engine import serve
+    else:
+        try:
+            from .engine import serve  # the real engine, src/zenpilot/engine/
+        except ImportError:
+            print("zenpilot: this version has no chat engine yet", file=sys.stderr)
+            return 1
+    return serve() or 0
 
 
 @dataclass
@@ -236,7 +329,7 @@ class Check:
     fix: str | None = None
 
 
-SECTIONS = ["zenpilot", "Settings", "Zen", "Popups", "Claude"]
+SECTIONS = ["zenpilot", "Settings", "Zen", "Popups", "Claude", "Sidebar"]
 SYMBOLS = {"ok": "✓", "problem": "✗", "warning": "!", "na": "–"}
 
 
@@ -458,7 +551,51 @@ def _checks() -> list[Check]:
             "it has more than one zenpilot",
             f"Remove the extension, or the zenpilot entry in {DESKTOP_CONFIG}.",
         )
+    _sidebar_checks(cfg, add)
     return checks
+
+
+def _sidebar_checks(cfg, add) -> None:
+    manifest, in_profiles = host.registered(), _extension_profiles()
+    if (updater.BUNDLE / "bin" / NAME).exists() and _uv_tool_dir().is_dir():
+        add(
+            "Sidebar",
+            "Installs",
+            "warning",
+            f"zenpilot is installed twice: the helper .pkg ({updater.BUNDLE}) and uv ({_uv_tool_dir()})",
+            "Keep one: `uv tool uninstall zenpilot`, or remove the helper folder.",
+        )
+    if not manifest and not in_profiles:
+        add("Sidebar", "Sidebar", "na", f"not set up (optional). The extension: {AMO_URL}")
+        return
+    path = Path(manifest["path"]) if manifest and manifest.get("path") else None
+    if not manifest:
+        add("Sidebar", "Helper", "problem", "not registered with Zen", "Run `zenpilot setup`.")
+    elif not path or not os.access(path, os.X_OK):
+        add("Sidebar", "Helper", "problem", f"registered, but {path} isn't there", "Run `zenpilot setup` again.")
+    elif host.EXTENSION_ID not in manifest.get("allowed_extensions", []):
+        why = f"{host.manifest_path()} doesn't allow the extension"
+        add("Sidebar", "Helper", "problem", why, "Run `zenpilot setup` again.")
+    else:
+        add("Sidebar", "Helper", "ok", str(path))
+    if in_profiles:
+        add("Sidebar", "Extension", "ok", "in " + ", ".join(f"'{n}'" for n in in_profiles))
+    else:
+        add("Sidebar", "Extension", "warning", "not in any Zen profile", f"Add it from {AMO_URL}")
+    pid = enginesock.running_pid()
+    add("Sidebar", "Engine", *(("ok", f"running (pid {pid})") if pid else ("na", "not running; the sidebar starts it")))
+    if not cfg:
+        return
+    profile, port = chat_target(cfg, in_profiles[0] if len(in_profiles) == 1 else None)
+    if cfg.chat_profile and not zen.profile_path(cfg.chat_profile):
+        why = f"[chat] profile '{cfg.chat_profile}' isn't a Zen profile"
+        add("Sidebar", "Profile", "problem", why, f"Fix [chat] in {CONFIG_PATH}.")
+    else:
+        add("Sidebar", "Profile", "ok", f"'{profile}'" if profile else "the profile the sidebar runs in")
+    if zen.port_open(port):
+        add("Sidebar", "Port", "ok", f"Zen listens on port {port}")
+    else:
+        add("Sidebar", "Port", "na", f"nothing on port {port}; the sidebar offers to restart Zen with remote control")
 
 
 def doctor(args) -> int:
@@ -487,11 +624,15 @@ def unregister_desktop(path: Path = DESKTOP_CONFIG) -> None:
     tmp.replace(path)
 
 
+def _uv_tool_dir() -> Path:
+    """Where `uv tool install zenpilot` puts it."""
+    data = Path(os.environ.get("XDG_DATA_HOME") or "~/.local/share").expanduser()
+    return Path(os.environ.get("UV_TOOL_DIR") or data / "uv/tools").expanduser().resolve() / NAME
+
+
 def _uv_tool() -> bool:
     """Whether this zenpilot was installed with `uv tool install`."""
-    data = Path(os.environ.get("XDG_DATA_HOME") or "~/.local/share").expanduser()
-    tools = Path(os.environ.get("UV_TOOL_DIR") or data / "uv/tools").expanduser().resolve()
-    return Path(sys.prefix).resolve() == tools / NAME
+    return Path(sys.prefix).resolve() == _uv_tool_dir()
 
 
 def _own_folder(path: Path) -> bool:
@@ -539,6 +680,8 @@ def _unregister_steps(steps: list, later: list) -> None:
         later.append("Claude Desktop: restart it, so it stops starting zenpilot.")
     if _desktop_extensions(DESKTOP_CONFIG.parent):
         later.append("The Claude Desktop extension: remove it in Claude Desktop → Settings → Extensions.")
+    if host.registered():
+        steps.append((f"the sidebar helper's registration with Zen ({host.manifest_path()})", host.unregister))
 
 
 def uninstall(args) -> int:
@@ -922,6 +1065,7 @@ def main() -> None:
     p.add_argument("--no-launch", action="store_true", help="don't start Zen at the end")
     p = sub.add_parser("launch", help="start Zen with remote control on")
     p.add_argument("profile", nargs="?", help="Zen profile (default: the config's)")
+    p.add_argument("--chat", action="store_true", help="the sidebar chat's profile and port, from [chat]")
     p = sub.add_parser("doctor", help="check each part of the setup")
     p.add_argument("--json", action="store_true", help="print the checks as JSON")
     p = sub.add_parser("allow", help="add sites to the allowlist; with no sites, show it")
@@ -947,9 +1091,36 @@ def main() -> None:
     p.add_argument("--yes", action="store_true", help="don't ask before removing")
     p.add_argument("--purge", action="store_true", help="also delete settings, the audit log and reports")
     p.add_argument("--delete-profile", action="store_true", help="also delete the 'zenpilot' Zen profile")
+    p = sub.add_parser("chat", help="developers: run one task with the sidebar's agent loop in this terminal")
+    p.add_argument("task")
+    p.add_argument("--provider", choices=["anthropic", "openai", "claude-code"], help="default: the sidebar's setting")
+    p.add_argument("--model", help="e.g. claude-sonnet-5-5 (default) or claude-opus-5-5")
+    p.add_argument("--base-url", help="an OpenAI-compatible endpoint, e.g. http://localhost:11434/v1")
+    p.add_argument("--yes", action="store_true", help="approve every approval card and take each question's default")
+    p.add_argument("--no", action="store_true", help="decline every approval card")
+    p.add_argument("--json", action="store_true", help="print events as JSON lines")
+    p.add_argument("--steps", type=int, help="step cap (default: the sidebar's, 60)")
+    p.add_argument("--spend", type=float, help="spend cap in dollars (default: the sidebar's, 1.00)")
+    p.add_argument("--script", help=argparse.SUPPRESS)  # a JSON file of replies to play instead of a model
+    p = sub.add_parser("sidebar", help="connect the sidebar extension to zenpilot")
+    actions = p.add_subparsers(dest="action", metavar="action", required=True)
+    actions.add_parser("register", help="let Zen start zenpilot's helper for the extension")
+    actions.add_parser("unregister", help="take that registration out again")
+    q = actions.add_parser("clean-profile", help="prepare the 'zenpilot' profile with the extension in it")
+    q.add_argument("--xpi", help="the extension file to preinstall (default: the one the .pkg ships)")
+    p = sub.add_parser("host")  # what Zen runs through the manifest; zenpilot-host does the same
+    p.add_argument("zen_args", nargs="*", help=argparse.SUPPRESS)
+    p = sub.add_parser("chat-engine")  # started by the host
+    p.add_argument("--fake", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
 
     command = "doctor" if args.check else args.command
+    if command == "chat":
+        import asyncio
+
+        from .engine.terminal import chat
+
+        sys.exit(asyncio.run(chat(args)))
     if command is None and sys.stdin.isatty():  # a person typed `zenpilot`; the server would just wait
         parser.print_help()
         print("\nClaude starts zenpilot itself. To set it up, run `zenpilot setup`.")
@@ -974,6 +1145,11 @@ def main() -> None:
         commands = {"setup": setup, "launch": launch, "doctor": doctor, "allow": allow, "report": report, "log": log}
         commands["config"] = config
         commands["uninstall"] = uninstall
+        commands["sidebar"] = sidebar
+        commands["chat-engine"] = chat_engine
+        if command == "host":
+            host.main()
+            return
         sys.exit(commands[command](args))
     except (zen.ZenError, ValueError, OSError, subprocess.SubprocessError) as e:
         sys.exit(f"zenpilot: {e}")

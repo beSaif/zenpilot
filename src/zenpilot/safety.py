@@ -65,6 +65,18 @@ upload_dirs = []
 # true lets Claude make a tab's requests to a URL fail or return stub data it writes, to
 # test how a page copes (network_route). Only on allowlisted sites, until zenpilot disconnects.
 allow_request_mocking = false
+
+# true asks you before an action of Claude's sends data a site could act on: a form submit,
+# a POST right after a click, or a request carrying text Claude typed. The request is stopped,
+# and the action redone once you allow it. The zenpilot sidebar always does this.
+effect_gate = false
+
+# The sidebar chat's own Zen profile and port, so it never changes the ones above.
+# Without a profile it uses the one the sidebar runs in. The same profile as above shares
+# its port (one Zen listens on one port); another profile gets port 9223.
+# [chat]
+# profile = "zenpilot"
+# port = 9223
 """
 
 # Pages that carry no site content and inherit nothing worth protecting.
@@ -92,7 +104,10 @@ class Config:
     audit_redact_urls: bool = False
     upload_dirs: list[Path] = field(default_factory=list)
     allow_request_mocking: bool = False
+    effect_gate: bool = False
     warnings: list[str] = field(default_factory=list)  # unknown settings; the CLI shows them, the server doesn't
+    chat_profile: str | None = None  # [chat] profile; None: the profile the sidebar runs in
+    chat_port: int | None = None  # [chat] port; None: worked out by chat_target()
 
 
 # Every setting and its kind, for checking the file and for `zenpilot config set`.
@@ -109,7 +124,10 @@ SETTINGS = {
     "audit_redact_urls": "bool",
     "upload_dirs": "list",
     "allow_request_mocking": "bool",
+    "effect_gate": "bool",
 }
+CHAT_SETTINGS = {"profile": "text", "port": "port"}  # the [chat] table
+CHAT_PORT = 9223
 
 
 def defaults() -> dict:
@@ -222,6 +240,14 @@ def load_config(path: Path = CONFIG_PATH) -> Config:
         elif site not in allowlist:
             allowlist.append(site)
     upload_dirs = [Path(d).expanduser().resolve() for d in v["upload_dirs"] if d.strip()]
+    chat = raw.get("chat", {})
+    if not isinstance(chat, dict):
+        raise ValueError(f"{path}: chat must be a [chat] table with profile and port")
+    for key in CHAT_SETTINGS.keys() & chat.keys():
+        try:
+            check_value(key, chat[key])
+        except ValueError as e:
+            raise ValueError(f"{path}: [chat] {e}") from None
     return Config(
         allowlist=allowlist + [d for d in sites if d not in allowlist],
         read_only=v["read_only"] or read_only,
@@ -235,9 +261,21 @@ def load_config(path: Path = CONFIG_PATH) -> Config:
         audit_redact_urls=v["audit_redact_urls"],
         upload_dirs=upload_dirs + [d for d in dirs if d not in upload_dirs],
         allow_request_mocking=v["allow_request_mocking"],
-        warnings=[unknown_setting(k) for k in raw if k not in SETTINGS]
+        effect_gate=v["effect_gate"],
+        chat_profile=chat.get("profile"),
+        chat_port=chat.get("port"),
+        warnings=[unknown_setting(k) for k in raw if k not in SETTINGS and k != "chat"]
+        + [f"[chat]: unknown setting '{k}'" for k in chat if k not in CHAT_SETTINGS]
         + [f"allowlist: {json.dumps(d)} isn't a site name like github.com, so it allows nothing" for d in not_sites],
     )
+
+
+def chat_target(cfg: Config, detected: str | None = None) -> tuple[str | None, int]:
+    """The sidebar chat's profile and port. detected: the profile the sidebar runs in, if known."""
+    profile = cfg.chat_profile or detected
+    if cfg.chat_port:
+        return profile, cfg.chat_port
+    return profile, cfg.port if profile and profile == cfg.profile else CHAT_PORT
 
 
 def normalize_domain(d: str) -> str:
@@ -283,9 +321,15 @@ def set_config_value(key: str, value, path: Path = CONFIG_PATH) -> None:
         added = set(desktop_settings()[0]) - kept
         value = [d for d in value if normalize_domain(d) not in added]
     text = path.read_text()
+    # Top-level keys come before the first [table] header, so a key there can't land in [chat].
+    table = re.search(r"(?m)^[ \t]*\[[A-Za-z0-9_.\"' -]+\][ \t]*(#.*)?$", text)
+    head, tail = (text[: table.start()], text[table.start() :]) if table else (text, "")
     line = f"{key} = {json.dumps(value)}"  # JSON strings, lists and bools are valid TOML here
     pattern = re.compile(rf"(?ms)^{re.escape(key)}\s*=\s*(\[.*?\]|[^\n]*)")
-    new = pattern.sub(lambda _: line, text, count=1) if pattern.search(text) else text.rstrip("\n") + f"\n{line}\n"
+    if pattern.search(head):
+        new = pattern.sub(lambda _: line, head, count=1) + tail
+    else:
+        new = head.rstrip("\n") + f"\n{line}\n" + ("\n" + tail if tail else "")
     if tomllib.loads(new).get(key) != value:
         raise ValueError(f"couldn't update {key} in {path}; edit it by hand")
     path.write_text(new)

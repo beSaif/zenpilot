@@ -15,3 +15,6 @@ Write every PR body in the style of the [`pr` skill](../../.claude/skills/pr/SKI
 Summary, Evidence (screenshots for anything visible) and Merge Danger. Claude Code picks the
 skill up from this repo; other agents can install it with
 `pnpm dlx skills add beSaif/skills --skill pr`.
+
+How zenpilot processes share one Zen (holder record, queue, shared Stop and Pause): [handover.md](handover.md).
+The sidebar (chat engine, providers, effect gate, how to test and build it): [sidebar.md](sidebar.md).

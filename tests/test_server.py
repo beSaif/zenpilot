@@ -21,6 +21,14 @@ from zenpilot.tree import Ref, Refs
 class FakeBrowser:
     connected = True
     stopped = False
+    gate = None  # the effect gate is off
+
+    async def gate_tabs(self):
+        pass
+
+    def last_url(self):
+        return ""
+
     paused = False
     badge_tab = None
 
@@ -1601,3 +1609,39 @@ async def test_a_captcha_that_passes_by_itself_bothers_nobody(env, monkeypatch):
     b.captchas = [True, False]  # gone a moment later, as a Turnstile that lets the user through
     out = await server.click(ref="r1")
     assert "captcha" not in out and not getattr(b, "needs", []) and b.notes == []
+
+
+async def test_a_late_card_redoes_the_action_that_sent_it_not_the_one_before(env):
+    from zenpilot.browser import BrowserError
+    from zenpilot.gate import Gate, card
+
+    b = server.browser
+    b.gate = Gate()
+    clicks = []
+
+    class Yes:
+        TIMEOUT = 10
+
+        def available(self):
+            return True
+
+        def approve(self, c):
+            return True
+
+    async def click(key, double=False, button="left", changes=True):
+        clicks.append(key)
+        if len(clicks) == 2:  # sends an order, which the gate stops, then fails
+            b.gate.stop(card("send", "POST", "https://ok.com/order", "it submits a form"))
+            raise BrowserError("The page changed under the click.")
+        return f"Clicked {key}."
+
+    b.click = click
+    server.set_asker(Yes())
+    try:
+        await server.click(ref="r1")
+        with pytest.raises(server.ToolError):
+            await server.click(ref="r2")
+        await server.list_tabs()
+    finally:
+        server.set_asker(None)
+    assert clicks == ["r1", "r2", "r2"]

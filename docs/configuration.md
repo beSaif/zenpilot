@@ -20,6 +20,15 @@ allow_request_mocking = false            # true: Claude may make a page's reques
 dangerously_allow_all_sites = false      # skips the allowlist. Please don't.
 ```
 
+The sidebar chat has its own profile and port in a `[chat]` table at the end of the file, so it
+never changes the ones Claude Code and Claude Desktop use:
+
+```toml
+[chat]
+profile = "zenpilot"   # without it, the profile the sidebar runs in
+port = 9223            # without it: the port above when the profile is the same, else 9223
+```
+
 On/off settings take `true` or `false`, without quotes. `"true"` or `1` won't work.
 `zenpilot doctor` points out settings it doesn't know, which are often typos.
 

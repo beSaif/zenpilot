@@ -75,6 +75,21 @@ app, so use Claude Code.
 
 </details>
 
+## Sidebar (beta)
+
+Your AI copilot for Zen: a chat in Zen's sidebar, no Claude app or terminal needed. It
+works with Claude, OpenAI, OpenRouter or a local model.
+
+1. Add zenpilot to Zen from [Firefox Add-ons](https://addons.mozilla.org/firefox/addon/zenpilot/).
+2. Install the free helper app: the `.pkg` from the
+   [latest release](https://github.com/beSaif/zenpilot/releases/latest) on a Mac (no admin
+   password), or the install script on Linux.
+3. Open the sidebar, pick a provider, paste a key and type a task.
+
+Your provider charges for use; each task has a spend cap. Nothing goes anywhere except to the
+provider you pick: see the [privacy policy](https://zenpilot.codesaif.dev/privacy). Claude
+Desktop and Claude Code don't need any of this.
+
 ## Use it
 
 Just ask Claude: *"order a large pizza with bacon on httpbin.org/forms/post for Sam, then submit it"*.
@@ -187,8 +202,9 @@ and **Upload folders**. They add to what's in `config.toml`.
 
 - There's no browser extension. zenpilot opens Zen with its remote control turned on and
   talks to it directly.
-- Only one Claude can drive Zen at a time. zenpilot lets go after 2 minutes of doing
-  nothing, so Claude Desktop and Claude Code can take turns.
+- Only one Claude can drive Zen at a time. When another one asks, zenpilot hands Zen over once
+  it has gone 30 seconds without a call (and otherwise lets go after 2 minutes of doing nothing),
+  so Claude Desktop and Claude Code can take turns. Stop and Pause reach every one of them.
 - Zen can be hidden or behind other windows. It still works.
 - Zen loads restored tabs lazily, so Claude only sees an old tab once you've opened it.
 - Stuck? Run `zenpilot doctor`. If Zen says it already has a session after a crash, restart Zen.

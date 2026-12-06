@@ -1,0 +1,39 @@
+{
+  "manifest_version": 3,
+  "name": "zenpilot",
+  "version": "0.11.0",
+  "description": "Tell zenpilot what to do and watch it click, type and fill in forms in Zen. Needs the free zenpilot helper app (macOS, Linux).",
+  "homepage_url": "https://zenpilot.codesaif.dev",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "sidebar@zenpilot.codesaif.dev",
+      "strict_min_version": "140.0",
+      "data_collection_permissions": {
+        "required": [
+          "websiteContent",
+          "browsingActivity",
+          "personallyIdentifyingInfo",
+          "financialAndPaymentInfo",
+          "authenticationInfo"
+        ]
+      }
+    }
+  },
+  "permissions": ["nativeMessaging", "storage", "identity"],
+  "optional_permissions": ["notifications"],
+  "icons": { "48": "logo.svg", "96": "logo.svg" },
+  "background": { "scripts": ["wire.js", "dev/fake-engine.js", "background.js"] },
+  "action": { "default_title": "zenpilot", "default_icon": "logo.svg" },
+  "commands": {
+    "_execute_sidebar_action": {
+      "suggested_key": { "default": "Alt+Shift+Z" },
+      "description": "Open or close the zenpilot sidebar"
+    }
+  },
+  "sidebar_action": {
+    "default_panel": "sidebar.html",
+    "default_title": "zenpilot",
+    "default_icon": "logo.svg",
+    "open_at_install": true
+  }
+}

@@ -21,7 +21,20 @@ authors = [
 requires-python = ">=3.12"
 dependencies = [
     "mcp>=2.3,<3",
+    "publicsuffixlist>=1.0,<2",
     "websockets>=15,<18",
+]
+
+[project.optional-dependencies]
+# The zenpilot sidebar's chat engine: model providers and encrypted chat storage. The .pkg bundles it.
+chat = [
+    "anthropic>=2.17,<3",
+    "cryptography>=44",
+]
+# The chat's "claude-code" provider: the user's Claude subscription through their logged-in `claude` CLI.
+# Kept apart because the SDK's wheels bundle a copy of the CLI (about 400 MB).
+claude-code = [
+    "claude-agent-sdk>=0.2.190",
 ]
 
 [project.urls]
@@ -31,6 +44,7 @@ Issues = "https://github.com/beSaif/zenpilot/issues"
 
 [project.scripts]
 zenpilot = "zenpilot:main"
+zenpilot-host = "zenpilot.host:main"
 
 [build-system]
 requires = ["uv_build>=0.12.15,<0.13.0"]
@@ -38,6 +52,7 @@ build-backend = "uv_build"
 
 [dependency-groups]
 dev = [
+    "zenpilot[chat,claude-code]",
     "pytest>=9.1.1",
     "pytest-asyncio>=1.4.0",
     "ruff>=0.14",
@@ -51,6 +66,7 @@ select = ["E", "F", "I", "B", "UP"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+testpaths = ["tests"]
 markers = [
     "integration: needs a live Zen on port 9222, or the one in ZENPILOT_TEST_PORT",
     "real_guard: keeps the navigation guard's intercepts, which other unit tests leave out",

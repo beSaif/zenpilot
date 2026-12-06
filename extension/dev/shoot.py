@@ -1,0 +1,227 @@
+"""Exit check for the sidebar: load the dev build into a test Zen, run the fake-engine flow end to end,
+and screenshot each screen.
+
+Run from the repo: uv run python extension/dev/shoot.py OUT_DIR [--profile zp-test-ext] [--port 9413] [--dark] [--keep]
+
+Uses its own throwaway profile and port, never the browser you use, and its own ZENPILOT_CONFIG and
+ZENPILOT_STATE. The sidebar page is opened in a tab at sidebar width, because BiDi can't reach the
+sidebar panel itself; that needs MOZ_REMOTE_ALLOW_SYSTEM_ACCESS=1, set here for this Zen only.
+"""
+
+import asyncio
+import base64
+import json
+import os
+import sys
+import tempfile
+import uuid
+from pathlib import Path
+
+ID = "sidebar@zenpilot.codesaif.dev"
+EXT = Path(__file__).resolve().parent.parent
+UUID = str(uuid.UUID("5e1d0b7a-2c3f-4d8e-9a6b-7c1f0e2d3a4b"))  # fixed moz-extension:// host, set by pref below
+
+args = sys.argv[1:]
+OUT = Path(args[0]) if args and not args[0].startswith("--") else Path("ext-shots")
+NAME = args[args.index("--profile") + 1] if "--profile" in args else "zp-test-ext"
+PORT = int(args[args.index("--port") + 1]) if "--port" in args else 9413
+THEME = "0" if "--dark" in args else "1"  # layout.css.prefers-color-scheme.content-override: 0 dark, 1 light
+if not NAME.startswith("zp-test") or PORT == 9222:
+    sys.exit("use a zp-test-* profile and a test port")
+os.environ["MOZ_REMOTE_ALLOW_SYSTEM_ACCESS"] = "1"
+os.environ.setdefault("ZENPILOT_STATE", tempfile.mkdtemp())
+os.environ.setdefault("ZENPILOT_CONFIG", str(Path(tempfile.mkdtemp()) / "config.toml"))
+
+from zenpilot import zen  # noqa: E402  (after the env above, which zenpilot reads at import)
+from zenpilot.bidi import BiDi  # noqa: E402
+
+# Click the first button or link whose text contains `t` (optionally inside `scope`).
+JS_HELPERS = """
+window.__click = (t, scope) => {
+  const root = scope ? document.querySelector(scope) : document;
+  const el = [...root.querySelectorAll("button, a, summary")].find((b) => b.textContent.includes(t) && !b.disabled);
+  if (!el) throw new Error("no button: " + t);
+  el.click();
+  return el.textContent;
+};
+window.__has = (t) => document.body.innerText.includes(t);
+"""
+
+
+async def main() -> None:
+    OUT.mkdir(parents=True, exist_ok=True)
+    profile = zen.profile_path(NAME) or zen.create_profile(NAME)
+    uuids = json.dumps(json.dumps({ID: UUID}))
+    zen.ensure_prefs(
+        profile,
+        [
+            zen.SAFE_PREF,
+            zen.WELCOME_PREF,
+            zen.DIALOG_PREF,
+            ("extensions.webextensions.uuids", uuids),
+            ("sidebar.position_start", "false"),  # sidebar on the right, as the user wants it
+            ("layout.css.prefers-color-scheme.content-override", THEME),
+        ],
+    )
+    started = zen.launch(NAME, PORT)
+    b = BiDi(f"ws://127.0.0.1:{PORT}/session")
+    shots: list[Path] = []
+    try:
+        await b.connect({})
+        try:
+            await b.send("webExtension.uninstall", {"extension": ID})
+        except Exception:
+            pass
+        r = await b.send("webExtension.install", {"extensionData": {"type": "path", "path": str(EXT)}})
+        print("installed:", r["extension"])
+        await asyncio.sleep(1.5)
+        # A Zen that has just started may not answer this at first; reuse its first tab instead.
+        tree = await b.send("browsingContext.getTree", {"maxDepth": 0}, timeout=60)
+        ctx = tree["contexts"][0]["context"]
+        await b.send(
+            "browsingContext.setViewport",
+            {"context": ctx, "viewport": {"width": 300, "height": 640}, "devicePixelRatio": 2},
+        )
+        url = f"moz-extension://{UUID}/sidebar.html"
+
+        async def js(expr: str):
+            res = await b.send(
+                "script.evaluate",
+                {"expression": expr, "target": {"context": ctx}, "awaitPromise": True, "resultOwnership": "none"},
+            )
+            if res.get("type") == "exception":
+                raise RuntimeError(f"{expr}: {res['exceptionDetails'].get('text')}")
+            return res["result"].get("value")
+
+        async def load() -> None:
+            await b.send("browsingContext.navigate", {"context": ctx, "url": url, "wait": "complete"})
+            await asyncio.sleep(0.8)
+            await js(JS_HELPERS)
+
+        async def until(text: str, timeout: float = 30) -> None:
+            for _ in range(int(timeout * 5)):
+                if await js(f"window.__has({json.dumps(text)})"):
+                    return
+                await asyncio.sleep(0.2)
+            seen = await js(
+                "JSON.stringify({conn: ui.conn, view: ui.view, text: document.body.innerText.slice(0, 600)})"
+            )
+            raise TimeoutError(f"never saw {text!r}; page: {seen}")
+
+        async def click(text: str, scope: str | None = None) -> None:
+            await js(f"window.__click({json.dumps(text)}, {json.dumps(scope)})")
+            await asyncio.sleep(0.35)
+
+        async def shot(name: str) -> None:
+            await asyncio.sleep(0.4)
+            data = (await b.send("browsingContext.captureScreenshot", {"context": ctx}))["data"]
+            path = OUT / f"{len(shots) + 1:02d}-{name}.png"
+            path.write_bytes(base64.b64decode(data))
+            shots.append(path)
+            print("shot:", path)
+
+        # No helper registered: the real native path shows the install guide.
+        await load()
+        await js("browser.storage.local.clear()")
+        await load()
+        await until("zenpilot does things in Zen for you")
+        await shot("onboarding-welcome")
+        await click("Get started")
+        await until("Not found yet", 40)
+        await shot("onboarding-helper-missing")
+
+        # Switch the dev build to the fake engine (Settings > Developer does the same).
+        await js("bg.postMessage({type: 'ui.engine', engine: 'fake'})")
+        await until("Helper found")
+        await shot("onboarding-helper-found")
+        await click("Continue")
+        await until("Where should zenpilot work?")
+        await shot("onboarding-profile")
+        await click("Continue")
+        await until("Zen needs one restart")
+        await shot("onboarding-restart")
+        await click("Restart Zen now")
+        await until("Pick the AI that does the work")
+        await click("Claude, with an Anthropic key")
+        await js("document.querySelector('input[type=password]').value = 'sk-ant-test-not-a-real-key'")
+        await shot("onboarding-provider")
+        await click("Start", "main")
+        await until("What should zenpilot do?")
+        await shot("chat-empty")
+
+        # The scripted task: site approval, steps, a question, a send approval, done.
+        await click("Apply for this job")
+        await until("Use jobs.lever.co?")
+        await shot("approval-site")
+        await click("Allow for this chat")
+        await until("Attach sam-rivera-cv.pdf")
+        await shot("chat-running-steps")
+        await until("Which should I pick?")
+        await shot("question")
+        await click("Remote, Europe")
+        await until("Send this?", 40)
+        await shot("approval-send")
+        await click("Send it")
+        await until("Done. Your application", 30)
+        await until("steps done")
+        await shot("chat-done")
+
+        await js("document.getElementById('settingsBtn').click()")
+        await until("Most steps per task")
+        await shot("settings")
+        await js("document.querySelector('main').scrollTop = 9999")
+        await shot("settings-lower")
+
+        # A second task: Pause, Resume, then Stop.
+        await js("document.getElementById('newBtn').click()")
+        await until("What should zenpilot do?")
+        await click("Apply for this job")
+        await until("Use jobs.lever.co?")
+        await click("Allow for this chat")
+        await until("Read the job page")
+        await click("Pause", "footer")
+        await until("Paused. Reading still works.")
+        await shot("paused")
+        await click("Resume", "footer")
+        await asyncio.sleep(1)
+        await click("Stop", "footer")
+        await until("Stopped. Tell zenpilot how to go on")
+        await shot("stopped")
+
+        # Chat history; the seeded release-notes chat is over 1 MB, so opening it goes through chunking.
+        await js("document.getElementById('historyBtn').click()")
+        await until("Summarise the Firefox 152 release notes")
+        await shot("history")
+        await click("Summarise the Firefox 152")
+        await until("Saved chat")
+        size = await js("ui.past.items.find((i) => i.kind === 'steps').list[0].detail.length")
+        print(f"chunked chat: step detail of {size} chars arrived through the background's joiner")
+        await shot("history-chunked-chat")
+
+        # "busy" makes the fake engine report Claude Code holding Zen.
+        await js("document.getElementById('newBtn').click()")
+        await js("""(() => { const ta = document.querySelector('textarea'); ta.value = 'Check my busy calendar';
+                   ta.dispatchEvent(new Event('input')); document.querySelector('.send').click(); })()""")
+        await until("is using Zen right now")
+        await shot("held-take-over")
+        await click("Take over")
+        await until("You took over")
+        await until("Use jobs.lever.co?")
+        await click("Stop", "footer")
+        await until("Stopped. Tell zenpilot")
+        print(f"\n{len(shots)} screenshots in {OUT}")
+    finally:
+        try:
+            await b.send("webExtension.uninstall", {"extension": ID})
+        except Exception:
+            pass
+        await b.close()
+        if started and "--keep" not in args and (pid := zen.holder(profile)):
+            await asyncio.sleep(1)
+            try:
+                zen.quit_zen(pid, profile)
+            except zen.ZenError:  # Zen sometimes ignores the first quit right after the session ends
+                zen.quit_zen(pid, profile)
+
+
+asyncio.run(main())

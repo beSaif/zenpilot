@@ -63,6 +63,10 @@ BACKGROUND_PREFS = [
     ("dom.min_background_timeout_value_without_budget_throttling", "4"),
     ("layout.throttled_frame_rate", "60"),
 ]
+# Only in the clean profile the .pkg can make for the sidebar: the sidebar on the right, and the
+# extension copied into the profile enabled (15, the default, leaves add-ons from every scope off).
+SIDEBAR_RIGHT_PREF = ("sidebar.position_start", "false")
+SIDELOAD_PREF = ("extensions.autoDisableScopes", "14")
 
 _PREF_RE = re.compile(r'^\s*user_pref\(\s*"([^"]+)"\s*,\s*(.+?)\s*\)\s*;', re.M)
 _PREF_LINE = re.compile(r'^\s*user_pref\(\s*"([^"]+)"\s*,\s*(.+?)\s*\)\s*;\s*$')
@@ -133,6 +137,22 @@ def profile_names() -> list[str]:
 
 def profile_path(name: str) -> Path | None:
     return _profiles().get(name)
+
+
+def default_profile() -> str | None:
+    """The profile Zen opens without -P: the install's default, else the one marked Default=1."""
+    ini = configparser.ConfigParser(interpolation=None)
+    try:
+        ini.read([ZEN_DIR / "profiles.ini", ZEN_DIR / "installs.ini"])
+    except configparser.Error:
+        return None
+    names = {path.resolve(): name for name, path in _profiles().items()}
+    for section in ini.sections():
+        if section.startswith("Install") and (rel := ini[section].get("Default")):
+            if name := names.get((ZEN_DIR / rel).resolve()):
+                return name
+    marked = (ini[s].get("Name") for s in ini.sections() if s.startswith("Profile") and ini[s].get("Default") == "1")
+    return next(marked, None)
 
 
 def describe(name: str) -> str:

@@ -923,7 +923,7 @@ def test_doctor_groups_its_checks(ready, capsys):
     assert cli.doctor(None) == 0
     out = capsys.readouterr().out
     heads = [line for line in out.splitlines() if line and not line.startswith(" ")]
-    assert heads == ["zenpilot", "Settings", "Zen", "Popups", "Claude"]
+    assert heads == ["zenpilot", "Settings", "Zen", "Popups", "Claude", "Sidebar"]
     assert "✗" not in out and "→" not in out
     assert "  ✓ Remote control: on port 9222. Tabs (* = active):\n      * 1  https://example.com/  Example\n" in out
     assert "  ✓ Questions: zenity on display :0" in out

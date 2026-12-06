@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<installer-gui-script minSpecVersion="2">
+  <title>zenpilot helper</title>
+  <domains enable_anywhere="false" enable_currentUserHome="true" enable_localSystem="false"/>
+  <options customize="allow" require-scripts="false" hostArchitectures="arm64"/>
+  <choices-outline>
+    <line choice="helper"/>
+    <line choice="dock"/>
+    <line choice="profile"/>
+  </choices-outline>
+  <choice id="helper" title="zenpilot helper" enabled="false" selected="true"
+          description="Connects the zenpilot sidebar in Zen to AI providers. Installs only for you.">
+    <pkg-ref id="@ID@"/>
+  </choice>
+  <choice id="dock" title="Add “Zen with zenpilot” to the Dock" start_selected="true"
+          description="Starts Zen with remote control on, which the sidebar needs to act in pages.">
+    <pkg-ref id="@ID@.dock"/>
+  </choice>
+  <choice id="profile" title="A clean zenpilot profile" start_selected="false"
+          description="A separate Zen profile, logged out of everything, with the sidebar extension in it.">
+    <pkg-ref id="@ID@.profile"/>
+  </choice>
+  <pkg-ref id="@ID@" version="@VERSION@">helper.pkg</pkg-ref>
+  <pkg-ref id="@ID@.dock" version="@VERSION@">dock.pkg</pkg-ref>
+  <pkg-ref id="@ID@.profile" version="@VERSION@">profile.pkg</pkg-ref>
+</installer-gui-script>

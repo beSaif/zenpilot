@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>zenpilot privacy policy</title>
+<meta name="description" content="What zenpilot sends, where it goes, and what stays on your computer. No accounts, no zenpilot server, no telemetry.">
+<link rel="canonical" href="https://zenpilot.codesaif.dev/privacy">
+<link rel="icon" href="logo.svg" type="image/svg+xml">
+<style>
+  :root {
+    --bg: #fbf6ee; --panel: #f3ebdd; --raise: #e9dfcd; --fg: #1f1d1a; --muted: #6b645a; --line: #ddd3c3; --line-hi: #c9bca7;
+    --accent: #e8603c; --btn: #c4502b; --btn-hover: #a83d1b; --btn-ink: #fff;
+    --sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+    --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) { --bg: #161412; --panel: #1d1a17; --raise: #2a2622; --fg: #fbf6ee; --muted: #a89f92; --line: #35302b; --line-hi: #4a433c; color-scheme: dark; }
+    :root:not([data-theme="light"]) .logo img { content: url(logo-wordmark-dark.svg); }
+  }
+  :root[data-theme="dark"] { --bg: #161412; --panel: #1d1a17; --raise: #2a2622; --fg: #fbf6ee; --muted: #a89f92; --line: #35302b; --line-hi: #4a433c; color-scheme: dark; }
+  :root[data-theme="dark"] .logo img { content: url(logo-wordmark-dark.svg); }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 16px/1.6 var(--sans); -webkit-font-smoothing: antialiased; }
+  a { color: var(--fg); text-underline-offset: 3px; text-decoration-color: var(--accent); }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+  h1, h2 { margin: 0; line-height: 1.1; text-wrap: balance; }
+  code { font: .88em var(--mono); background: var(--raise); padding: 1px 6px; border-radius: 4px; }
+  .wrap { max-width: 1000px; margin: 0 auto; padding-left: max(24px, env(safe-area-inset-left, 0px)); padding-right: max(24px, env(safe-area-inset-right, 0px)); }
+  .btn { display: inline-flex; align-items: center; padding: 6px 12px; border-radius: 8px; font-weight: 500; font-size: 14px; text-decoration: none; border: 1px solid var(--line); color: var(--fg); background: var(--bg); }
+  .btn:hover { border-color: var(--line-hi); }
+
+  .nav { border-bottom: 1px solid var(--line); }
+  .nav .wrap { display: flex; align-items: center; justify-content: space-between; height: 60px; max-width: 1140px; }
+  .nav img { height: 22px; width: auto; display: block; }
+
+  .doc { max-width: 720px; padding-block: 72px 0; }
+  .doc h1 { font-size: clamp(34px, 5vw, 48px); font-weight: 600; letter-spacing: -0.03em; }
+  .doc .lede { font-size: 18px; color: var(--muted); margin: 16px 0 0; }
+  .doc .date { font-size: 14px; color: var(--muted); margin: 12px 0 0; }
+  .doc h2 { font-size: 22px; font-weight: 600; letter-spacing: -0.01em; margin: 48px 0 12px; }
+  .doc p, .doc ul { margin: 0 0 12px; }
+  .doc ul { padding-left: 20px; }
+  .doc li { margin: 4px 0; }
+  .doc li::marker { color: var(--accent); }
+  .doc .muted { color: var(--muted); }
+
+  footer.wrap { margin-top: 96px; padding-bottom: 40px; max-width: 1140px; }
+  .foot { padding-top: 24px; border-top: 1px solid var(--line); display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; font-size: 14px; color: var(--muted); }
+  footer nav { display: flex; gap: 20px; }
+  footer a { color: var(--muted); text-decoration: none; }
+  footer a:hover { color: var(--fg); }
+  @media (max-width: 480px) {
+    .wrap { padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+    .doc { padding-top: 48px; }
+  }
+</style>
+</head>
+<body>
+<header class="nav">
+  <div class="wrap">
+    <a href="./" class="logo" aria-label="zenpilot home"><img src="logo-wordmark.svg" alt="zenpilot" width="87" height="24"></a>
+    <a href="https://github.com/beSaif/zenpilot" class="btn">GitHub</a>
+  </div>
+</header>
+
+<main class="wrap doc">
+  <h1>Privacy</h1>
+  <p class="lede">No accounts, no zenpilot server, no telemetry. What the agent reads goes from your computer to the AI provider you pick, and nowhere else.</p>
+  <p class="date">Updated 6 December 2026. Covers the zenpilot sidebar extension, the zenpilot helper app, and zenpilot for Claude Desktop and Claude Code.</p>
+
+  <h2>What goes to your AI provider</h2>
+  <p>To do a task, zenpilot sends the model:</p>
+  <ul>
+    <li>your messages in the chat;</li>
+    <li>the text, addresses and screenshots of the pages it works on;</li>
+    <li>what it types and clicks, which can include names, addresses, payment details or anything else a form asks for.</li>
+  </ul>
+  <p>It goes straight from your computer over HTTPS to the one provider you choose. Their privacy policy and prices apply:</p>
+  <ul>
+    <li><a href="https://www.anthropic.com/legal/privacy">Anthropic</a> (Claude), with your API key;</li>
+    <li><a href="https://openai.com/policies/privacy-policy/">OpenAI</a>, with your API key;</li>
+    <li><a href="https://openrouter.ai/privacy">OpenRouter</a>, which passes requests on to the model's own provider;</li>
+    <li>a local endpoint you set, such as LM Studio or Ollama. On your own computer, nothing leaves it.</li>
+  </ul>
+  <p>With Claude Desktop or Claude Code, the same page data goes to Anthropic through those apps, under your Anthropic account.</p>
+
+  <h2>What stays on your computer</h2>
+  <ul>
+    <li><strong>API keys</strong> in your system keychain. Only the helper reads them, and only to call that provider. They never appear in settings or logs.</li>
+    <li><strong>Chats</strong>, encrypted, deleted after 7 days. Turn on "Don't save chats" to keep none, or delete them any time from the sidebar.</li>
+    <li><strong>Settings</strong> in the extension's storage and in <code>~/.config/zenpilot/config.toml</code>.</li>
+    <li><strong>A log of actions</strong> in <code>~/.local/state/zenpilot/</code>: what was clicked and where. Typed text isn't logged, only its length.</li>
+    <li><strong>Problem reports</strong> in the same folder. They leave your computer only if you file one as a GitHub issue yourself.</li>
+  </ul>
+
+  <h2>What zenpilot never does</h2>
+  <ul>
+    <li>Collect analytics, usage stats or crash reports.</li>
+    <li>Send anything to a zenpilot server. There isn't one.</li>
+    <li>Read your passwords or cookies, or send them to the model.</li>
+    <li>Sell or share data. It has none to share.</li>
+  </ul>
+
+  <h2>The extension</h2>
+  <p>It talks only to the helper on your computer, through Firefox's native messaging. It has no access to web pages itself: no content scripts, no site permissions, no remote code.</p>
+
+  <h2>Other connections</h2>
+  <ul>
+    <li>The helper checks GitHub for updates and downloads them from there. GitHub sees your IP address.</li>
+    <li>The extension updates through addons.mozilla.org, as every add-on does.</li>
+    <li>This website loads fonts from Google Fonts and the star count from GitHub's API.</li>
+  </ul>
+
+  <h2>Questions</h2>
+  <p>Open an issue on <a href="https://github.com/beSaif/zenpilot/issues">GitHub</a>. Changes to this page are in the <a href="https://github.com/beSaif/zenpilot/commits/main/site/privacy.html">repository history</a>.</p>
+  <p class="muted">zenpilot is an independent open source project, not affiliated with Anthropic, OpenAI, OpenRouter, Mozilla or Zen.</p>
+</main>
+
+<footer class="wrap">
+  <div class="foot">
+  <span>Free and open source, MIT.</span>
+  <nav aria-label="Footer">
+    <a href="./">Home</a>
+    <a href="https://github.com/beSaif/zenpilot">GitHub</a>
+    <a href="https://github.com/beSaif/zenpilot#readme">Docs</a>
+  </nav>
+  </div>
+</footer>
+</body>
+</html>

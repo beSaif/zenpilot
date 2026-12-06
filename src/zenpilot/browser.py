@@ -3,6 +3,7 @@
 import asyncio
 import base64
 import json
+import os
 import re
 import time
 from collections import Counter, deque
@@ -17,7 +18,9 @@ from urllib.parse import unquote, urlsplit
 
 import websockets
 
+from . import handover
 from .bidi import BiDi, BiDiError
+from .gate import Gate, card
 from .safety import Blocked, allow_hint, domain_of, load_state, save_state, untrusted
 from .tree import (
     COUNT_MS,
@@ -87,6 +90,14 @@ SETTLE_SECONDS = 3  # the longest a history step or a move within the page waits
 # several Claude Code sessions take turns. Zen renames every tab and node in a new
 # session, so tabs get their old ids back by URL, and refs are found again by role and name.
 IDLE_RELEASE_SECONDS = 120
+# Processes also hand Zen over when one waits for it (handover.py); zenpilots from before that only
+# let go after IDLE_RELEASE_SECONDS, and can't be asked to.
+OLD_PEER = (
+    "Zen already has an active automation session. Either another zenpilot (Claude Desktop or Claude Code) "
+    "is using it, or a previous one was killed without ending its session; in that case Zen must be restarted. "
+    "If it's an older zenpilot, it lets go after 2 minutes without a call: update zenpilot for Claude Code "
+    "(or Claude Desktop) to hand over faster."
+)
 # While zenpilot acts in a tab (navigate, back/forward/reload, a click, a key, a step), the navigation
 # guard holds that tab's top-level navigations until the allowlist is checked, so an action, or a
 # redirect it leads to, never sends a request (with the user's cookies) to a site that isn't allowed.
@@ -94,6 +105,7 @@ IDLE_RELEASE_SECONDS = 120
 # first. The guard is gone once the action ends: the user's own browsing is never held.
 NEW_TAB_STOP_WAIT = 0.5  # how long an action waits to see whether a tab it opened was stopped
 STOPPED_URL_CHARS = 200  # of the URL a stop note quotes: it's the page's, and can be any length
+FRAME_DEPTH = 32  # frames nested deeper than this aren't placed in a tab: the gate holds what they send
 _NO_OPENER_INFO = object()  # contextCreated without originalOpener: an older Zen
 # After an idle release the badge says zenpilot let go, then goes by itself this much later. It
 # can't be told to go: the session has ended by then. Without it, the badge just vanished, and
@@ -507,15 +519,35 @@ PICK_NATIVE_JS = """(el, opt) => {
   return true;
 }"""
 
+# What a combobox input shows beside it once chosen, while its own value is empty (react-select, as on
+# Greenhouse): the text of the field around it, up to 3 levels and while it holds no other control,
+# leaving out a placeholder. walker.js's beside() is the same.
+BESIDE_JS = """(el) => {
+  let field = null;
+  for (let p = el.parentElement, i = 0; p && i < 3; p = p.parentElement, i++) {
+    if (p.querySelectorAll("input:not([type=hidden]), select, textarea, button, [role=combobox]").length > 1) break;
+    field = p;
+  }
+  const hint = el.getRootNode().getElementById?.(el.getAttribute("aria-describedby") || "");
+  const parts = [], walker = field && document.createTreeWalker(field, NodeFilter.SHOW_TEXT);
+  for (let t; walker && (t = walker.nextNode()); ) {
+    const p = t.parentElement;
+    if (!p.closest('[class*="placeholder" i]') && !hint?.contains(t) && p.checkVisibility()) parts.push(t.data);
+  }
+  const text = parts.join(" ").replace(/\\s+/g, " ").trim();
+  return text.length <= 100 ? text : "";
+}"""
+
 # What a select, combobox or listbox shows as chosen, and whether its list is still open.
 CHOSEN_JS = """(el) => {
   if (el.tagName === "SELECT") return [el.selectedOptions[0]?.text.trim() || "", false];
   const box = el.matches("input, textarea") ? el : el.querySelector("input, textarea");
-  const chosen = box ? box.value
+  const shown = box?.value || (box?.getAttribute("role") === "combobox" ? (BESIDE)(box) : "");
+  const chosen = box ? shown
     : el.getAttribute("role") === "listbox" ? el.querySelector("[aria-selected=true]")?.innerText : el.innerText;
   const open = [el, box].some((e) => e?.getAttribute("aria-expanded") === "true");
   return [(chosen || "").replace(/\\s+/g, " ").trim(), open];
-}"""
+}""".replace("BESIDE", BESIDE_JS)
 
 # Whether a checkbox, radio or switch is checked, or null if it doesn't say. The ref may be
 # the label or wrapper standing in for a hidden input.
@@ -835,6 +867,18 @@ def _heading(items: list[Item], i: int) -> str:
     return ""
 
 
+def _held_by(held: dict) -> str:
+    return (
+        f"{handover.name(held.get('kind'))} is using Zen. zenpilot hands Zen over once that task is done "
+        f"(after {handover.RELEASE_IDLE_SECONDS} s without a call). Try again in a moment, or ask the user."
+    )
+
+
+def _taken_over(taker: dict) -> str:
+    who = "in the zenpilot sidebar" if taker.get("kind") == "chat" else f"through {handover.name(taker.get('kind'))}"
+    return f"The user is using zenpilot {who}, so Zen isn't free. Wait until they're done, or ask them."
+
+
 def _download_name(name: str | None, url: str = "") -> str:
     """A download's file name, quoted and cut short: the site chooses it."""
     name = name or PurePosixPath(unquote(urlsplit(url).path)).name or "a file"
@@ -876,11 +920,29 @@ class Browser:
         self._cleared = False  # the badge was hidden for the last click, which it covered
         self._input: tuple[bool, list | None, bool] = (False, None, True)  # keys?, click point, in the top frame?
         self._tasks: set[asyncio.Task] = set()  # badge renders started by events
-        self.stopped = False  # the user pressed Stop on the badge
-        self.paused = False  # the user pressed Pause on the badge
+        # The user pressed Stop or Pause, on any zenpilot's badge or in the sidebar: shared through
+        # handover.control(), and read again at each call, every POLL_SECONDS while holding Zen and while paused.
+        self._stopped = False
+        self._paused = False
+        # Who this process is, for the holder record and the messages of processes waiting for Zen.
+        self.kind = handover.default_kind()
+        self.profile: str | None = None  # set per call, for the holder record
+        # The chat engine's say in when Zen is handed over: busy_hook() is True while it has a task (a turn,
+        # a question or a pause), instead of the 30 s idle rule; held_hook() is True while an approval
+        # holds a request, when Zen is never handed over, not even for a take-over.
+        self.busy_hook: Callable[[], bool] | None = None
+        self.held_hook: Callable[[], bool] | None = None
+        # What the badge calls whoever drives zenpilot, and where the user talks to it.
+        self.agent, self.app = "Claude", "the Claude app"
+        self._port: int | None = None
+        self._watcher: asyncio.Task | None = None  # _watch, while holding Zen
+        self._idle_since = time.monotonic()  # when the last call ended
+        self._no_reconnect_until = 0.0  # after handing Zen over, so the process waiting gets in first
+        self.queue_wait: float | None = None  # how long connect waits in the queue; None: QUEUE_WAIT_SECONDS
         self._console: dict[str, deque] = {}  # context -> its latest console messages and errors
         self._dialogs: dict[str, dict] = {}  # context -> the dialog open in it (userPromptOpened's params)
         self._frame_tops: dict[str, str] = {}  # frame context -> its tab's, for the frames read_page read
+        self._parents: dict[str, str] = {}  # frame context -> its parent's, for every frame: the gate's view
         self.allowed: Callable[[str], bool] = lambda url: False  # may a page's requests be recorded; set per call
         self._pages: dict[str, str] = {}  # tab context -> the URL of the page it shows
         self._network: dict[str, dict[str, dict]] = {}  # tab context -> its page's requests by id, oldest first
@@ -897,32 +959,37 @@ class Browser:
         self._guard_every_tab = False  # the intercept holds every tab: the action may open one
         self._stopped_navs: dict[str, str] = {}  # tab context -> the URL the guard last kept it from
         self._nav_stops: dict[str, list[asyncio.Future]] = {}  # tab context -> waiting for the guard to stop one
+        # The effect gate (gate.py), on for the chat and when the config asks: an intercept on the agent's tabs
+        # for the whole task, and a store of request bodies for its approval cards.
+        self.gate: Gate | None = None
+        self._gate_ids: set[str] = set()  # its intercept, while there is one
+        self._gate_on: frozenset[str] = frozenset()  # the tab contexts it covers
+        self._bodies: str | None = None  # the request body collector, once the gate asked for one
 
     # -- connection -------------------------------------------------------
 
-    async def connect(self, port: int) -> None:
+    async def connect(self, port: int, wait: float | None = None) -> None:
+        """Start a BiDi session, waiting in the queue up to wait seconds (queue_wait) while another holds Zen.
+
+        Refused while another zenpilot has taken Zen over; a session this process holds is then let go,
+        unless another of its calls is still running.
+        """
         async with self._lock:
-            if self._bidi and self._bidi.connected:
+            taker = handover.taken_over(port)
+            if self.connected and not (taker and self._busy <= 1):
                 return
+            if taker:
+                if self.connected:
+                    await self._let_go(taken=True)
+                raise BrowserError(_taken_over(taker))
+            if (left := self._no_reconnect_until - time.monotonic()) > 0:
+                await asyncio.sleep(left)  # the process waiting for Zen goes first
             # Nothing is sent to a process that isn't the user's Zen.
             self._zen_pid = await asyncio.to_thread(check_listener, port)
-            self._new_session(port)
-            bidi = BiDi(f"ws://127.0.0.1:{port}/session")
-            try:
-                await bidi.connect(CAPABILITIES)
-            except (OSError, websockets.InvalidHandshake) as e:
-                raise BrowserError(
-                    f"Can't reach Zen's remote agent on 127.0.0.1:{port} ({e}). "
-                    "Ask the user to run `zenpilot launch`, or `zenpilot doctor` to see what's wrong."
-                ) from None
-            except BiDiError as e:
-                if e.error == "session not created":
-                    raise BrowserError(
-                        "Zen already has an active automation session. Either another zenpilot "
-                        "(Claude Desktop or Claude Code) is using it, or a previous one was killed "
-                        "without ending its session; in that case Zen must be restarted."
-                    ) from None
-                raise
+            wait = wait if wait is not None else self.queue_wait or handover.QUEUE_WAIT_SECONDS
+            bidi = await self._open(port, wait)
+            with suppress(OSError):
+                handover.claim(port, self.kind, self.profile)
             try:
                 await bidi.send(
                     "session.subscribe",
@@ -974,7 +1041,71 @@ class Browser:
             bidi.on("network.fetchError", self._on_response)
             bidi.on("browsingContext.downloadWillBegin", self._on_download)
             bidi.on("browsingContext.downloadEnd", self._on_download)
-            self._bidi = bidi
+            self._bidi, self._port = bidi, port
+            self._idle_since = time.monotonic()
+            self._watcher = asyncio.get_running_loop().create_task(self._watch(port))
+
+    async def _open(self, port: int, wait: float) -> BiDi:
+        """A new session. While another process holds Zen, wait in its queue; past wait, say who holds it."""
+        deadline, joined = time.monotonic() + wait, False
+        try:
+            while True:
+                if not joined or handover.my_turn(port):
+                    self._new_session(port)
+                    bidi = BiDi(f"ws://127.0.0.1:{port}/session")
+                    try:
+                        await bidi.connect(CAPABILITIES)
+                        return bidi
+                    except (OSError, websockets.InvalidHandshake) as e:
+                        raise BrowserError(
+                            f"Can't reach Zen's remote agent on 127.0.0.1:{port} ({e}). "
+                            "Ask the user to run `zenpilot launch`, or `zenpilot doctor` to see what's wrong."
+                        ) from None
+                    except BiDiError as e:
+                        if e.error != "session not created":
+                            raise
+                held = handover.holder(port)
+                if (held and held["pid"] == os.getpid()) or time.monotonic() >= deadline:
+                    raise BrowserError(_held_by(held) if held and held["pid"] != os.getpid() else OLD_PEER)
+                if not joined:
+                    handover.join(port, self.kind)
+                    joined = True
+                await asyncio.sleep(0.2)
+        finally:
+            if joined:
+                handover.leave(port)
+
+    async def _watch(self, port: int) -> None:
+        """While this process holds Zen: take up Stop and Pause from the others, and let go when it should."""
+        while self.connected:
+            await asyncio.sleep(handover.POLL_SECONDS)
+            try:
+                self.sync_control()
+                taken, idle = handover.taken_over(port), time.monotonic() - self._idle_since
+                if self._busy or (self.held_hook and self.held_hook()):
+                    continue
+                free = not self.busy_hook() if self.busy_hook else idle >= handover.RELEASE_IDLE_SECONDS
+                if taken or (free and (handover.others_waiting(port) or idle >= IDLE_RELEASE_SECONDS)):
+                    async with self._lock:
+                        await self._let_go(taken=bool(taken))
+            except (OSError, BrowserError, BiDiError):  # STATE_DIR unreadable, or Zen went: try again next time
+                continue
+
+    async def take_over(self, port: int, wait: float = 60) -> None:
+        """Take Zen from whoever holds it on port, until end_take_over(): it finishes its current call and lets go.
+
+        Meanwhile the other processes' calls are refused, saying who took over.
+        """
+        handover.take_over(port, self.kind)
+        try:
+            await self.connect(port, wait)
+        except BaseException:
+            handover.end_take_over()
+            raise
+
+    def end_take_over(self) -> None:
+        with suppress(OSError):
+            handover.end_take_over()
 
     def _new_session(self, port: int) -> None:
         """Forget this session's context ids; tabs are matched to their ids on the next getTree."""
@@ -989,8 +1120,12 @@ class Browser:
         self._badge_tab = None
         self._dialogs.clear()
         self._frame_tops.clear()
+        self._parents.clear()
         self._routes.clear()  # Zen drops a session's intercepts when it ends
         self._guard_ids.clear()
+        self._gate_ids.clear()
+        self._gate_on, self._bodies = frozenset(), None
+        self._gate_navs: dict[str, asyncio.Future] = {}  # tab context -> an action waiting for its page to load
         self._downloads.clear()
         self._session += 1
 
@@ -1004,6 +1139,12 @@ class Browser:
         return self._badge_tab
 
     async def close(self) -> None:
+        if self._watcher and self._watcher is not asyncio.current_task():
+            self._watcher.cancel()
+        self._watcher = None
+        if self._port is not None:
+            with suppress(OSError):
+                handover.unclaim(self._port)
         if self._bidi:
             if self._bidi.connected:
                 if self._badge_tab:
@@ -1026,10 +1167,12 @@ class Browser:
         self._busy += 1
         self._waiting, self._new_step = False, True
         try:
+            self.sync_control()
             await self.connect(port)
             yield
         finally:
             self._busy -= 1
+            self._idle_since = time.monotonic()
             if self._settling and self._busy <= self._holding:  # "Stopping after this step" becomes Stopped
                 self._settling = False
                 await self._show()
@@ -1057,25 +1200,109 @@ class Browser:
                 if loop.time() >= deadline:
                     return False
                 await asyncio.sleep(WAIT_POLL_SECONDS)
+                self.sync_control()  # Resume may be pressed in another process, or in the sidebar
             return True
         finally:
             self._holding -= 1
 
     async def _release_if_idle(self) -> None:
         async with self._lock:
-            if self._busy == 0:
-                if self._badge_tab and self.connected and self._look()[0] != "off":
-                    await self._badge(self._badge_tab, "released", self._released())
-                    self._badge_tab = None  # so close() leaves it to go by itself
-                await self.close()
+            if not (self.busy_hook and self.busy_hook()):
+                await self._let_go()
+
+    async def _let_go(self, taken: bool = False) -> None:
+        """End the session if no call runs and no approval holds a request; the badge says zenpilot let go.
+
+        Called with self._lock held. After a hand-over (one waits, or took over), Zen isn't taken
+        back for NO_RECONNECT_SECONDS, so the one waiting gets in first.
+        """
+        if self._busy > (1 if taken else 0) or (self.held_hook and self.held_hook()):
+            return
+        handing = taken or (self._port is not None and handover.others_waiting(self._port))
+        if self._badge_tab and self.connected and self._look()[0] != "off":
+            await self._badge(self._badge_tab, "released", self._released())
+            self._badge_tab = None  # so close() leaves it to go by itself
+        await self.close()
+        if handing:
+            self._no_reconnect_until = time.monotonic() + handover.NO_RECONNECT_SECONDS
 
     def _released(self) -> str:
         """The badge's last words before an idle release. Pause and Stop outlive it, as this object does."""
         if self.stopped:
-            return "zenpilot let go of Zen. It stays stopped when Claude comes back."
+            return self._say("zenpilot let go of Zen. It stays stopped when Claude comes back.")
         if self.paused:
-            return "zenpilot let go of Zen. It stays paused when Claude comes back."
-        return "zenpilot let go of Zen. It comes back when Claude acts again."
+            return self._say("zenpilot let go of Zen. It stays paused when Claude comes back.")
+        return self._say("zenpilot let go of Zen. It comes back when Claude acts again.")
+
+    def _say(self, text: str) -> str:
+        """A text for the user, naming whoever drives zenpilot (Claude, by default) and where to talk to it."""
+        return text.replace("the Claude app", self.app).replace("Claude", self.agent)
+
+    # -- Stop and Pause, shared by every zenpilot ---------------------------
+
+    @property
+    def stopped(self) -> bool:
+        return self._stopped
+
+    @stopped.setter
+    def stopped(self, value: bool) -> None:
+        self._set_control(value, self._paused)
+
+    @property
+    def paused(self) -> bool:
+        return self._paused
+
+    @paused.setter
+    def paused(self, value: bool) -> None:
+        self._set_control(self._stopped, value)
+
+    def _set_control(self, stopped: bool, paused: bool) -> None:
+        changed = (stopped, paused) != (self._stopped, self._paused)
+        self._stopped, self._paused = stopped, paused
+        if changed:
+            with suppress(OSError):  # this process still has it, as before Stop was shared
+                handover.update_control(stopped=stopped, paused=paused)
+
+    def sync_control(self) -> None:
+        """Take up a Stop, Pause or Resume pressed in another zenpilot, or in the sidebar."""
+        try:
+            shared = handover.control()
+        except OSError:
+            return
+        stopped, paused = shared["stopped"], shared["paused"]
+        if (stopped, paused) == (self._stopped, self._paused):
+            return
+        running = self._busy > self._holding  # a step is being done: the badge says Stopping or Pausing
+        if stopped and not self._stopped:
+            self._dismissed, self._settling = False, running
+        elif paused and not self._paused and not stopped:
+            self._settling = running
+        elif not (stopped or paused):
+            self._settling = False
+        self._stopped, self._paused = stopped, paused
+        self._show_soon()
+
+    def press_button(self, button: str) -> bool:
+        """Stop, Pause, Resume or Dismiss, as if the user pressed it on the badge. False if it does nothing now.
+
+        Stop, Pause and Resume reach every zenpilot. The sidebar's buttons come through here.
+        """
+        self.sync_control()
+        stopped, paused = self._stopped, self._paused
+        running = self._busy > self._holding  # a step is being done, not waiting for Resume
+        if button == "stop":
+            stopped, paused, self._dismissed, self._settling = True, False, False, running
+        elif button == "pause" and not stopped:
+            paused, self._settling = True, running
+        elif button == "resume":
+            paused, self._settling = False, False
+        elif button == "dismiss" and stopped:
+            self._dismissed = True
+        else:
+            return False
+        self._set_control(stopped, paused)
+        self._show_soon()
+        return True
 
     async def call(self, method: str, params: dict | None = None, timeout: float = 30) -> dict:
         try:
@@ -1137,13 +1364,14 @@ class Browser:
         if self.stopped:
             if self._settling:
                 return "stopping", "Stopping after this step\u2026"
-            return ("off" if self._dismissed else "stopped"), "Tell Claude what to do next in the Claude app."
+            told = self._say("Tell Claude what to do next in the Claude app.")
+            return ("off" if self._dismissed else "stopped"), told
         if self.paused:
             if self._settling:
                 return "pausing", "Pausing after this step\u2026"
-            return "paused", "Claude waits until you resume."
+            return "paused", self._say("Claude waits until you resume.")
         if self._waiting:
-            return "waiting", "If Claude asked you something, answer in the Claude app."
+            return "waiting", self._say("If Claude asked you something, answer in the Claude app.")
         return "on", self._action or "Using this tab"
 
     async def _show(self) -> None:
@@ -1275,19 +1503,7 @@ class Browser:
         data = unwrap(params["data"])
         if not (isinstance(data, list) and len(data) == 2) or self._own(*data):
             return
-        button = data[0]
-        running = self._busy > self._holding  # a step is being done, not waiting for Resume
-        if button == "stop":
-            self.stopped, self.paused, self._dismissed, self._settling = True, False, False, running
-        elif button == "pause" and not self.stopped:
-            self.paused, self._settling = True, running
-        elif button == "resume":
-            self.paused, self._settling = False, False
-        elif button == "dismiss" and self.stopped:
-            self._dismissed = True
-        else:
-            return
-        self._show_soon()
+        self.press_button(data[0])
 
     def _on_load(self, params: dict) -> None:
         """A page that loads in Claude's tab, say after the user clicked a link, gets the badge back."""
@@ -1332,7 +1548,9 @@ class Browser:
         return picked
 
     def _on_created(self, params: dict) -> None:
-        if params.get("parent") is None:
+        if params.get("parent") is not None:
+            self._parents[params["context"]] = params["parent"]
+        else:
             self._pages[params["context"]] = params.get("url") or ""
             # A tab an action's tab opens is guarded from its first request: this handler runs before that
             # request's event, and during an input action the guard holds every tab. Without originalOpener
@@ -1340,6 +1558,8 @@ class Browser:
             opener = params.get("originalOpener", _NO_OPENER_INFO)
             if self._guard_every_tab and (opener in self._guarded or opener is _NO_OPENER_INFO):
                 self._guarded.add(params["context"])
+            if self.gate and (opener in self.gate.tabs or params["context"] in self._guarded):
+                self.gate.tabs.add(params["context"])
 
     def _on_request(self, params: dict) -> None:
         """Record a tab's request if its page is allowlisted. A page load counts for the page it loads."""
@@ -1525,8 +1745,15 @@ class Browser:
         its requests, and lets them through if its tab's page isn't allowlisted. Any other goes on.
         """
         req = params["request"]
-        if self._guard_stops(params) if stop is None else stop:
+        stopping = self._guard_stops(params) if stop is None else stop
+        if stopping:
             self._stop_navigation(params["context"], req["url"])
+        elif held := await self._gate_holds(params):
+            self.gate.stop(card("send", req.get("method", ""), req["url"], *held))
+            if params.get("navigation") and (fut := self._gate_navs.get(params["context"])) and not fut.done():
+                fut.set_result(None)  # that page won't load: the action needn't wait for it
+            stopping = True
+        if stopping:
             try:
                 await self.call("network.failRequest", {"request": req["request"]})
             except (BrowserError, BiDiError):
@@ -1542,6 +1769,82 @@ class Browser:
         except (BrowserError, BiDiError):
             with suppress(BrowserError, BiDiError):  # if this fails too, the session is gone, which releases it
                 await self.call("network.continueRequest", {"request": req["request"]})
+
+    async def _gate_holds(self, params: dict) -> tuple[str, str | None] | None:
+        """Why the effect gate stops a request of the agent's tabs, with its body; None lets it go.
+
+        Never while the user has zenpilot paused: then the tab is theirs.
+        """
+        gate = self.gate
+        if not gate or self.paused or not gate.in_window():
+            return None
+        top, req = await self._top_of(params.get("context")), params["request"]
+        method, body = req.get("method", "GET"), None
+        # A frame Zen can't place may be in the agent's tab: what it sends is held.
+        unplaced = top is None and bool(gate.tabs) and method.upper() not in ("GET", "HEAD", "OPTIONS")
+        if not (unplaced or top in gate.tabs or top in self._guarded):
+            return None
+        if method.upper() not in ("GET", "HEAD") and self._bodies:
+            with suppress(BrowserError, BiDiError, KeyError):
+                data = (
+                    await self.call(
+                        "network.getData",
+                        {"dataType": "request", "collector": self._bodies, "request": req["request"]},
+                        timeout=5,
+                    )
+                )["bytes"]
+                raw = base64.b64decode(data["value"]) if data.get("type") == "base64" else data["value"].encode()
+                body = raw.decode("utf-8", "replace")
+        if unplaced:
+            return "it comes from a frame zenpilot couldn't place in a tab", body
+        initiator = req.get("initiatorType") or req.get("destination") or ""
+        page = self._pages.get(top, "")
+        reason = gate.reason(method, req["url"], page, bool(params.get("navigation")), body, initiator)
+        return (reason, body) if reason else None
+
+    async def _top_of(self, context: str | None) -> str | None:
+        """The tab a context is in: itself, or the tab of a frame at any depth. None if Zen can't say."""
+        for _ in range(FRAME_DEPTH):
+            if context in self._pages:
+                return context
+            if (parent := self._parents.get(context)) is None:  # a frame from before this session
+                try:
+                    reply = await self.call("browsingContext.getTree", {"root": context, "maxDepth": 0}, timeout=5)
+                    parent = reply["contexts"][0].get("parent")
+                except (BrowserError, BiDiError, KeyError, IndexError, TypeError):
+                    return None
+                if parent is None:  # a tab no event named yet
+                    return context
+                self._parents[context] = parent
+            context = parent
+        return None
+
+    async def gate_tabs(self) -> None:
+        """Hold the requests of the tabs the effect gate covers, and only theirs, until it's off.
+
+        Called at each call, as the agent's tabs change. Never raises: without its intercept the gate still
+        sees requests while an action's navigation guard holds them.
+        """
+        want = frozenset(c for c in (self.gate.tabs if self.gate else ()) if c in self._tab_ids)
+        if not self.connected or want == self._gate_on:
+            return
+        old, self._gate_on = set(self._gate_ids), want
+        try:
+            if want:
+                if self._bodies is None:
+                    with suppress(BiDiError):  # an older Zen: cards show what zenpilot typed instead of the body
+                        reply = await self.call(
+                            "network.addDataCollector", {"dataTypes": ["request"], "maxEncodedDataSize": 100_000}
+                        )
+                        self._bodies = reply["collector"]
+                params = {"phases": ["beforeRequestSent"], "contexts": sorted(want)}
+                self._gate_ids.add((await self.call("network.addIntercept", params))["intercept"])
+        except (BrowserError, BiDiError):
+            self._gate_on = frozenset()
+        for intercept in old:
+            with suppress(BrowserError, BiDiError):
+                await self.call("network.removeIntercept", {"intercept": intercept})
+            self._gate_ids.discard(intercept)
 
     def _tab_dialogs(self, top: str) -> list[str]:
         """Contexts with a dialog open in the tab: itself, or a frame read_page read (Zen names the frame)."""
@@ -1679,6 +1982,10 @@ class Browser:
         for t, state in zip(tabs, states, strict=True):
             t["title"] = state[0] or ""
         max(zip(tabs, states, strict=True), key=lambda ts: rank(*ts))[0]["active"] = True
+
+    def last_url(self) -> str:
+        """The URL of the page in the tab zenpilot used last, as last seen, or ""."""
+        return next((self._pages.get(self._contexts[t], "") for t in reversed(self._used) if t in self._contexts), "")
 
     async def tab(self, tab_id: str | None) -> dict:
         """A tab by id, or with None the default: the tab zenpilot used last, else the user's."""
@@ -2302,6 +2609,18 @@ class Browser:
         """
         top = self.top_context(ref)
         before = await self.url_of(top) if moves else ""
+        gate = self.gate
+        if gate:  # what this action sends, in the next WINDOW_SECONDS too, goes through the effect gate
+            gate.tabs.add(top)
+            await self.gate_tabs()
+            gate.acting = True
+        try:
+            return await self._settle_guarded(ref, action, top, before, moves)
+        finally:
+            if gate:
+                gate.acting, gate.acted = False, time.monotonic()
+
+    async def _settle_guarded(self, ref: Ref, action, top: str, before: str, moves: bool) -> str:
         # While the action runs, a navigation it starts, and a tab it opens, are held until checked.
         async with self._guarding(top, every_tab=True):
             stopped = self._expect_stop(top)
@@ -2313,19 +2632,20 @@ class Browser:
                 "browsingContext.downloadWillBegin", lambda p: self._in_tab(p.get("context"), top)
             )
             moved = [self._bidi.expect(m, lambda p: p.get("context") == top) for m in MOVE_EVENTS]
+            gated = self._gate_navs[top] = asyncio.get_running_loop().create_future()
             try:
                 await action()
                 await asyncio.wait({started, created, began, stopped}, timeout=0.4)
                 notes = []
                 if started.done() and not started.exception() and not stopped.done():
-                    await asyncio.wait({loaded, began, stopped}, timeout=15, return_when=asyncio.FIRST_COMPLETED)
+                    await asyncio.wait({loaded, began, stopped, gated}, timeout=15, return_when=asyncio.FIRST_COMPLETED)
                 if stopped.done():  # the navigation's first request, or a redirect, went to a site that isn't allowed
                     notes.append(self._stopped_note(stopped.result()))
                 elif started.done() and not started.exception():
                     if loaded.done() and not loaded.exception():
                         notes.append(f"Page navigated to {await self.url_of(top)}")
                         landed.set({"id": ref.tab, "context": top})
-                    elif not began.done():
+                    elif not began.done() and not gated.done():  # gated: approval redoes the action
                         notes.append("A navigation started and is still loading")
                 elif moves and not began.done() and await self._moved(top, before, moved):
                     # Like a load: the outline then shows the page it went to, not the old one's changes.
@@ -2350,7 +2670,8 @@ class Browser:
                     notes.append(downloads)
                 return ". ".join(notes)
             finally:
-                for fut in (started, loaded, created, began, stopped, *moved):
+                self._gate_navs.pop(top, None)
+                for fut in (started, loaded, created, began, stopped, gated, *moved):
                     fut.cancel()
 
     async def _moved(self, top: str, before: str, events: list[asyncio.Future]) -> bool:

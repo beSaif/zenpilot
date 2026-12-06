@@ -21,6 +21,19 @@ def state_dir(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def native_hosts(tmp_path, monkeypatch):
+    """Native messaging manifests and the .pkg helper's folder in temp folders, never the user's."""
+    from zenpilot import host, keychain, updater
+
+    monkeypatch.setattr(host, "manifest_dir", lambda: tmp_path / "NativeMessagingHosts")
+    monkeypatch.setattr(updater, "BUNDLE", tmp_path / "helper")
+    # Keys go to the 0600 file in the temp STATE_DIR, never the login keychain or Secret Service.
+    monkeypatch.setattr(keychain, "MAC", False)
+    monkeypatch.setattr(keychain, "_secret_tool", lambda: None)
+    return tmp_path / "NativeMessagingHosts"
+
+
+@pytest.fixture(autouse=True)
 def no_navigation_guard(request, monkeypatch):
     """Most tests fake only the BiDi calls they're about, so the navigation guard's intercepts are left out.
 
