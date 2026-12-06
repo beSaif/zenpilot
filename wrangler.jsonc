@@ -2,5 +2,7 @@
   "name": "zenpilot-site",
   "compatibility_date": "2026-11-01",
   "assets": { "directory": "./site" },
-  "routes": [{ "pattern": "zenpilot.codesaif.dev", "custom_domain": true }]
+  "routes": [{ "pattern": "zenpilot.codesaif.dev", "custom_domain": true }],
+  // Cloudflare's build of a branch other than main runs `wrangler preview`, which needs this.
+  "previews": {}
 }
