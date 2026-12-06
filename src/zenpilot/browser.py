@@ -33,7 +33,7 @@ from .tree import (
     text_matches,
     unwrap,
 )
-from .zen import check_listener
+from .zen import check_listener, frontmost
 
 # BiDi errors that mean "this node or frame no longer exists".
 STALE_ERRORS = {"no such node", "no such element", "stale element reference", "detached shadow root", "no such frame"}
@@ -846,6 +846,7 @@ class Browser:
     def __init__(self):
         self._bidi: BiDi | None = None
         self._lock = asyncio.Lock()
+        self._zen_pid: int | None = None  # on macOS, to tell whether Zen is in front
         self._next_tab = 1  # never reset (and shared through the state file), so old tab ids can't alias new tabs
         self._tab_ids: dict[str, str] = {}  # context -> "t1"
         self._contexts: dict[str, str] = {}  # "t1" -> context
@@ -903,7 +904,8 @@ class Browser:
         async with self._lock:
             if self._bidi and self._bidi.connected:
                 return
-            await asyncio.to_thread(check_listener, port)  # nothing is sent to a process that isn't the user's Zen
+            # Nothing is sent to a process that isn't the user's Zen.
+            self._zen_pid = await asyncio.to_thread(check_listener, port)
             self._new_session(port)
             bidi = BiDi(f"ws://127.0.0.1:{port}/session")
             try:
@@ -1709,8 +1711,11 @@ class Browser:
         await self.activate({"id": tab, "context": context})
         return tab
 
-    async def activate(self, tab: dict) -> None:
+    async def activate(self, tab: dict, front: bool = False) -> None:
+        """Make tab the default, and select it in Zen if Zen is in front or `front` asks to bring it there."""
         self.use(tab["id"])
+        if not (front or frontmost(self._zen_pid)):
+            return  # Firefox focuses the window to select a tab, which on macOS raises Zen over the user's app
         # Selects the tab at once, but the reply waits on window focus and visibility changes
         # that a covered window never delivers, so nothing waits for it. Errors are dropped too.
         sent = asyncio.ensure_future(self.call("browsingContext.activate", {"context": tab["context"]}, timeout=10))

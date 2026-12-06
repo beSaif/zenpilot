@@ -174,7 +174,9 @@ def setup(args) -> int:
     existed = zen.profile_path(name) is not None
     path = zen.resolve(name)  # creates only the dedicated profile, so a typo can't make a new one
     print(f"✓ Zen profile '{name}'" + ("" if existed else " created"))
-    added = zen.ensure_prefs(path, [zen.SAFE_PREF, zen.WELCOME_PREF, zen.DIALOG_PREF, *_prefs(cfg)])
+    added = zen.ensure_prefs(
+        path, [zen.SAFE_PREF, zen.WELCOME_PREF, zen.DIALOG_PREF, *zen.BACKGROUND_PREFS, *_prefs(cfg)]
+    )
     done = "Prepared the profile" if added else "The profile is already prepared"
     print(f"✓ {done} for Claude (kept Zen's protections on, skipped the welcome screen)")
     if name != cfg.profile:
@@ -574,9 +576,10 @@ def uninstall(args) -> int:
             (f"zenpilot's prefs from user.js in the Zen profile '{cfg.profile}'", lambda: zen.remove_prefs(path))
         )
         # user.js only sets prefs at startup; Zen keeps the values in prefs.js after that.
-        reset = [k for k in (zen.DIALOG_PREF[0], zen.UPLOAD_PREF[0]) if k in zen.own_prefs(path)]
+        resettable = [zen.DIALOG_PREF[0], *(k for k, _ in zen.BACKGROUND_PREFS), zen.UPLOAD_PREF[0]]
+        reset = [k for k in resettable if k in zen.own_prefs(path)]
         if reset and cfg.profile != zen.DEFAULT_PROFILE:
-            later.append(f"Zen keeps the values zenpilot set: reset {' and '.join(reset)} in about:config.")
+            later.append(f"Zen keeps the values zenpilot set: reset {', '.join(reset)} in about:config.")
     if deleting:
         what = f"the '{zen.DEFAULT_PROFILE}' Zen profile, with its history and logins, at {dedicated}"
         steps.append((what, lambda: zen.delete_profile(zen.DEFAULT_PROFILE)))

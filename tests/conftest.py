@@ -38,3 +38,13 @@ def no_navigation_guard(request, monkeypatch):
         yield
 
     monkeypatch.setattr(Browser, "_guarding", unguarded)
+
+
+@pytest.fixture(autouse=True)
+def zen_in_front(request, monkeypatch):
+    """Unit tests see Zen as the app in front, whatever app is in front while they run. Integration tests ask."""
+    if request.node.get_closest_marker("integration"):
+        return
+    from zenpilot import browser
+
+    monkeypatch.setattr(browser, "frontmost", lambda pid: True)

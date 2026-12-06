@@ -2631,6 +2631,17 @@ async def test_activating_a_tab_doesnt_wait_for_zens_reply():
     await asyncio.sleep(0.1)
 
 
+async def test_a_tab_isnt_selected_while_another_app_is_in_front(monkeypatch):
+    # Selecting a tab focuses Zen's window, which on macOS brings Zen in front of the user's app.
+    monkeypatch.setattr(browser_module, "frontmost", lambda pid: False)
+    b = TabsBrowser([ctx("a", "https://x.com/"), ctx("b", "https://y.com/")], user="a")
+    await b.activate(await b.tab("t2"))
+    assert b.user == "a" and b.default(["t1", "t2"]) == "t2"  # still where calls without tab_id go
+    await b.activate(await b.tab("t2"), front=True)  # the captcha handoff, which needs the user
+    await asyncio.sleep(0)
+    assert b.user == "b"
+
+
 async def test_captcha_finds_a_turnstile_in_the_frame_tree_unless_it_is_solved():
     b = Browser()
     seen = {"value": ""}

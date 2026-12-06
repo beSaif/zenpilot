@@ -32,7 +32,7 @@ if zen.port_open(PORT) and not zen.holder(profile):
         "Stop it and retry, or pick another ZENPILOT_TEST_PORT."
     )
 # Prepared the way `zenpilot setup` does it.
-zen.ensure_prefs(profile, [zen.SAFE_PREF, zen.WELCOME_PREF, zen.DIALOG_PREF, zen.UPLOAD_PREF])
+zen.ensure_prefs(profile, [zen.SAFE_PREF, zen.WELCOME_PREF, zen.DIALOG_PREF, *zen.BACKGROUND_PREFS, zen.UPLOAD_PREF])
 
 # A Zen that was already up stays up; only the one started here is closed.
 started = zen.launch(NAME, PORT, prefs=[zen.UPLOAD_PREF])
