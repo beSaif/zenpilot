@@ -135,7 +135,7 @@ def mac(monkeypatch):
 def test_mac_trusts_the_users_zen(mac):
     lsof, calls = mac
     lsof("p812\nczen\n")
-    check_listener(PORT)
+    assert check_listener(PORT) == 812  # for telling whether this Zen is in front
     assert ["-u", "501"] == calls[0][3:5] and f"-iTCP:{PORT}" in calls[0] and "-sTCP:LISTEN" in calls[0]
 
 

@@ -312,7 +312,7 @@ async def _captcha(context: str, notify: bool) -> bool | None:
                 return None
         _captcha_at = context
         if tab := next((t for t in await browser.tabs(probe=False) if t["context"] == context), None):
-            await browser.activate(tab)
+            await browser.activate(tab, front=True)  # the user has to solve it
         if notify:
             await anyio.to_thread.run_sync(dialogs.notify, CAPTCHA_NOTE)
     await browser.mark(context)

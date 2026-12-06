@@ -54,6 +54,15 @@ UPLOAD_PREF = ("dom.file.createInChild", "true")
 # after a "Delete this?" confirm) gets a "Don't allow this site to prompt you again" checkbox,
 # and BiDi can neither see nor answer that kind, so the page stays stuck until the user does.
 DIALOG_PREF = ("dom.successive_dialog_time_limit", "0")
+# Claude's tab stays in the background while the user is in another app, since selecting it would bring
+# Zen to the front. Firefox runs a background tab's timers at most once a second, and its rendering
+# (scroll events, IntersectionObserver, requestAnimationFrame) slower the longer it's hidden, which
+# breaks pages that poll, debounce or load as they scroll. These give it foreground timers and 60 fps.
+BACKGROUND_PREFS = [
+    ("dom.min_background_timeout_value", "4"),
+    ("dom.min_background_timeout_value_without_budget_throttling", "4"),
+    ("layout.throttled_frame_rate", "60"),
+]
 
 _PREF_RE = re.compile(r'^\s*user_pref\(\s*"([^"]+)"\s*,\s*(.+?)\s*\)\s*;', re.M)
 _PREF_LINE = re.compile(r'^\s*user_pref\(\s*"([^"]+)"\s*,\s*(.+?)\s*\)\s*;\s*$')
@@ -61,7 +70,7 @@ _PREF_LINE = re.compile(r'^\s*user_pref\(\s*"([^"]+)"\s*,\s*(.+?)\s*\)\s*;\s*$')
 BLOCK_BEGIN = "// zenpilot begin"
 BLOCK_END = "// zenpilot end"
 # Every pref zenpilot has written, to recognise the unmarked "// zenpilot" blocks older versions appended.
-OWN_PREFS = {SAFE_PREF[0], WELCOME_PREF[0], UPLOAD_PREF[0], DIALOG_PREF[0]}
+OWN_PREFS = {SAFE_PREF[0], WELCOME_PREF[0], UPLOAD_PREF[0], DIALOG_PREF[0], *(k for k, _ in BACKGROUND_PREFS)}
 
 
 class ZenError(Exception):
@@ -331,6 +340,16 @@ def is_safe(profile: Path) -> bool:
     return prefs(profile).get(SAFE_PREF[0]) == SAFE_PREF[1]
 
 
+def frontmost(pid: int | None) -> bool:
+    """Whether Zen process pid is the app in front. True off macOS, or without a pid: there's no cheap check."""
+    if not MAC or pid is None:
+        return True
+    front = subprocess.run(["lsappinfo", "front"], capture_output=True, text=True).stdout.strip()
+    info = subprocess.run(["lsappinfo", "info", "-only", "pid", front], capture_output=True, text=True).stdout
+    found = re.search(r'"?pid"?\s*=\s*(\d+)', info)
+    return bool(found) and int(found[1]) == pid
+
+
 def port_open(port: int) -> bool:
     with socket.socket() as s:
         s.settimeout(0.5)
@@ -392,18 +411,22 @@ def _mac_browser_holding(port: int) -> int | None:
     return None
 
 
-def check_listener(port: int, proc: Path = Path("/proc")) -> None:
-    """Raise ZenError unless what listens on 127.0.0.1:port is a Zen (or Firefox) run by this user."""
+def check_listener(port: int, proc: Path = Path("/proc")) -> int | None:
+    """Raise ZenError unless what listens on 127.0.0.1:port is a Zen (or Firefox) run by this user.
+
+    Returns its pid on macOS.
+    """
     if os.environ.get(TRUST_PORT, "").strip() == "1" or not port_open(port):
-        return  # nothing listening: connecting fails with its own message
+        return None  # nothing listening: connecting fails with its own message
     hint = (
         f"zenpilot won't connect: it would send pages and typed text to it. Find it with `lsof -i :{port}`, "
         "quit it or pick another port (`zenpilot config set port <n>`), then restart Zen with `zenpilot launch`."
     )
     try:
         if MAC:
-            if _mac_browser_holding(port) is None:
+            if (pid := _mac_browser_holding(port)) is None:
                 raise ZenError(f"Port {port} is held by a process that isn't Zen, or isn't yours. {hint}")
+            return pid
         elif sys.platform.startswith("linux"):
             listeners = _linux_listeners(port, proc)
             if any(uid != os.getuid() for uid in listeners.values()):
@@ -411,6 +434,7 @@ def check_listener(port: int, proc: Path = Path("/proc")) -> None:
             if not listeners or _linux_browser_holding(set(listeners), proc) is None:
                 raise ZenError(f"Port {port} is held by a process that isn't Zen. {hint}")
         # Other systems: zenpilot doesn't run Zen there, so there's nothing to check against.
+        return None
     except (OSError, ValueError, subprocess.SubprocessError) as e:
         raise ZenError(
             f"zenpilot couldn't check which process holds port {port} ({e}). If it's your Zen, "
@@ -458,7 +482,8 @@ def quit_zen(pid: int, profile: Path, timeout: float = 30) -> None:
 def _start(cmd: list[str], name: str, port: int) -> None:
     args = ["-P", name, "--remote-debugging-port", str(port)]
     if MAC:
-        subprocess.run(["open", "-na", str(ZEN_APP), "--args", *args], check=True)
+        # -g: behind the app the user is in, as Claude may start Zen mid-task.
+        subprocess.run(["open", "-gna", str(ZEN_APP), "--args", *args], check=True)
     else:  # detached, so Zen outlives the MCP server
         subprocess.Popen(
             [*cmd, *args],
@@ -485,7 +510,7 @@ def launch(
         return False
     path = resolve(name)
     # Before Zen reads user.js, or remote debugging weakens it.
-    ensure_prefs(path, [SAFE_PREF, DIALOG_PREF, *(prefs or [])])
+    ensure_prefs(path, [SAFE_PREF, DIALOG_PREF, *BACKGROUND_PREFS, *(prefs or [])])
     if pid := holder(path):
         question = (
             f"Restart Zen so Claude can use it?\n\nZen is open on profile \u201c{name}\u201d without remote control. "

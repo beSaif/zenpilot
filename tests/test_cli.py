@@ -174,6 +174,7 @@ def test_launch_reopens_an_open_profile_only_when_confirmed(zen_dir, fake_launch
     with pytest.raises(zen.ZenError, match="open without remote control"):
         zen.launch("zenpilot", 9222, lambda question: False)
     assert fake_launch == [] and zen.is_safe(profile)  # the safety pref is written before anything else
+    assert dict(zen.BACKGROUND_PREFS).items() <= zen.prefs(profile).items()  # Claude's tab works in the background
     questions = []
     assert zen.launch("zenpilot", 9222, lambda q: questions.append(q) or True) is True
     assert fake_launch == [("quit", 123), ("open", "zenpilot")]
@@ -216,6 +217,45 @@ def test_command_finds_zen_on_linux(tmp_path, monkeypatch):
     assert zen.command() == [str(tmp_path / "zen")]
     monkeypatch.setenv("ZENPILOT_ZEN", "flatpak run app.zen_browser.zen")
     assert zen.command() == ["flatpak", "run", "app.zen_browser.zen"]
+
+
+def test_mac_starts_zen_behind_the_app_in_front(monkeypatch):
+    monkeypatch.setattr(zen, "MAC", True)
+    calls = []
+    monkeypatch.setattr(zen.subprocess, "run", lambda cmd, **kw: calls.append(cmd))
+    zen._start([], "zenpilot", 9333)
+    assert calls == [["open", "-gna", str(zen.ZEN_APP), "--args", "-P", "zenpilot", "--remote-debugging-port", "9333"]]
+
+
+@pytest.mark.parametrize(
+    "info, front",
+    [
+        ('"Zen" ASN:0x0-0x1: (in front)\n    pid = 812 type="Foreground"\n', True),
+        ('"pid"=812\n', True),  # lsappinfo's usual output
+        ('"pid"=79402\n', False),  # another Zen, the one the user browses in
+        ('"pid"=8120\n', False),
+        ("", False),
+    ],
+)
+def test_frontmost_asks_macos_whether_zenpilots_zen_is_in_front(monkeypatch, info, front):
+    monkeypatch.setattr(zen, "MAC", True)
+    calls = []
+
+    def run(cmd, **kw):
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, "ASN:0x0-0x1:\n" if cmd == ["lsappinfo", "front"] else info, "")
+
+    monkeypatch.setattr(zen.subprocess, "run", run)
+    assert zen.frontmost(812) is front
+    assert calls[1] == ["lsappinfo", "info", "-only", "pid", "ASN:0x0-0x1:"]
+
+
+def test_frontmost_is_true_without_a_check(monkeypatch):
+    monkeypatch.setattr(zen.subprocess, "run", lambda *a, **kw: pytest.fail("nothing to check"))
+    monkeypatch.setattr(zen, "MAC", False)
+    assert zen.frontmost(812) is True  # Linux
+    monkeypatch.setattr(zen, "MAC", True)
+    assert zen.frontmost(None) is True  # the port check was skipped, so the pid isn't known
 
 
 def test_launch_skips_when_port_is_taken(monkeypatch):

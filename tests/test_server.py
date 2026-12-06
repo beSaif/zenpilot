@@ -93,8 +93,8 @@ class FakeBrowser:
             self.stopped = True  # the user presses Stop while zenpilot waits
         return self.captchas.pop(0) if self.captchas else False
 
-    async def activate(self, tab):
-        self.activated = tab["id"]
+    async def activate(self, tab, front=False):
+        self.activated = tab["id"] + (" in front" if front else "")
 
     async def new_tab(self):
         return "t1"
@@ -1559,7 +1559,7 @@ async def test_a_captcha_waits_for_the_user_then_shows_the_page_after_it(env):
     out = await server.click(ref="r1")
     assert out.startswith("Clicked r1.\n" + server.CAPTCHA_SOLVED)
     assert 'heading "Done"' in out  # the page as it is after the captcha
-    assert b.needs == [server.CAPTCHA_ASK, None] and b.activated == "t1"
+    assert b.needs == [server.CAPTCHA_ASK, None] and b.activated == "t1 in front"
     assert b.notes == [server.CAPTCHA_NOTE]
 
 
