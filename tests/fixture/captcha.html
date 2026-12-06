@@ -1,0 +1,16 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>captcha</title></head>
+<body>
+<!-- What a page has "just in case", which mustn't count: reCAPTCHA's invisible badge and its hidden challenge frame. -->
+<iframe src="/recaptcha/api2/anchor?k=test&amp;size=invisible" width="256" height="60" title="invisible badge"></iframe>
+<div style="visibility: hidden; position: absolute; top: -10000px">
+  <iframe src="/recaptcha/api2/bframe?k=test" width="400" height="580" title="hidden challenge"></iframe>
+</div>
+<!-- Sign in shows a captcha, which the "user" solves five seconds later: it stays, ticked, and its answer is filled in. -->
+<button onclick="box.hidden = false; setTimeout(() => answer.value = 'token', 5000)">Sign in</button>
+<div id="box" hidden>
+  <iframe src="/recaptcha/api2/anchor?k=test" width="304" height="78" title="reCAPTCHA"></iframe>
+  <textarea id="answer" name="g-recaptcha-response" style="display: none"></textarea>
+</div>
+</body>
+</html>

@@ -1434,3 +1434,29 @@ async def test_steps_report_changes_in_a_frame_they_acted_in(site, config):
         )
         assert 'button "frame clicked:true:localhost"' in out, out  # in the frame
         assert "click:true" in out  # and on the page around it
+
+
+async def test_a_captcha_waits_for_the_user_and_hidden_ones_dont(site, config):
+    async with zenpilot(config) as s, fixture_tab(s, f"{site}/captcha.html") as tab:
+        page = await s.ok("navigate", url=f"{site}/captcha.html", tab_id=tab)
+        assert "A captcha" not in page
+        start = time.monotonic()
+        out = await s.ok("click", ref=ref(page, "button", "Sign in"))
+        assert "A captcha came up and the user solved it." in out
+        assert 4.5 < time.monotonic() - start < 15
+
+
+async def test_the_badge_keeps_its_look_on_a_page_that_allows_no_inline_styles(site):
+    from zenpilot.browser import Browser
+
+    b = Browser()
+    try:
+        async with b.session(PORT):
+            tab = await b.tab(await b.new_tab())
+            await b.navigate(tab, f"{site}/strict-csp.html")
+            await b.mark(tab["context"], "Reading the page")
+            look = "() => getComputedStyle(globalThis.zenpilotBadge.pill).position"
+            assert await b._sandboxed(tab["context"], look) == "fixed"  # not a bare box in the page's flow
+            await b.close_tab(tab)
+    finally:
+        await b.close()
