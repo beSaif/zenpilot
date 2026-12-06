@@ -103,6 +103,10 @@ bottom-left corner says what it's doing. Click its text to see the last few step
 meanwhile. Press **Stop** and Claude stops and asks you what to do. If it tries again anyway,
 a popup asks whether to let it continue.
 
+Claude doesn't solve captchas. When one comes up, zenpilot brings its tab forward, the badge
+turns amber and asks you to solve it, and a notification tells you if you're elsewhere. Claude
+carries on as soon as it's gone.
+
 ## Staying safe
 
 - **Allowlist.** Claude only works on sites you've allowed. Add one with

@@ -2629,3 +2629,23 @@ async def test_activating_a_tab_doesnt_wait_for_zens_reply():
     await asyncio.wait_for(b.activate(tab), 0.02)
     assert sent == ["browsingContext.activate"] and b.default(["t1", "t2"]) == "t2"
     await asyncio.sleep(0.1)
+
+
+async def test_captcha_finds_a_turnstile_in_the_frame_tree_unless_it_is_solved():
+    b = Browser()
+    seen = {"value": ""}
+
+    async def sandboxed(context, fn, *args):
+        return seen["value"]
+
+    async def call(method, params=None, timeout=30):
+        turnstile = {"url": "https://challenges.cloudflare.com/cdn-cgi/challenge-platform/h/g/turnstile/f/x"}
+        ad = {"url": "https://shop.com/ad", "children": [turnstile]}
+        return {"contexts": [{"url": "https://shop.com/", "children": [ad]}]}
+
+    b._sandboxed, b.call = sandboxed, call
+    assert await b.captcha("c1") is True  # nothing in the page's sight, but the frame is there
+    seen["value"] = "solved"  # its answer is in the form
+    assert await b.captcha("c1") is False
+    seen["value"] = "shown"
+    assert await b.captcha("c1") is True

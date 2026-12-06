@@ -159,7 +159,9 @@ BADGE_JS = """(state, send, text, steps, linger) => {
     for (const old of document.querySelectorAll("zenpilot-badge")) old.remove();
     const host = document.createElement("zenpilot-badge");
     const root = host.attachShadow({mode: "closed"});
-    root.innerHTML = `<style>
+    // A constructed sheet, not a <style>: pages whose CSP allows no inline styles (Google's) would drop that.
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync(`
       :host { all: initial !important; display: block !important; position: fixed !important;
         z-index: 2147483647 !important; width: 0; height: 0; --accent: 232, 96, 60; }
       :host([hidden]) { display: none !important; }
@@ -214,7 +216,9 @@ BADGE_JS = """(state, send, text, steps, linger) => {
       @keyframes breathe { 50% { opacity: .7; } }
       @keyframes leave { to { opacity: 0; visibility: hidden; } }
       @media (prefers-reduced-motion: reduce) { .glow { animation: none; } }
-    </style><div class="pill" role="region" aria-label="zenpilot">
+    `);
+    root.adoptedStyleSheets = [sheet];
+    root.innerHTML = `<div class="pill" role="region" aria-label="zenpilot">
       <ol class="steps" hidden></ol>
       <div class="row"><div class="info"><div class="head">LOGO<b>zenpilot</b><span class="word"></span></div>
         <button type="button" class="text"></button></div>
@@ -276,8 +280,36 @@ BADGE_JS = """(state, send, text, steps, linger) => {
     "LOGO", (files("zenpilot") / "logo.svg").read_text().strip().replace("<svg ", '<svg aria-hidden="true" ', 1)
 )
 
+# Whether the page shows a captcha the user has to solve: "shown", "solved", or "" for no sign of one.
+# Shown is a challenge page (Cloudflare's, Amazon's, PerimeterX's) or a captcha frame the user can see.
+# reCAPTCHA's invisible badge and the challenge frames captchas load hidden don't count, so a page that
+# only has a captcha "just in case" doesn't. Matched on the path too: reCAPTCHA is also on recaptcha.net.
+CAPTCHA_JS = r"""() => {
+  const pages = '#challenge-form, #challenge-stage, #px-captcha, form[action*="validateCaptcha"]';
+  if (document.querySelector(pages)) return "shown";
+  // A solved widget stays on the page, ticked: its answer goes in a field of the page's form.
+  const answers = '[name="g-recaptcha-response"], [name="h-captcha-response"], [name="cf-turnstile-response"]';
+  if ([...document.querySelectorAll(answers)].some(a => a.value)) return "solved";
+  const src = new RegExp(["/recaptcha/(api2|enterprise)/(anchor|bframe)", "hcaptcha\\.com/",
+    "challenges\\.cloudflare\\.com/", "arkoselabs\\.com/", "funcaptcha\\.com/", "captcha-delivery\\.com/"].join("|"));
+  return [...document.querySelectorAll("iframe")].some(f => {
+    if (!src.test(f.src) || f.src.includes("size=invisible")) return false;
+    const r = f.getBoundingClientRect();  // hidden ones are often parked far above the page
+    return r.width >= 30 && r.height >= 30 && r.bottom + scrollY > 0 && r.right + scrollX > 0 &&
+      f.checkVisibility({visibilityProperty: true, opacityProperty: true});
+  }) ? "shown" : "";
+}"""
+# Turnstile keeps its frame in a closed shadow root, out of the page's sight, so it's found in the frame tree.
+TURNSTILE = "challenges.cloudflare.com/cdn-cgi/challenge-platform/"
+
+
+def _frame_urls(contexts: list[dict]) -> list[str]:
+    return [u for c in contexts for u in [c["url"], *_frame_urls(c.get("children") or [])]]
+
+
 # Where a click on the element lands, as WebDriver aims it: the middle of the visible part of its
 # first box. [x, y] in its frame's viewport, then on the screen (null if Zen doesn't say).
+
 CLICK_POINT_JS = """(el) => {
   const r = el.getClientRects()[0];
   if (!r) return null;
@@ -2216,6 +2248,16 @@ class Browser:
             timeout=3,
         )
         return unwrap(r["result"]) if r.get("type") == "success" else None
+
+    async def captcha(self, context: str) -> bool:
+        """Whether the tab shows a captcha the user has to solve. False when that can't be told."""
+        try:
+            if seen := await self._sandboxed(context, CAPTCHA_JS):
+                return seen == "shown"
+            frames = (await self.call("browsingContext.getTree", {"root": context}))["contexts"][0]["children"]
+            return any(TURNSTILE in url for url in _frame_urls(frames or []))
+        except (BrowserError, BiDiError):
+            return False
 
     async def _click_point(self, ref: Ref) -> list | None:
         """Where a click on the ref lands, or None if that can't be told."""

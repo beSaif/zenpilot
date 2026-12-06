@@ -33,6 +33,7 @@ class FakeBrowser:
         self.wait_result = True
         self.outline = 'heading "Done"\nr2 button "Next"'
         self.refs = Refs()
+        self.captchas: list[bool] = []  # what each captcha check finds, in turn; none left means none
 
     @asynccontextmanager
     async def session(self, port):
@@ -86,6 +87,14 @@ class FakeBrowser:
     async def hold_while_paused(self, seconds):
         self.held = seconds
         return not self.paused
+
+    async def captcha(self, context):
+        if getattr(self, "stop_at_captcha", False) and len(self.captchas) == 1:
+            self.stopped = True  # the user presses Stop while zenpilot waits
+        return self.captchas.pop(0) if self.captchas else False
+
+    async def activate(self, tab):
+        self.activated = tab["id"]
 
     async def new_tab(self):
         return "t1"
@@ -203,6 +212,12 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(server, "_stop_told", False)
     monkeypatch.setattr(server, "_missed", False)
     monkeypatch.setattr(server, "_doing", "")
+    monkeypatch.setattr(server, "_captcha_at", None)
+    monkeypatch.setattr(server, "CAPTCHA_POLL_SECONDS", 0)
+    monkeypatch.setattr(server, "CAPTCHA_GRACE_SECONDS", 0)
+    notes = []
+    monkeypatch.setattr(server.dialogs, "notify", lambda message, subtitle="": notes.append(message))
+    server.browser.notes = notes
     answers = []
     monkeypatch.setattr(server.dialogs, "ask", lambda message, buttons, default, cancel=None: answers.pop(0))
     monkeypatch.setattr(server.dialogs, "available", lambda: True)
@@ -1531,3 +1546,58 @@ async def test_steps_say_when_a_step_closed_its_tab_and_keep_the_report_if_a_che
         server.ToolError, match=r"Zen reported an error \(no such frame\).*\nSteps that ran:\n1\. Clicked"
     ):
         await server.steps(steps=[{"click": "r1"}, {"press_key": "Enter"}])
+
+
+async def test_an_action_without_a_captcha_says_nothing_about_one(env):
+    out = await server.click(ref="r1")
+    assert "captcha" not in out and not getattr(server.browser, "needs", [])
+
+
+async def test_a_captcha_waits_for_the_user_then_shows_the_page_after_it(env):
+    b = server.browser
+    b.captchas = [True, True, False]  # after the click, then still there, then solved
+    out = await server.click(ref="r1")
+    assert out.startswith("Clicked r1.\n" + server.CAPTCHA_SOLVED)
+    assert 'heading "Done"' in out  # the page as it is after the captcha
+    assert b.needs == [server.CAPTCHA_ASK, None] and b.activated == "t1"
+    assert b.notes == [server.CAPTCHA_NOTE]
+
+
+async def test_no_notification_when_popups_are_off(env):
+    config, _ = env
+    config.prompts = False
+    server.browser.captchas = [True, False]
+    assert server.CAPTCHA_SOLVED in await server.click(ref="r1")
+    assert server.browser.notes == []
+
+
+async def test_an_unsolved_captcha_holds_the_next_calls_until_it_is_solved(env, monkeypatch):
+    b = server.browser
+    monkeypatch.setattr(server, "PAUSE_WAIT_SECONDS", 0)  # no time to wait in
+    b.captchas = [True]
+    out = await server.click(ref="r1")  # the click happened, so it isn't an error
+    assert out.endswith(server.CAPTCHA_WAITING) and b.needs == [server.CAPTCHA_ASK]
+    b.captchas = [True]
+    with pytest.raises(server.ToolError, match="hasn't solved it yet"):
+        await server.read_page()
+    await server.list_tabs()  # what doesn't touch the page still works
+    b.captchas = [False]  # solved meanwhile
+    assert 'heading "Done"' in await server.read_page()
+    assert b.needs[-1] is None and server._captcha_at is None
+    assert b.notes == [server.CAPTCHA_NOTE]  # asked once, not on every call
+
+
+async def test_stop_while_waiting_for_a_captcha_stops(env):
+    b = server.browser
+    b.captchas, b.stop_at_captcha = [True, True], True
+    with pytest.raises(server.ToolError, match="pressed Stop"):
+        await server.click(ref="r1")
+    assert b.needs == [server.CAPTCHA_ASK, None] and server._captcha_at is None
+
+
+async def test_a_captcha_that_passes_by_itself_bothers_nobody(env, monkeypatch):
+    monkeypatch.setattr(server, "CAPTCHA_GRACE_SECONDS", 1)
+    b = server.browser
+    b.captchas = [True, False]  # gone a moment later, as a Turnstile that lets the user through
+    out = await server.click(ref="r1")
+    assert "captcha" not in out and not getattr(b, "needs", []) and b.notes == []
