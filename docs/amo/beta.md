@@ -38,7 +38,7 @@ Send after their first session. Each step: "Did you get past it? (yes / with hel
 2. The sidebar's download link for the helper.
 3. Running the .pkg (or the Linux script).
 4. The sidebar finding the helper.
-5. Choosing a profile: your own or a clean zenpilot window. Which did you pick, and why?
+5. The first-run screen: was it clear that zenpilot works in this window, signed in as you?
 6. Restarting Zen through "Zen with zenpilot", and the sidebar coming back.
 7. Choosing a provider and adding a key (or OpenRouter sign-in).
 8. The first task, including the "allow this site?" question.

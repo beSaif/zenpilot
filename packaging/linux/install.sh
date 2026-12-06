@@ -1,20 +1,18 @@
 #!/bin/sh
 # The zenpilot sidebar helper on Linux, for this user only: the same pieces as the macOS .pkg (design §9).
 #
-#   packaging/linux/install.sh [--clean-profile] [--source <path or version spec>]
+#   packaging/linux/install.sh [--source <path or version spec>]
 #
 # Installs zenpilot with `uv tool install` (a stable path in uv's bin folder), registers the native host
 # in ~/.mozilla/native-messaging-hosts for Zen, and adds a "Zen with zenpilot" launcher that starts Zen
-# with remote control on the sidebar's port. --clean-profile also prepares a separate 'zenpilot' profile.
+# with remote control on the sidebar's port.
 # Run it again to update.
 set -eu
 SOURCE="zenpilot[chat,claude-code]"  # the sidebar engine needs the chat extras; a --source should name them too
-CLEAN=0
 while [ $# -gt 0 ]; do
   case $1 in
-    --clean-profile) CLEAN=1 ;;
     --source) SOURCE=$2; shift ;;
-    *) echo "usage: $0 [--clean-profile] [--source <path or version spec>]" >&2; exit 2 ;;
+    *) echo "usage: $0 [--source <path or version spec>]" >&2; exit 2 ;;
   esac
   shift
 done
@@ -44,7 +42,4 @@ Categories=Network;WebBrowser;
 EOF
 echo "✓ Added “Zen with zenpilot” to your applications ($APPS/zen-with-zenpilot.desktop)"
 
-if [ "$CLEAN" = 1 ]; then
-  "$BIN" sidebar clean-profile
-fi
 echo "Next: add the zenpilot extension in Zen: https://addons.mozilla.org/firefox/addon/zenpilot/"

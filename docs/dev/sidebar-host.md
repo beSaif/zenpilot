@@ -38,9 +38,9 @@ packaging/linux/install.sh      # uv tool install + host registration + launcher
 ```
 
 The .pkg installs to `~/Library/Application Support/zenpilot` without an admin password, registers the
-host, and puts "Zen with zenpilot" (`zenpilot launch --chat`) in `~/Applications`. Its optional choices
-add that launcher to the Dock and make a clean `zenpilot` profile with the extension
-(`ZENPILOT_XPI` at build time) and the sidebar on the right. Signing and notarization run only when
+host, and puts "Zen with zenpilot" (`zenpilot launch --chat`) in `~/Applications`. Its one optional
+choice adds that launcher to the Dock. It makes no profile of its own: the sidebar always works in the
+profile it's open in. Signing and notarization run only when
 `DEVELOPER_ID_APP`, `DEVELOPER_ID_INSTALLER` and `NOTARY_PROFILE` are set; build.sh says what it skipped.
 
 uv's Python folders are symlinks. build.sh copies with `cp -RL` and stops if the copy isn't a plain

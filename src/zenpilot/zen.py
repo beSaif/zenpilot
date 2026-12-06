@@ -63,10 +63,6 @@ BACKGROUND_PREFS = [
     ("dom.min_background_timeout_value_without_budget_throttling", "4"),
     ("layout.throttled_frame_rate", "60"),
 ]
-# Only in the clean profile the .pkg can make for the sidebar: the sidebar on the right, and the
-# extension copied into the profile enabled (15, the default, leaves add-ons from every scope off).
-SIDEBAR_RIGHT_PREF = ("sidebar.position_start", "false")
-SIDELOAD_PREF = ("extensions.autoDisableScopes", "14")
 
 _PREF_RE = re.compile(r'^\s*user_pref\(\s*"([^"]+)"\s*,\s*(.+?)\s*\)\s*;', re.M)
 _PREF_LINE = re.compile(r'^\s*user_pref\(\s*"([^"]+)"\s*,\s*(.+?)\s*\)\s*;\s*$')

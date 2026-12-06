@@ -49,7 +49,8 @@ Or, with uv: `uv tool install zenpilot && zenpilot setup`. Needs Zen on `PATH` a
 ### Test it
 
 1. Open the sidebar (toolbar button). It finds the helper.
-2. Choose **Use a clean zenpilot window** (a fresh, logged-out profile).
+2. Click **Continue** on the first-run screen. zenpilot works in the window the sidebar is in,
+   so a fresh Zen profile keeps the test away from your own accounts.
 3. Provider: **Anthropic**. Paste this test key: `<CAPPED TEST KEY>`.
    It has a hard spend limit of `<$5>` on the provider side, and the sidebar's own per-task cap
    is $1. It will be revoked after review.

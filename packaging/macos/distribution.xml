@@ -6,7 +6,6 @@
   <choices-outline>
     <line choice="helper"/>
     <line choice="dock"/>
-    <line choice="profile"/>
   </choices-outline>
   <choice id="helper" title="zenpilot helper" enabled="false" selected="true"
           description="Connects the zenpilot sidebar in Zen to AI providers. Installs only for you.">
@@ -16,11 +15,6 @@
           description="Starts Zen with remote control on, which the sidebar needs to act in pages.">
     <pkg-ref id="@ID@.dock"/>
   </choice>
-  <choice id="profile" title="A clean zenpilot profile" start_selected="false"
-          description="A separate Zen profile, logged out of everything, with the sidebar extension in it.">
-    <pkg-ref id="@ID@.profile"/>
-  </choice>
   <pkg-ref id="@ID@" version="@VERSION@">helper.pkg</pkg-ref>
   <pkg-ref id="@ID@.dock" version="@VERSION@">dock.pkg</pkg-ref>
-  <pkg-ref id="@ID@.profile" version="@VERSION@">profile.pkg</pkg-ref>
 </installer-gui-script>

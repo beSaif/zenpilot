@@ -161,8 +161,8 @@ Unchanged: allowlist, read-only, upload dirs, mocking gate, audit log, untrusted
 - People install from AMO into the profile they browse in, so by default `[chat] profile` is that
   profile, detected by the host. First run explains: zenpilot will act in this logged-in profile;
   Zen must run with remote control (some sites treat that as automation); Zen restarts once.
-  Alternative: **Use a clean zenpilot window** (the `zenpilot` profile, extension preinstalled by
-  the installer; `extensions.autoDisableScopes` adjusted in that profile only).
+  The chat always works in the window the sidebar is in. A "clean zenpilot window" (a separate
+  profile) was built and removed on 2026-12-06: it sent the work to another window.
 - Remote control needs Zen started with `--remote-debugging-port` (spike 0c: Firefox's runtime
   start, `RemoteControlServers.start()`, exists in Zen 1.25 but nothing calls it yet; watch for it), so a normal Dock launch, a link opened from another app or a
   Spotlight launch comes up without it. Decided fallback, if no pref exists: The installer adds a **"Zen with zenpilot"** launcher

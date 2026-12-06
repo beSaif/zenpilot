@@ -273,37 +273,12 @@ def _extension_profiles() -> list[str]:
     return found
 
 
-def bundled_xpi() -> Path | None:
-    """The extension the .pkg ships for the clean profile, if this build has it."""
-    xpi = Path(sys.prefix).parent / "extension" / "zenpilot.xpi"
-    return xpi if xpi.is_file() else None
-
-
-def clean_profile(xpi: Path | None) -> str:
-    """Prepare the 'zenpilot' profile for the sidebar: the extension preinstalled, the sidebar on the right."""
-    existed = zen.profile_path(zen.DEFAULT_PROFILE) is not None
-    path = zen.resolve(zen.DEFAULT_PROFILE)
-    prefs = [zen.SAFE_PREF, zen.WELCOME_PREF, zen.DIALOG_PREF, zen.SIDEBAR_RIGHT_PREF]
-    if xpi:
-        (path / "extensions").mkdir(exist_ok=True)
-        shutil.copyfile(xpi, path / "extensions" / f"{host.EXTENSION_ID}.xpi")
-        prefs.append(zen.SIDELOAD_PREF)  # in this profile only: Zen would leave a sideloaded add-on off
-    zen.ensure_prefs(path, prefs)
-    what = f"✓ Zen profile '{zen.DEFAULT_PROFILE}' " + ("prepared" if existed else "created") + " for the sidebar"
-    if not xpi:
-        what += f"\n  Add the extension in that profile: {AMO_URL}"
-    return what
-
-
 def sidebar(args) -> int:
-    """`zenpilot sidebar register|unregister|clean-profile`."""
+    """`zenpilot sidebar register|unregister`."""
     if args.action == "register":
         print(line := register_host())
         return 1 if line.startswith("✗") else 0
-    if args.action == "unregister":
-        print("✓ Unregistered the sidebar helper" if host.unregister() else "· The sidebar helper wasn't registered")
-        return 0
-    print(clean_profile(Path(args.xpi).expanduser() if args.xpi else bundled_xpi()))
+    print("✓ Unregistered the sidebar helper" if host.unregister() else "· The sidebar helper wasn't registered")
     return 0
 
 
@@ -1106,8 +1081,6 @@ def main() -> None:
     actions = p.add_subparsers(dest="action", metavar="action", required=True)
     actions.add_parser("register", help="let Zen start zenpilot's helper for the extension")
     actions.add_parser("unregister", help="take that registration out again")
-    q = actions.add_parser("clean-profile", help="prepare the 'zenpilot' profile with the extension in it")
-    q.add_argument("--xpi", help="the extension file to preinstall (default: the one the .pkg ships)")
     p = sub.add_parser("host")  # what Zen runs through the manifest; zenpilot-host does the same
     p.add_argument("zen_args", nargs="*", help=argparse.SUPPRESS)
     p = sub.add_parser("chat-engine")  # started by the host

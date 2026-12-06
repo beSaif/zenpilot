@@ -62,7 +62,6 @@ The key can come from the keychain instead of your shell history:
   DEVELOPER_ID_APP="Developer ID Application: <name> (<team id>)" \
   DEVELOPER_ID_INSTALLER="Developer ID Installer: <name> (<team id>)" \
   NOTARY_PROFILE=zenpilot-notary \
-  ZENPILOT_XPI=path/to/amo-signed.xpi \
   packaging/macos/build.sh
   ```
 

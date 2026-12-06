@@ -490,19 +490,6 @@ def test_doctor_warns_about_two_installs(tmp_path, monkeypatch, config):
     assert checks[0][1:3] == ("Installs", "warning")
 
 
-def test_clean_profile_preinstalls_the_extension(tmp_path, monkeypatch):
-    profile = tmp_path / "Profiles/abc.zenpilot"
-    profile.mkdir(parents=True)
-    monkeypatch.setattr(zen, "_profiles", lambda: {"zenpilot": profile})
-    xpi = tmp_path / "zenpilot.xpi"
-    xpi.write_bytes(b"PK")
-    assert cli.clean_profile(xpi) == "✓ Zen profile 'zenpilot' prepared for the sidebar"
-    assert (profile / "extensions/sidebar@zenpilot.codesaif.dev.xpi").read_bytes() == b"PK"
-    prefs = zen.prefs(profile)
-    assert prefs["extensions.autoDisableScopes"] == "14" and prefs["sidebar.position_start"] == "false"
-    assert zen.is_safe(profile)
-
-
 def test_default_profile(tmp_path, monkeypatch):
     (tmp_path / "profiles.ini").write_text(
         "[Profile0]\nName=zenpilot\nIsRelative=1\nPath=Profiles/a\n\n"

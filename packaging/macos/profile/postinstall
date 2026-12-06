@@ -1,6 +1,0 @@
-#!/bin/sh
-# The "Clean zenpilot profile" choice: the 'zenpilot' Zen profile with the extension preinstalled and the
-# sidebar on the right, for people who'd rather not let zenpilot act in the profile they browse in.
-set -u
-"$HOME/Library/Application Support/zenpilot/bin/zenpilot" sidebar clean-profile || echo "zenpilot: couldn't prepare the profile"
-exit 0

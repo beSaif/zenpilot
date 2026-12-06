@@ -8,7 +8,6 @@
 #   DEVELOPER_ID_APP        "Developer ID Application: Name (TEAMID)": signs the bundled binaries and the launcher app
 #   DEVELOPER_ID_INSTALLER  "Developer ID Installer: Name (TEAMID)": signs the .pkg
 #   NOTARY_PROFILE          a `xcrun notarytool store-credentials` profile: notarizes and staples the signed .pkg
-#   ZENPILOT_XPI            the AMO-signed extension, preinstalled by the "clean zenpilot profile" choice
 #   PYTHON_VERSION          the python-build-standalone version to bundle (default 3.14)
 set -eu
 cd "$(dirname "$0")/../.."
@@ -52,12 +51,6 @@ case $0 in /*) self=$0 ;; *) self=$PWD/$0 ;; esac
 exec "${self%/bin/*}/python/bin/python3" -I -c 'from zenpilot.host import main; main()' "$@"
 EOF
 chmod 755 "$STAGE/bin/zenpilot" "$STAGE/bin/zenpilot-host"
-
-if [ -n "${ZENPILOT_XPI:-}" ]; then
-  mkdir -p "$STAGE/extension" && cp "$ZENPILOT_XPI" "$STAGE/extension/zenpilot.xpi"
-else
-  echo "· ZENPILOT_XPI not set: the clean-profile choice will point to addons.mozilla.org instead"
-fi
 
 # "Zen with zenpilot": starts Zen with remote control on the sidebar chat's port. Offered as a Dock icon.
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
@@ -113,7 +106,6 @@ du -sh "$STAGE" | sed 's/^/bundle size: /'
 pkgbuild --quiet --root "$OUT/stage" --identifier "$ID" --version "$VERSION" \
   --install-location "Library/Application Support" --scripts "$HERE/scripts" "$OUT/helper.pkg"
 pkgbuild --quiet --nopayload --identifier "$ID.dock" --version "$VERSION" --scripts "$HERE/dock" "$OUT/dock.pkg"
-pkgbuild --quiet --nopayload --identifier "$ID.profile" --version "$VERSION" --scripts "$HERE/profile" "$OUT/profile.pkg"
 sed "s/@ID@/$ID/g; s/@VERSION@/$VERSION/g" "$HERE/distribution.xml" > "$OUT/distribution.xml"
 PKG=$OUT/zenpilot-helper-$VERSION.pkg
 if [ -n "${DEVELOPER_ID_INSTALLER:-}" ]; then
