@@ -90,7 +90,7 @@ class Engine:
         try:
             cfg = load_config()
         except (OSError, ValueError):
-            return self.settings.get("profile") or self.detected, config.CHAT_PORT
+            return self.detected, config.CHAT_PORT
         return config.zen(self.settings, cfg, self.detected)
 
     def store(self) -> Store:
@@ -236,8 +236,10 @@ class Engine:
             if self.running:
                 return error("busy", "A task is running; restart Zen when it's done.")
             profile, port = self.zen()
+            if not profile:  # never guess: a guess opens some other window
+                return error("internal", "Couldn't tell which Zen profile the sidebar is in. Run `zenpilot launch`.")
             try:
-                await asyncio.to_thread(launch, profile or "zenpilot", port, lambda q: True)
+                await asyncio.to_thread(launch, profile, port, lambda q: True)
                 ok()
             except ZenError as e:
                 error("internal", str(e))

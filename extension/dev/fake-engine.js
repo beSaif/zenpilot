@@ -17,7 +17,7 @@ class FakeEngine {
     this.speed = 1;
     this.settings = {
       provider: null, model: "claude-sonnet-5-5", base_url: null, spend_cap_usd: 1.0, step_cap: 60,
-      save_chats: true, restart_without_asking: false, profile: "zp-test-ext", use_clean_window: true,
+      save_chats: true, restart_without_asking: false, profile: "zp-test-ext",
     };
     this.hasKey = false;
     this.remote = false;

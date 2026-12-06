@@ -304,20 +304,20 @@ def test_settings_merge_and_drop_unknown_keys():
 def test_the_chat_shares_mcps_port_only_on_the_same_profile():
     cfg = Config(allowlist=[], read_only=False, allow_all_sites=False, port=9222, audit_log=None, profile="zenpilot")
     assert config.zen({}, cfg) == ("zenpilot", 9222)
-    assert config.zen({"profile": "Default"}, cfg) == ("Default", 9223)
     assert config.zen({}, cfg, detected="zenpilot") == ("zenpilot", 9222)
     assert config.zen({}, cfg, detected="Default") == ("Default", 9223)
-    assert config.zen({"use_clean_window": True}, cfg, detected="Default") == ("zenpilot", 9222)
     cfg.chat_profile, cfg.chat_port = "Default", 9500
     assert config.zen({}, cfg, detected="Work") == ("Default", 9500)
 
 
-def test_the_clean_window_default_is_for_the_sidebar_only():
-    """`zenpilot chat` and the bench have no sidebar: they use MCP's Zen even with the default settings."""
-    cfg = Config(allowlist=[], read_only=False, allow_all_sites=False, port=9404, audit_log=None, profile="zp-test-b")
-    assert config.DEFAULTS["use_clean_window"] is True
-    assert config.zen(dict(config.DEFAULTS), cfg) == ("zp-test-b", 9404)
-    assert config.zen(dict(config.DEFAULTS), cfg, detected="Default") == ("zenpilot", 9223)
+def test_the_chat_works_in_the_window_the_sidebar_is_in():
+    """A saved profile (an old "clean window" choice) never sends the work to another window."""
+    cfg = Config(allowlist=[], read_only=False, allow_all_sites=False, port=9222, audit_log=None, profile="Default")
+    stale = {"profile": "zenpilot", "use_clean_window": True}
+    assert config.zen(stale, cfg, detected="Default") == ("Default", 9222)
+    assert config.zen(stale, cfg, detected="Work") == ("Work", 9223)
+    assert config.zen(stale, cfg) == ("Default", 9222)  # `zenpilot chat`, no sidebar: MCP's Zen
+    assert "use_clean_window" not in config.DEFAULTS
 
 
 def test_a_chat_table_in_the_config_is_no_unknown_setting(tmp_path):

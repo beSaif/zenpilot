@@ -363,14 +363,14 @@ const screens = {
   },
 
   profile() {
-    const s = ui.settings;
-    let pick = s && s.use_clean_window === false && s.profile ? "this" : "clean";
-    const name = (ui.hello && ui.hello.profile) || "this profile";
+    const name = (ui.hello && ui.hello.profile) || null;
     onb("profile",
-      h("h1", {}, "Where should zenpilot work?"),
-      choice("clean", pick, "Use a clean zenpilot window", "A separate, signed-out profile. Safer for trying it out.", null, (k) => { pick = k; }),
-      choice("this", pick, "Here, in this profile", `It can use sites you're signed in to (${name}). Best for real tasks.`, null, (k) => { pick = k; }),
-      h("p", { class: "note" }, "Zen restarts once to turn on remote control. Some sites, like banks, may notice."),
+      h("h1", {}, "zenpilot works right here"),
+      h("ul", { class: "list" },
+        h("li", {}, "What you ask for happens in this window, in new tabs you can watch."),
+        h("li", {}, `It uses the sites you're signed in to${name ? ` (profile “${name}”)` : ""}.`),
+        h("li", {}, "It asks before sending anything or opening a new site.")),
+      h("p", { class: "note" }, "Zen restarts once to turn on remote control, then reopens your tabs. Some sites, like banks, may notice."),
       h("div", { class: "tip" }, h("b", {}, "Tip: "), "put zenpilot on the right. Click ", h("b", {}, "⌄"),
         " next to “zenpilot” at the top of this panel, then ", h("b", {}, "Move Sidebar to Right"), "."),
       h("button", {
@@ -378,7 +378,7 @@ const screens = {
         on: {
           click: async () => {
             if (ui.conn.status === "connected") {
-              await saveSettings({ use_clean_window: pick === "clean", profile: pick === "clean" ? "zenpilot" : name });
+              await saveSettings({ profile: name });
             }
             screens.restart();
           },
@@ -574,7 +574,7 @@ function renderFooter(focus) {
   composer.model.textContent = modelLabel(ui.settings && ui.settings.model) + " ⌄";
   if (!c.running && focus) setTimeout(() => composer.ta.focus(), 0);
   const s = ui.settings;
-  const where = !s ? "" : s.use_clean_window ? "Working in the clean window" : `Working in ${s.profile || "this profile"}`;
+  const where = !s ? "" : "Working in this window";
   const total = c.prevUsd + c.taskUsd;
   const cap = c.running && c.cap ? ` of ${usd(c.cap)}` : "";
   const spent = s && s.provider === "claude-code" ? "On your Claude plan" : `This chat: ${usd(total)}${cap}`;
@@ -938,7 +938,7 @@ async function renderSettings() {
 
   // Where it works
   box.append(h("section", {}, h("label", {}, "Where it works"),
-    h("span", {}, s.use_clean_window ? "The clean zenpilot window" : `This profile${s.profile ? ` (${s.profile})` : ""}, signed in as you`),
+    h("span", {}, `This window${ui.hello && ui.hello.profile ? ` (${ui.hello.profile})` : ""}, signed in as you`),
     h("button", { class: "btn small", style: "align-self:flex-start", on: { click: () => screens.profile() } }, "Change")));
 
   // Helper

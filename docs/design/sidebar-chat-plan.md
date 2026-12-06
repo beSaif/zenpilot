@@ -34,8 +34,8 @@ Phases 1-5 are built in this worktree (uncommitted; developer notes in `docs/dev
 - Phase 4: .pkg built and signed (Developer ID, team THGBZFL626), not notarized; AMO zip lints clean;
   listing, privacy page, reviewer notes drafted. Waiting on: go-ahead to notarize, an AMO account.
 - Phase 5: beta plan and launch posts drafted (`docs/amo/beta.md`).
-- Owner decisions: Sonnet 5.5 default; tagline "Your AI copilot for Zen"; clean zenpilot window
-  preselected (own profile not confirmed as default); `identity` permission kept; Dock choice on.
+- Owner decisions: Sonnet 5.5 default; tagline "Your AI copilot for Zen"; the chat always works in the
+  sidebar's own window (no separate zenpilot window); `identity` permission kept; Dock choice on.
 
 ## Phase 1: handover and engine groundwork (shipped as a normal zenpilot release)
 
@@ -94,6 +94,7 @@ reaches every zenpilot process.
    and cost), with Opus 5.5 one click away. Confirm.
 2. **Apple Developer ID** ($99/year). Needed for the signed .pkg and host, so it gates Phase 4.
 3. **Default to the user's own profile.** This acts in their logged-in browser with remote control
-   on. The design asks first and offers a clean window, but the default is yours to confirm.
+   on. Decided 2026-12-06: the chat always works in the window the sidebar is in. A separate
+   "clean window" sent the work to another window, which made no sense to the owner; it is gone.
 4. **Positioning.** The sidebar runs on any provider, so it is no longer "Claude for Zen". The
    name stays zenpilot; the tagline changes.

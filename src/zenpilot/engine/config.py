@@ -7,7 +7,6 @@ table, so the sidebar never changes what Claude Code uses: the same profile as M
 
 import json
 import os
-from dataclasses import replace
 
 from .. import safety
 from .providers import DEFAULT_MODEL
@@ -21,8 +20,7 @@ DEFAULTS = {
     "step_cap": 60,
     "save_chats": True,
     "restart_without_asking": False,
-    "profile": None,
-    "use_clean_window": True,  # the owner chose the clean window as the default, not the user's own profile
+    "profile": None,  # informational: the profile the sidebar last ran in
 }
 
 
@@ -49,10 +47,8 @@ def save(values: dict) -> dict:
 
 
 def zen(settings: dict, cfg: safety.Config, detected: str | None = None) -> tuple[str | None, int]:
-    """The chat's Zen profile and port. detected: the profile the sidebar runs in, from the host."""
-    # No sidebar to say (`zenpilot chat`): MCP's profile and port.
-    if detected is None and not cfg.chat_profile and not settings.get("profile"):
+    """The chat's Zen profile and port: the window the sidebar is in (detected, from the host), so what the
+    user asks for happens where they asked. Only the config's [chat] table can point it elsewhere."""
+    if detected is None and not cfg.chat_profile:  # no sidebar to say (`zenpilot chat`): MCP's profile and port
         return cfg.profile, cfg.port
-    if settings.get("use_clean_window"):
-        return safety.chat_target(replace(cfg, chat_profile="zenpilot"))
-    return safety.chat_target(cfg, settings.get("profile") or detected)
+    return safety.chat_target(cfg, detected)

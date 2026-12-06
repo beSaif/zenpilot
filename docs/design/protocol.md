@@ -67,9 +67,9 @@ against this file. Change it only together with all sides.
 ```json
 {"provider":"anthropic","model":"claude-sonnet-5-5","base_url":null,
  "spend_cap_usd":1.0,"step_cap":60,"save_chats":true,"restart_without_asking":false,
- "profile":"<name>","use_clean_window":true}
+ "profile":"<name>"}
 ```
-`provider` is `anthropic`, `openai` (any OpenAI-compatible base_url, OpenRouter included; its key is stored as `openai`) or `claude-code` (the user's Claude plan through their logged-in `claude` CLI; no key). `use_clean_window` defaults to true (owner decision). Keys never appear in settings; `has_key` in `hello` says whether one is stored.
+`provider` is `anthropic`, `openai` (any OpenAI-compatible base_url, OpenRouter included; its key is stored as `openai`) or `claude-code` (the user's Claude plan through their logged-in `claude` CLI; no key). The engine always works in the Zen profile the sidebar is in (detected by the host); `profile` only records it. A `[chat]` table in the config can point it elsewhere (tests use this). Keys never appear in settings; `has_key` in `hello` says whether one is stored.
 
 ## Engine socket, token and keys
 

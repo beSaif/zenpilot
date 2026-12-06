@@ -856,6 +856,7 @@ def desktop(tmp_path, monkeypatch, machine):
     (ext / "manifest.json").write_text(json.dumps({"name": "zenpilot", "version": "0.5.1"}))
     (base / "Claude Extensions Settings").mkdir()
     monkeypatch.setattr(cli, "DESKTOP_CONFIG", base / "claude_desktop_config.json")
+    monkeypatch.setattr(cli, "_extension_profiles", lambda: [])  # not the sidebar in the user's own Zen
     return base
 
 

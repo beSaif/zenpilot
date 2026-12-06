@@ -133,9 +133,7 @@ async def main() -> int:
         await click("Get started")
         checks["helper found through native messaging"] = await until("Helper found", 30)
         await click("Continue")
-        await until("Where should zenpilot work?")
-        checks["clean window preselected"] = await js("document.querySelector('.choice.sel').dataset.key === 'clean'")
-        await click("Here, in this profile")
+        checks["works in this window"] = await until("zenpilot works right here")
         await click("Continue")
         if await until("Pick the AI", 10) is False and await js("window.__has('Restart Zen')"):
             await click("Later, before my first task")

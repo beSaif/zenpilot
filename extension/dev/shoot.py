@@ -135,7 +135,7 @@ async def main() -> None:
         await until("Helper found")
         await shot("onboarding-helper-found")
         await click("Continue")
-        await until("Where should zenpilot work?")
+        await until("zenpilot works right here")
         await shot("onboarding-profile")
         await click("Continue")
         await until("Zen needs one restart")
