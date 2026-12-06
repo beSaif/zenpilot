@@ -1,9 +1,8 @@
 """End to end against a live Zen: MCP stdio client -> zenpilot -> BiDi -> fixture page.
 
-Needs Zen running with --remote-debugging-port 9222 (`zenpilot launch`); skipped otherwise.
-ZENPILOT_TEST_PORT picks another port, e.g. a second Zen on a test profile:
-`open -na /Applications/Zen.app --args -P zenpilot --remote-debugging-port 9333`, and
-ZENPILOT_TEST_PROFILE names that profile (default zenpilot). scripts/live-test.sh sets both.
+Needs a test Zen: ZENPILOT_TEST_PORT (never 9222) and ZENPILOT_TEST_PROFILE (a zp-test-* profile)
+name it, and the tests are skipped without them, so a plain `pytest` never drives the Zen you browse
+with. scripts/live-test.sh starts one and sets both.
 Uses its own temp config and state, so your allowlist, audit log and tab ids are untouched.
 """
 
@@ -27,8 +26,8 @@ from mcp import Client, StdioServerParameters
 
 ROOT = Path(__file__).parent.parent
 FIXTURE = ROOT / "tests" / "fixture"
-PORT = int(os.environ.get("ZENPILOT_TEST_PORT", "9222"))
-PROFILE = os.environ.get("ZENPILOT_TEST_PROFILE", "zenpilot")
+PORT = int(os.environ.get("ZENPILOT_TEST_PORT", "0"))  # conftest skips these without it
+PROFILE = os.environ.get("ZENPILOT_TEST_PROFILE", "zp-test-live")
 
 
 def _zen_running() -> bool:
@@ -38,7 +37,7 @@ def _zen_running() -> bool:
 
 pytestmark = [
     pytest.mark.integration,
-    pytest.mark.skipif(not _zen_running(), reason=f"Zen is not listening on 127.0.0.1:{PORT} (run `zenpilot launch`)"),
+    pytest.mark.skipif(not _zen_running(), reason=f"no test Zen on 127.0.0.1:{PORT} (run scripts/live-test.sh)"),
 ]
 
 

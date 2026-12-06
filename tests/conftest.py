@@ -53,6 +53,18 @@ def no_navigation_guard(request, monkeypatch):
     monkeypatch.setattr(Browser, "_guarding", unguarded)
 
 
+def pytest_collection_modifyitems(config, items):
+    """Live tests run only against a test Zen named in ZENPILOT_TEST_PORT, never 9222: a plain
+    `pytest` must not drive the Zen you browse with. scripts/live-test.sh sets it."""
+    port = os.environ.get("ZENPILOT_TEST_PORT", "")
+    if port.isdigit() and int(port) != 9222:
+        return
+    skip = pytest.mark.skip(reason="live test: run scripts/live-test.sh (a zp-test-* Zen, not port 9222)")
+    for item in items:
+        if item.get_closest_marker("integration"):
+            item.add_marker(skip)
+
+
 @pytest.fixture(autouse=True)
 def zen_in_front(request, monkeypatch):
     """Unit tests see Zen as the app in front, whatever app is in front while they run. Integration tests ask."""

@@ -6,7 +6,7 @@ Run the integration tests with:
 scripts/live-test.sh [checkout] [pytest args]   # e.g. scripts/live-test.sh ../pr20 -k read_console
 ```
 
-It starts the `zenpilot` profile on port 9333, runs the tests from `checkout`, and closes that Zen again. Pass a worktree as `checkout` to test a PR's code.
+It starts the `zp-test-live` profile on port 9333, runs the tests from `checkout`, and closes that Zen again. Pass a worktree as `checkout` to test a PR's code.
 
 To test several checkouts side by side, give each its own profile and port:
 
@@ -15,9 +15,9 @@ ZENPILOT_TEST_PROFILE=zp-test-1 ZENPILOT_TEST_PORT=9401 scripts/live-test.sh ../
 ZENPILOT_TEST_PROFILE=zp-test-2 ZENPILOT_TEST_PORT=9402 scripts/live-test.sh ../pr21
 ```
 
-A profile that doesn't exist yet is created and given zenpilot's prefs, as `zenpilot setup` would. An existing profile is only used if it's `zenpilot` or its name starts with `zp-test`, so the tests never run in a profile you browse with. Runs at the same time need different profiles and ports: Zen opens a profile only once, and only one client can drive a Zen at a time. Remove test profiles you're done with in Zen's `about:profiles`.
+A profile that doesn't exist yet is created and given zenpilot's prefs, as `zenpilot setup` would. Only profiles named `zp-test...` are used, and never port 9222, so the tests never run in a profile you browse with. Runs at the same time need different profiles and ports: Zen opens a profile only once, and only one client can drive a Zen at a time. Remove test profiles you're done with in Zen's `about:profiles`.
 
-Port 9222 is the default for zenpilot and for the tests, so a bare `uv run pytest` drives whichever Zen holds it, possibly the one you browse with.
+A bare `uv run pytest` skips the live tests: they run only when `ZENPILOT_TEST_PORT` names a port other than 9222, which live-test.sh sets.
 
 ## Ad-hoc scripts
 

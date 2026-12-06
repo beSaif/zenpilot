@@ -68,6 +68,6 @@ select = ["E", "F", "I", "B", "UP"]
 asyncio_mode = "auto"
 testpaths = ["tests"]
 markers = [
-    "integration: needs a live Zen on port 9222, or the one in ZENPILOT_TEST_PORT",
+    "integration: needs a test Zen on ZENPILOT_TEST_PORT (not 9222); scripts/live-test.sh starts one",
     "real_guard: keeps the navigation guard's intercepts, which other unit tests leave out",
 ]

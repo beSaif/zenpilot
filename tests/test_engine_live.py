@@ -19,8 +19,8 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).parent.parent
-PORT = int(os.environ.get("ZENPILOT_TEST_PORT", "9222"))
-PROFILE = os.environ.get("ZENPILOT_TEST_PROFILE", "zenpilot")
+PORT = int(os.environ.get("ZENPILOT_TEST_PORT", "0"))  # conftest skips these without it
+PROFILE = os.environ.get("ZENPILOT_TEST_PROFILE", "zp-test-live")
 
 
 def _zen_running() -> bool:
@@ -30,7 +30,7 @@ def _zen_running() -> bool:
 
 pytestmark = [
     pytest.mark.integration,
-    pytest.mark.skipif(not _zen_running(), reason=f"Zen is not listening on 127.0.0.1:{PORT} (run `zenpilot launch`)"),
+    pytest.mark.skipif(not _zen_running(), reason=f"no test Zen on 127.0.0.1:{PORT} (run scripts/live-test.sh)"),
 ]
 
 
