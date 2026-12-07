@@ -104,7 +104,18 @@ a { color: var(--btn); }
 
 .msg { max-width: 100%; }
 .msg.user { align-self: flex-end; background: var(--raise); padding: 7px 10px; border-radius: 12px 12px 3px 12px; max-width: 88%; }
-.msg.bot { padding: 0 2px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.msg.bot { padding: 0 2px; overflow-wrap: anywhere; line-height: 1.45; }
+.msg.bot > :first-child { margin-top: 0; }
+.msg.bot > :last-child { margin-bottom: 0; }
+.msg.bot p, .msg.bot ul, .msg.bot ol, .msg.bot blockquote, .msg.bot pre { margin: 0 0 8px; }
+.msg.bot ul, .msg.bot ol { padding-left: 18px; }
+.msg.bot li + li { margin-top: 3px; }
+.msg.bot .md-h { font-weight: 600; }
+.msg.bot blockquote { padding: 6px 10px; border-left: 2px solid var(--line-hi); background: var(--raise); border-radius: 0 6px 6px 0; }
+.msg.bot code { font: 12px var(--mono); background: var(--raise); padding: 1px 4px; border-radius: 4px; }
+.msg.bot pre { background: var(--raise); padding: 8px; border-radius: 6px; overflow-x: auto; white-space: pre; }
+.msg.bot pre code { background: none; padding: 0; }
+.msg.bot a { color: inherit; text-decoration: underline; }
 .msg.user { white-space: pre-wrap; overflow-wrap: anywhere; }
 .steps { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
 .steps summary { list-style: none; cursor: pointer; padding: 7px 10px; display: flex; align-items: center; gap: 7px; font-size: 12px; color: var(--muted); background: var(--panel); }

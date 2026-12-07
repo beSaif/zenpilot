@@ -127,8 +127,12 @@ async def main() -> None:
         await until("zenpilot does things in Zen for you")
         await shot("onboarding-welcome")
         await click("Get started")
-        await until("Not found yet", 40)
-        await shot("onboarding-helper-missing")
+        for _ in range(200):  # on a machine with the helper registered, the real one is found instead
+            if await js("window.__has('Not found yet') || window.__has('Helper found')"):
+                break
+            await asyncio.sleep(0.2)
+        if await js("window.__has('Not found yet')"):
+            await shot("onboarding-helper-missing")
 
         # Switch the dev build to the fake engine (Settings > Developer does the same).
         await js("bg.postMessage({type: 'ui.engine', engine: 'fake'})")
@@ -162,7 +166,7 @@ async def main() -> None:
         await until("Send this?", 40)
         await shot("approval-send")
         await click("Send it")
-        await until("Done. Your application", 30)
+        await until("Happy to talk any time", 30)  # the end of the reply
         await until("steps done")
         await shot("chat-done")
 

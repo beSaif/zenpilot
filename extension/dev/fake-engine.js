@@ -225,7 +225,7 @@ class FakeEngine {
     if (t.cancelled) return finish();
     if (send) {
       if (!(await step("click", 'Click "Submit application" again'))) return finish();
-      await say("\n\nDone. Your application to Mozilla is in. Lever will email sam.rivera@example.com.");
+      await say("\n\n**Done.** Your application to Mozilla is in:\n- Role: *Senior Engineer*, ref `MZ-4821`\n- Lever will email sam.rivera@example.com\n\nA note you could send the recruiter:\n> Hi, I just applied for the Senior Engineer role. Happy to talk any time. Sam");
       return end("done", "Application sent to Mozilla on jobs.lever.co.");
     }
     await say("\n\nNot sent. The form is still filled in on the tab if you want to edit anything first.");

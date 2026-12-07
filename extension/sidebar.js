@@ -31,6 +31,63 @@ function h(tag, attrs = {}, ...kids) {
   return el;
 }
 const clear = (el) => { while (el.firstChild) el.firstChild.remove(); };
+
+// The model's replies are Markdown. Built as DOM nodes, never innerHTML: the text can quote web pages.
+// Covers what replies use: paragraphs, headings, lists, quotes, code blocks, bold, italic, code, links.
+function inline(text) {
+  const out = [];
+  const re = /(`[^`]+`)|(\*\*[^*]+\*\*|__[^_]+__)|(\*[^*\s][^*]*\*|_[^_\s][^_]*_)|(\[[^\]]+\]\((https?:\/\/[^)\s]+)\))/;
+  let rest = text;
+  for (let m; (m = rest.match(re));) {
+    if (m.index) out.push(rest.slice(0, m.index));
+    const t = m[0];
+    if (m[1]) out.push(h("code", {}, t.slice(1, -1)));
+    else if (m[2]) out.push(h("strong", {}, ...inline(t.slice(2, -2))));
+    else if (m[3]) out.push(h("em", {}, ...inline(t.slice(1, -1))));
+    else out.push(h("a", { href: m[5], target: "_blank", rel: "noopener" }, t.slice(1, t.indexOf("]("))));
+    rest = rest.slice(m.index + t.length);
+  }
+  if (rest) out.push(rest);
+  return out;
+}
+
+function markdown(text) {
+  const frag = document.createDocumentFragment();
+  const lines = text.split("\n");
+  for (let i = 0; i < lines.length;) {
+    const line = lines[i];
+    if (/^```/.test(line)) {
+      const code = [];
+      for (i++; i < lines.length && !/^```/.test(lines[i]); i++) code.push(lines[i]);
+      i++;
+      frag.append(h("pre", {}, h("code", {}, code.join("\n"))));
+    } else if (/^#{1,6}\s/.test(line)) {
+      frag.append(h("p", { class: "md-h" }, ...inline(line.replace(/^#+\s+/, ""))));
+      i++;
+    } else if (/^\s*>/.test(line)) {
+      const quote = [];
+      for (; i < lines.length && /^\s*>/.test(lines[i]); i++) quote.push(lines[i].replace(/^\s*>\s?/, ""));
+      frag.append(h("blockquote", {}, markdown(quote.join("\n"))));
+    } else if (/^\s*([-*•]|\d+[.)])\s+/.test(line)) {
+      const ordered = /^\s*\d/.test(line);
+      const list = h(ordered ? "ol" : "ul", {});
+      for (; i < lines.length && /^\s*([-*•]|\d+[.)])\s+/.test(lines[i]); i++) {
+        list.append(h("li", {}, ...inline(lines[i].replace(/^\s*([-*•]|\d+[.)])\s+/, ""))));
+      }
+      frag.append(list);
+    } else if (!line.trim()) {
+      i++;
+    } else {
+      const para = [];
+      for (; i < lines.length && lines[i].trim() && !/^(```|#{1,6}\s|\s*>|\s*([-*•]|\d+[.)])\s+)/.test(lines[i]); i++) para.push(lines[i]);
+      const p = h("p", {});
+      para.forEach((l, n) => { if (n) p.append(h("br")); p.append(...inline(l)); });
+      frag.append(p);
+    }
+  }
+  return frag;
+}
+const setMarkdown = (el, text) => { clear(el); el.append(markdown(text)); };
 const svg = (d, box = "0 0 16 16") => {
   const s = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   s.setAttribute("viewBox", box);
@@ -192,7 +249,7 @@ function apply(ev) {
       let last = c.items[c.items.length - 1];
       if (!last || last.kind !== "bot") last = add({ kind: "bot", text: "" });
       last.text = (last.text + ev.text).replace(/^\s+/, "");
-      if (last.el) { last.el.textContent = last.text; scrollDown(); }
+      if (last.el) { setMarkdown(last.el, last.text); scrollDown(); }
       return;
     }
     case "step": {
@@ -639,7 +696,7 @@ const STEP_GLYPH = { running: "●", done: "✓", failed: "✕", stopped: "–" 
 function buildItem(item) {
   switch (item.kind) {
     case "user": return h("div", { class: "msg user" }, item.text);
-    case "bot": return h("div", { class: "msg bot" }, item.text);
+    case "bot": return h("div", { class: "msg bot" }, markdown(item.text));
     case "note": return h("div", { class: "resolved" }, item.text);
     case "error":
       return h("div", { class: "banner err" }, h("span", {}, item.text),
