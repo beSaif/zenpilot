@@ -239,7 +239,7 @@ class Engine:
             if not profile:  # never guess: a guess opens some other window
                 return error("internal", "Couldn't tell which Zen profile the sidebar is in. Run `zenpilot launch`.")
             try:
-                await asyncio.to_thread(launch, profile, port, lambda q: True)
+                await asyncio.to_thread(lambda: launch(profile, port, lambda q: True, front=True))
                 ok()
             except ZenError as e:
                 error("internal", str(e))

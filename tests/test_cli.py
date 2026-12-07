@@ -165,7 +165,7 @@ def fake_launch(zen_dir, monkeypatch):
     monkeypatch.setattr(zen, "port_open", lambda port: bool(calls and calls[-1][0] == "open"))
     monkeypatch.setattr(zen, "holder", lambda path: 123)
     monkeypatch.setattr(zen, "quit_zen", lambda pid, path: calls.append(("quit", pid)))
-    monkeypatch.setattr(zen, "_start", lambda cmd, name, port: calls.append(("open", name)))
+    monkeypatch.setattr(zen, "_start", lambda cmd, name, port, front=False: calls.append(("open", name)))
     return calls
 
 
@@ -225,6 +225,14 @@ def test_mac_starts_zen_behind_the_app_in_front(monkeypatch):
     monkeypatch.setattr(zen.subprocess, "run", lambda cmd, **kw: calls.append(cmd))
     zen._start([], "zenpilot", 9333)
     assert calls == [["open", "-gna", str(zen.ZEN_APP), "--args", "-P", "zenpilot", "--remote-debugging-port", "9333"]]
+
+
+def test_mac_restart_from_the_sidebar_comes_back_in_front(monkeypatch):
+    monkeypatch.setattr(zen, "MAC", True)
+    calls = []
+    monkeypatch.setattr(zen.subprocess, "run", lambda cmd, **kw: calls.append(cmd))
+    zen._start([], "zenpilot", 9333, front=True)
+    assert calls[0][:2] == ["open", "-na"]
 
 
 @pytest.mark.parametrize(

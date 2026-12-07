@@ -179,6 +179,7 @@ function onConn(was) {
   if (now === "connected" && was !== "connected") {
     loadSettings();
     recover();
+    if (ui.started) resumeAfterRestart();
   }
   if (ui.view === "onb" && ui.onbStep === "helper") screens.helper();
   else if (ui.view === "onb" && (ui.onbStep === "profile" || ui.onbStep === "provider") && now === "connected") screens[ui.onbStep]();
@@ -632,7 +633,7 @@ function renderFooter(focus) {
   const stick = main.scrollHeight - main.scrollTop - main.clientHeight < 80;
   clear(footer);
   const c = ui.chat;
-  footer.append(c.running ? workingBar() : composer.el);
+  footer.append(ui.restart ? restartBar() : c.running ? workingBar() : composer.el);
   if (!c.running && focus) setTimeout(() => composer.ta.focus(), 0);
   const s = ui.settings;
   const where = !s ? "" : "Working in this window";
@@ -665,12 +666,8 @@ async function sendTask(text, retried = false) {
     return;
   }
   if (ui.hello && ui.hello.remote === false) {
-    if (ui.settings && ui.settings.restart_without_asking) {
-      if (!(await restartZen(text))) return;
-    } else {
-      add({ kind: "restart", text, answer: undefined });
-      return;
-    }
+    startRestart(text);
+    return;
   }
   const r = await request({ type: "chat.send", chat: ui.chat.id, text });
   if (r.type !== "error") return;
@@ -681,13 +678,55 @@ async function sendTask(text, retried = false) {
   refreshChrome();
 }
 
+// A real restart reloads this page, so the message, its chat and the tab the user was on are kept
+// in storage; resumeAfterRestart picks them up once the helper is back, and sends the message.
 async function restartZen(text) {
-  await store.set({ draft: text }); // a real restart reloads this page; the composer brings the task back
+  const tab = await activeTabIndex();
+  await store.set({ resume: { text, chat: ui.chat.id, tab, at: Date.now() } });
   const r = await request({ type: "zen.restart" });
+  await store.set({ resume: null }); // still here: Zen restarted without reloading the sidebar (or failed)
   if (r.type === "error") { add({ kind: "error", code: r.code, text: r.message }); return false; }
   if (ui.hello) ui.hello.remote = true;
-  await store.set({ draft: "" });
   return true;
+}
+
+// Tabs are matched by position: without the "tabs" permission the sidebar sees no URLs, and tab ids
+// change across a restart. Zen restores tabs in order, so the position finds the same tab.
+async function activeTabIndex() {
+  try { const [t] = await browser.tabs.query({ active: true, currentWindow: true }); return t ? t.index : null; } catch { return null; }
+}
+async function focusTab(index) {
+  try {
+    const t = (await browser.tabs.query({ currentWindow: true })).find((x) => x.index === index);
+    if (t && !t.active) await browser.tabs.update(t.id, { active: true });
+  } catch { /* the tab is gone; stay where Zen put us */ }
+}
+
+let resuming = false;
+async function resumeAfterRestart() {
+  if (resuming || ui.conn.status !== "connected") return;
+  resuming = true;
+  // Every open sidebar reloads; only one may send. Each stakes a claim and the last writer wins.
+  const me = Math.random().toString(36).slice(2);
+  const found = await store.get("resume");
+  if (!found || !found.text) return;
+  await store.set({ resume: { ...found, owner: me } });
+  await new Promise((done) => setTimeout(done, 300));
+  const r = await store.get("resume");
+  if (!r || r.owner !== me) return;
+  await store.set({ resume: null });
+  if (r.tab != null) await focusTab(r.tab);
+  if (r.chat) {
+    const c = await request({ type: "chats.get", chat: r.chat });
+    if (c.type === "chat") { ui.chat = chatFrom(c.chat, c.messages); ui.lastEnd = null; }
+  }
+  renderChat();
+  if (Date.now() - r.at > 3 * 60000 || (ui.hello && ui.hello.remote === false)) {
+    composer.ta.value = r.text; // too old, or Zen came back without remote control: let the user send it
+    composer.send.disabled = false;
+    return;
+  }
+  sendTask(r.text);
 }
 
 function renderItem(item) {
@@ -740,33 +779,67 @@ function buildItem(item) {
             },
           },
         }, "Take over"));
-    case "restart": {
-      if (item.answer) return h("div", { class: "resolved" }, item.answer === "yes" ? "✓ Zen restarted with remote control." : "Not restarted.");
-      const always = h("input", { type: "checkbox" });
-      return h("div", { class: "card attn" },
-        h("h3", {}, "Restart Zen first?"),
-        h("p", { class: "muted small", style: "margin:0" }, "zenpilot needs Zen's remote control, which only turns on at launch. Your tabs come back."),
-        h("label", { class: "toggle check-row" }, always, h("span", { class: "small" }, "Don't ask again")),
-        h("div", { class: "row" },
-          h("button", {
-            class: "btn primary small",
-            on: {
-              click: async () => {
-                if (always.checked) await saveSettings({ restart_without_asking: true });
-                if (!(await restartZen(item.text))) return;
-                item.answer = "yes";
-                refresh(item);
-                sendTask(item.text);
-              },
-            },
-          }, "Restart and start"),
-          h("button", { class: "btn small", on: { click: () => { item.answer = "no"; refresh(item); } } }, "Not now")));
-    }
   }
   return h("div");
 }
 
 function answered(text) { return h("div", { class: "resolved" }, text); }
+
+// Zen has no remote control yet, and only turns it on at launch. The message shows as sent, and the
+// composer becomes one row: a 5-second countdown with Cancel ("Restart Zen without asking" on), or
+// Restart and Cancel. Only the number changes each second; nothing is rebuilt.
+const RESTART_SECONDS = 5;
+function startRestart(text) {
+  const item = add({ kind: "user", text });
+  const auto = !!(ui.settings && ui.settings.restart_without_asking);
+  ui.restart = { text, item, left: auto ? RESTART_SECONDS : null, timer: null, going: false };
+  if (auto) {
+    ui.restart.timer = setInterval(() => {
+      const r = ui.restart;
+      if (!r || r.going) return;
+      if (--r.left <= 0) restartNow();
+      else if (r.label) r.label.textContent = `Restarting Zen in ${r.left}`;
+    }, 1000);
+  }
+  renderFooter();
+}
+
+async function restartNow() {
+  const r = ui.restart;
+  if (!r || r.going) return;
+  clearInterval(r.timer);
+  r.going = true;
+  renderFooter();
+  if (!(await restartZen(r.text))) { cancelRestart(); return; }
+  ui.restart = null; // still here: Zen restarted without reloading this page
+  ui.resending = r.text; // the message is already on screen
+  sendTask(r.text);
+}
+
+function cancelRestart() {
+  const r = ui.restart;
+  if (!r) return;
+  clearInterval(r.timer);
+  ui.restart = null;
+  ui.chat.items = ui.chat.items.filter((i) => i !== r.item);
+  r.item.el?.remove();
+  composer.ta.value = r.text;
+  composer.send.disabled = false;
+  store.set({ draft: r.text });
+  if (!ui.chat.items.length) renderChat();
+  else renderFooter(true);
+}
+
+function restartBar() {
+  const r = ui.restart;
+  const label = h("span", { class: "now" },
+    r.going ? "Restarting Zen…" : r.left != null ? `Restarting Zen in ${r.left}` : "Restart Zen to start?");
+  r.label = label;
+  return h("div", { class: "run", title: "zenpilot needs Zen's remote control, which only turns on when Zen starts. Your tabs come back." },
+    h("span", { class: "live paused" }), label,
+    !r.going && r.left == null && h("button", { class: "btn small", on: { click: restartNow } }, "Restart"),
+    !r.going && h("button", { class: "btn small", on: { click: cancelRestart } }, "Cancel"));
+}
 
 function questionCard(item) {
   const q = item.ev;
@@ -1011,7 +1084,7 @@ async function renderSettings() {
   const notifyOn = await browser.permissions.contains({ permissions: ["notifications"] });
   box.append(h("section", {}, h("label", {}, "Privacy"),
     h("div", { class: "toggle" }, h("span", {}, "Keep chats for 7 days"), sw(s.save_chats ?? true, (v) => saveSettings({ save_chats: v }))),
-    h("div", { class: "toggle" }, h("span", {}, "Restart Zen without asking"), sw(!!s.restart_without_asking, (v) => saveSettings({ restart_without_asking: v }))),
+    h("div", { class: "toggle" }, h("span", {}, "Restart Zen without asking, after a 5-second countdown"), sw(!!s.restart_without_asking, (v) => saveSettings({ restart_without_asking: v }))),
     h("div", { class: "toggle" }, h("span", {}, "Notify me when the sidebar is closed and zenpilot needs me"),
       sw(notifyOn, (v) => (v ? browser.permissions.request({ permissions: ["notifications"] })
         : browser.permissions.remove({ permissions: ["notifications"] }).then(() => true))))));
@@ -1068,4 +1141,5 @@ async function start() {
   if (ui.conn.status === "connected") loadSettings();
   if (ui.chat.running || onboarded) go("chat");
   else go(step || "welcome");
+  resumeAfterRestart();
 }

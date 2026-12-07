@@ -495,11 +495,12 @@ def quit_zen(pid: int, profile: Path, timeout: float = 30) -> None:
         time.sleep(0.25)
 
 
-def _start(cmd: list[str], name: str, port: int) -> None:
+def _start(cmd: list[str], name: str, port: int, front: bool = False) -> None:
     args = ["-P", name, "--remote-debugging-port", str(port)]
     if MAC:
-        # -g: behind the app the user is in, as Claude may start Zen mid-task.
-        subprocess.run(["open", "-gna", str(ZEN_APP), "--args", *args], check=True)
+        # -g: behind the app the user is in, as Claude may start Zen mid-task. A restart the user asked for
+        # from the sidebar comes back in front, where they were.
+        subprocess.run(["open", "-na" if front else "-gna", str(ZEN_APP), "--args", *args], check=True)
     else:  # detached, so Zen outlives the MCP server
         subprocess.Popen(
             [*cmd, *args],
@@ -516,11 +517,13 @@ def launch(
     confirm_relaunch: Callable[[str], bool] | None = None,
     timeout: float = 20,
     prefs: list[tuple[str, str]] | None = None,
+    front: bool = False,
 ) -> bool:
     """Start Zen on profile `name` with remote debugging.
 
     If the profile is already open without it, Zen is quit and reopened when
     confirm_relaunch(question) agrees. Returns False if something already listens on the port.
+    front: on macOS, bring Zen to the front instead of starting it behind the app in use.
     """
     if port_open(port):
         return False
@@ -543,7 +546,7 @@ def launch(
     cmd = command()
     if not cmd:
         raise ZenError(not_installed())
-    _start(cmd, name, port)
+    _start(cmd, name, port, front)
     deadline = time.monotonic() + timeout
     while not port_open(port):
         if time.monotonic() > deadline:
