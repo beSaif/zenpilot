@@ -102,14 +102,14 @@ Title: zenpilot now has a sidebar: ask an AI to do things in your Zen tabs
 ### Zen Discord, #showcase (reply in the October thread, attach the GIF)
 
 > zenpilot has a sidebar now, so you don't need Claude Desktop or Claude Code anymore. Chat in
-> Zen, it does the task in your tabs. Claude, OpenAI, OpenRouter or local models. Asks before
-> sending forms. macOS + Linux.
+> Zen, it does the task in your tabs. Claude, OpenAI, OpenRouter or local models. Runs the
+> whole task on its own, or asks before sending if you want. macOS + Linux.
 > <AMO link>
 
 ### X (manual post, attach the GIF)
 
 > zenpilot now lives in Zen's sidebar. Type a task, watch it happen in your tabs. Claude, OpenAI,
-> OpenRouter or a local model; it asks before it sends a form. Free, open source. @zen_browser
+> OpenRouter or a local model; hands-off, or it asks before sending. Free, open source. @zen_browser
 > <AMO link>
 
 ### r/firefox (only if its rules allow AI projects; check first)

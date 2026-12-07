@@ -392,7 +392,7 @@ const screens = {
       h("ul", { class: "list" },
         h("li", {}, "Fill in forms, shop, sort your tabs. Just say what you want."),
         h("li", {}, "You watch every step and can stop it any time."),
-        h("li", {}, "It asks before it sends anything or opens a new site.")),
+        h("li", {}, "It does the whole task on its own. Settings can make it ask first.")),
       h("button", { class: "btn primary block", on: { click: () => screens.helper() } }, "Get started"),
       h("p", { class: "muted small" }, "Takes about two minutes. ",
         h("a", { href: DEMO_URL, target: "_blank", rel: "noopener" }, "Watch a 30-second demo")));
@@ -426,7 +426,7 @@ const screens = {
       h("ul", { class: "list" },
         h("li", {}, "What you ask for happens in this window, in new tabs you can watch."),
         h("li", {}, `It uses the sites you're signed in to${name ? ` (profile “${name}”)` : ""}.`),
-        h("li", {}, "It asks before sending anything or opening a new site.")),
+        h("li", {}, "It works without stopping to ask. Settings can make it ask before sending.")),
       h("p", { class: "note" }, "Zen restarts once to turn on remote control, then reopens your tabs. Some sites, like banks, may notice."),
       h("div", { class: "tip" }, h("b", {}, "Tip: "), "put zenpilot on the right. Click ", h("b", {}, "⌄"),
         " next to “zenpilot” at the top of this panel, then ", h("b", {}, "Move Sidebar to Right"), "."),
@@ -589,7 +589,7 @@ function emptyChat() {
       h("ul", { class: "list" },
         h("li", {}, "Say what you want: apply for a job, fill a cart, tidy your tabs."),
         h("li", {}, "Watch each step, stop it any time."),
-        h("li", {}, "It asks before sending anything.")),
+        h("li", {}, "It does the whole task without you.")),
       h("div", { class: "card" },
         h("h3", {}, "The helper app isn't running"),
         h("p", { class: "muted small", style: "margin:0" }, "zenpilot needs its free helper app to click and type in Zen."),
@@ -983,6 +983,13 @@ async function renderSettings() {
       select([0.25, 0.5, 1, 2, 5].map((v) => [v, usd(v)]), s.spend_cap_usd ?? 1, (v) => saveSettings({ spend_cap_usd: Number(v) }))),
     h("div", { class: "toggle" }, h("span", {}, "Most steps per task"),
       select([25, 60, 100, 200].map((v) => [v, String(v)]), s.step_cap ?? 60, (v) => saveSettings({ step_cap: Number(v) })))));
+
+  // How much it asks
+  box.append(h("section", {}, h("label", {}, "Ask me before"),
+    select([["nothing", "Nothing: do it all on its own"], ["sending", "Sending anything"], ["sites", "New sites and sending"]],
+      s.ask_before || "nothing", (v) => saveSettings({ ask_before: v })),
+    h("span", { class: "muted small" }, "On its own, a page with hidden instructions could steer a task. "
+      + "Asking before sending shows you each form or message before it goes.")));
 
   // Privacy and behaviour
   const notifyOn = await browser.permissions.contains({ permissions: ["notifications"] });

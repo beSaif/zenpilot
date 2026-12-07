@@ -20,6 +20,7 @@ DEFAULTS = {
     "step_cap": 60,
     "save_chats": True,
     "restart_without_asking": False,
+    "ask_before": "nothing",  # hands-off by default; "sending" asks before sends, "sites" also before new sites
     "profile": None,  # informational: the profile the sidebar last ran in
 }
 
@@ -33,17 +34,26 @@ def load() -> dict:
         saved = json.loads((folder() / "settings.json").read_text())
     except (OSError, ValueError):
         saved = {}
-    return DEFAULTS | {k: v for k, v in saved.items() if k in DEFAULTS} if isinstance(saved, dict) else dict(DEFAULTS)
+    if not isinstance(saved, dict):
+        return dict(DEFAULTS)
+    return DEFAULTS | {k: v for k, v in saved.items() if k in DEFAULTS and _valid(k, v)}
 
 
 def save(values: dict) -> dict:
     """Merge a partial settings object into the saved one; unknown keys are dropped. Returns the result."""
-    settings = load() | {k: v for k, v in values.items() if k in DEFAULTS}
+    settings = load() | {k: v for k, v in values.items() if k in DEFAULTS and _valid(k, v)}
     folder().mkdir(parents=True, exist_ok=True, mode=0o700)
     tmp = folder() / f".settings.{os.getpid()}.tmp"
     tmp.write_text(json.dumps(settings))
     tmp.replace(folder() / "settings.json")
     return settings
+
+
+ASK_BEFORE = ("nothing", "sending", "sites")
+
+
+def _valid(key: str, value) -> bool:
+    return value in ASK_BEFORE if key == "ask_before" else True
 
 
 def zen(settings: dict, cfg: safety.Config, detected: str | None = None) -> tuple[str | None, int]:

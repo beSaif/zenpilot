@@ -296,11 +296,13 @@ class Engine:
     async def _run(self, chat: Chat, text: str) -> None:
         profile, port = self.zen()
         server.set_zen(profile, port)
-        server.set_scope(scope(text))
+        ask = self.settings["ask_before"]  # "nothing" (hands-off), "sending" or "sites" (new sites and sending)
+        server.set_any_site(ask != "sites")
+        server.set_scope(scope(text) if ask == "sites" else None)
         chat.gate.tabs.clear()
         chat.gate.failed.clear()
         chat.gate.last = None
-        server.set_gate(chat.gate)
+        server.set_gate(None if ask == "nothing" else chat.gate)
         server.browser.sync_control()  # a Stop pressed in Claude Code, which this process may not have seen
         if server.browser.stopped:  # a new message after Stop means go on, for every zenpilot
             server.browser.stopped = False
@@ -388,6 +390,7 @@ async def finish_task() -> None:
     """End of a chat task: the gate's intercept goes, the report is told, a take-over ends."""
     server.set_gate(None)
     server.set_scope(None)
+    server.set_any_site(False)
     with suppress(Exception):
         await server.browser.gate_tabs()
     server.finish_task()

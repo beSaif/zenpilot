@@ -512,6 +512,39 @@ async def test_a_stop_pressed_in_another_zenpilot_is_reported_and_cleared_by_the
     assert seen == [False] and handover.control()["stopped"] is False and engine.state()["stopped"] is False
 
 
+@pytest.mark.parametrize(
+    ("ask", "any_site", "scoped", "gated"),
+    [("nothing", True, False, False), ("sending", True, False, True), ("sites", False, True, True)],
+)
+async def test_ask_before_sets_how_much_a_task_asks(engine, monkeypatch, ask, any_site, scoped, gated):
+    """Hands-off by default: any site and no approval cards; "sending" keeps the cards; "sites" also scopes."""
+    monkeypatch.setattr(server, "browser", Browser())
+    engine.settings["ask_before"] = ask
+    seen = {}
+
+    async def turn(chat, text, emit, limits):
+        seen.update(any_site=server._any_site, scoped=server._scope is not None, gated=server.browser.gate is not None)
+
+    async def finish():
+        pass
+
+    monkeypatch.setattr(main, "run_turn", turn)
+    monkeypatch.setattr(main, "finish_task", finish)
+    try:
+        await engine._run(Chat.new("order on httpbin.org"), "order on httpbin.org")
+    finally:
+        server.set_any_site(False)
+        server.set_scope(None)
+        server.set_gate(None)
+    assert seen == {"any_site": any_site, "scoped": scoped, "gated": gated}
+
+
+def test_ask_before_defaults_to_hands_off_and_drops_unknown_values():
+    assert config.load()["ask_before"] == "nothing"
+    assert config.save({"ask_before": "sending"})["ask_before"] == "sending"
+    assert config.save({"ask_before": "always"})["ask_before"] == "sending"
+
+
 def test_the_scope_is_the_sites_a_message_names():
     assert main.scope("Order on httpbin.org/forms/post and check https://www.ikea.com/us/en") == {
         "httpbin.org",

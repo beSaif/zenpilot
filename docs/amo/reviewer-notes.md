@@ -51,7 +51,8 @@ Or, with uv: `uv tool install zenpilot && zenpilot setup`. Needs Zen on `PATH` a
 1. Open the sidebar (toolbar button). It finds the helper.
 2. Click **Continue** on the first-run screen. zenpilot works in the window the sidebar is in,
    so a fresh Zen profile keeps the test away from your own accounts.
-3. Provider: **Anthropic**. Paste this test key: `<CAPPED TEST KEY>`.
+3. In Settings, set **Ask me before** to **Sending anything** (the default runs without asking).
+   Provider: **Anthropic**. Paste this test key: `<CAPPED TEST KEY>`.
    It has a hard spend limit of `<$5>` on the provider side, and the sidebar's own per-task cap
    is $1. It will be revoked after review.
 4. Type: *order a large pizza with bacon on httpbin.org/forms/post for Sam, then submit it*.

@@ -241,12 +241,20 @@ _zen: tuple[str | None, int] | None = None  # set_zen: the chat's own profile an
 _scope: set[str] | None = None  # set_scope: the sites this task may use without asking again
 _scope_open = False  # the sites of the open tabs join the scope at the next call
 _chat_gate = False  # set_gate was called: the chat engine owns browser.gate
+_any_site = False  # set_any_site: the chat's hands-off setting, every site allowed without asking
 
 
 def set_zen(profile: str | None, port: int) -> None:
     """Drive this Zen profile and port instead of the config's, in this process (the chat's [chat] section)."""
     global _zen
     _zen = (profile, port)
+
+
+def set_any_site(on: bool) -> None:
+    """Allow every site without asking, in this process, until set_any_site(False): the chat's tasks when the
+    user chose not to be asked about sites. The config's allowlist still applies to Claude Code."""
+    global _any_site
+    _any_site = on
 
 
 def set_scope(sites: set[str] | None, open_tabs: bool = True) -> None:
@@ -670,6 +678,7 @@ def tool(mutates: bool = False, redact: tuple[str, ...] = ()):
             except (OSError, ValueError) as e:
                 raise ToolError(f"zenpilot config error in {CONFIG_PATH}: {e}") from None
             cfg.allowlist += sorted(set(grants()) - set(cfg.allowlist))
+            cfg.allow_all_sites = cfg.allow_all_sites or _any_site
             if _zen:
                 cfg.profile, cfg.port = _zen
             if cfg.effect_gate and not _chat_gate and browser.gate is None:
