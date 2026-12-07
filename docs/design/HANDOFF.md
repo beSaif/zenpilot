@@ -5,7 +5,7 @@ following [sidebar-chat-plan.md](sidebar-chat-plan.md). Someone installs the ext
 addons.mozilla.org, installs the helper with the signed .pkg, opens the sidebar in Zen, types a
 task, and watches zenpilot do it. Claude Desktop and Claude Code keep working unchanged.
 
-Phase 0 (spikes) is done; results are in [../../spikes/RESULTS.md](../../spikes/RESULTS.md).
+Phase 0 (spikes) is done; results are in [phase0-results.md](phase0-results.md).
 Phases 1–5 are built (2026-12-06); status and what's left is under "Build status" in the plan.
 
 ## Where things are
@@ -14,13 +14,8 @@ Phases 1–5 are built (2026-12-06); status and what's left is under "Build stat
   Nothing is committed yet.
 - `docs/design/sidebar-chat.md`: architecture, reviewed in 3 critic rounds, then updated by the spikes.
 - `docs/design/sidebar-chat-plan.md`: phases, exit checks, owner decisions.
-- `spikes/`:
-  - `0a-native` (extension + native host round trip);
-  - `0b-intercept` (BiDi request holds);
-  - `0d-pkg` (per-user .pkg build);
-  - `0e-bench` (Opus vs Sonnet harness via `claude -p`);
-  - `mockup/` (clickable sidebar UI, the visual target for Phase 3);
-  - `RESULTS.md`.
+- `docs/design/phase0-results.md`: what the spikes found. The spike code itself was deleted once
+  the real sidebar, helper and installer replaced it.
 - The main checkout (`/Users/saif/Work/zenpilot`, branch `beSaif/site-github-stats`) has an
   unrelated uncommitted `site/index.html` change and stale copies of the design docs. Don't touch it.
 
@@ -65,9 +60,9 @@ Phases 1–5 are built (2026-12-06); status and what's left is under "Build stat
 These phases split cleanly across worktrees and agents:
 
 - **Phase 1** (handover + shared Stop, in `browser.py` / `server.py`). This is the base for the engine.
-- **Extension UI**: turn `spikes/mockup` into the real sidebar against the protocol in design §11.
+- **Extension UI**: build the real sidebar against the protocol in design §11.
   It can start right away with a fake engine.
-- **Native host + installer**: from `spikes/0a-native` and `spikes/0d-pkg`.
+- **Native host + installer**: from the 0a and 0d spikes.
 - **Phase 2 engine**: the agent loop on the Anthropic SDK (Sonnet 5.5 default) plus an
   OpenAI-compatible provider, and the effect gate. Depends on Phase 1's `server.py` refactors.
 - **AMO / site prep**: listing copy, privacy policy, reviewer notes.

@@ -5,7 +5,7 @@ assumption first, and each phase ships something usable on its own.
 
 ## Phase 0: spikes (answer the open questions before building)
 
-Status 2026-12-06 (details in `spikes/RESULTS.md`): 0a pass; 0b pass with a design change
+Status 2026-12-06 (details in [phase0-results.md](phase0-results.md)): 0a pass; 0b pass with a design change
 (fail-then-replay); 0c no restart-free path yet, fallback stands; 0d pass unsigned (signing waits
 for the Developer ID); 0e done: Sonnet 5.5 matched Opus 5.5 at about half the time and cost, so default to Sonnet; 0f researched, live test pending.
 

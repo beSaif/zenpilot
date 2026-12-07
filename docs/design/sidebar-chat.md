@@ -213,7 +213,7 @@ JSON; `hello` exchanges version ranges, highest common wins.
 
 ## Open questions
 
-Answered by Phase 0 (see `spikes/RESULTS.md`): native messaging and sidebar work in Zen; request
+Answered by Phase 0 (see [phase0-results.md](phase0-results.md)): native messaging and sidebar work in Zen; request
 bodies are readable and holds last minutes (but not past session end, hence fail-then-replay); no
 restart-free remote control yet; a per-user .pkg with python-build-standalone works (47 MB).
 
