@@ -14,10 +14,19 @@ const MODELS = {
   openrouter: [["anthropic/claude-sonnet-5.5", "Claude Sonnet 5.5"], ["anthropic/claude-opus-5.5", "Claude Opus 5.5"]],
 };
 const SUGGESTIONS = [
-  ["📝", "Apply for this job using my CV, stop before sending"],
-  ["🛒", "Fill my IKEA cart for a standing-desk setup"],
-  ["🗂", "Read my open tabs, note one line each, close them"],
+  "Apply for this job using my CV, stop before sending",
+  "Fill my IKEA cart for a standing-desk setup",
+  "Read my open tabs, note one line each, close them",
 ];
+
+// Appearance: Quiet (light) or Dusk (dark); "auto" follows the system. Kept per browser, before first paint.
+const THEME_KEY = "theme";
+function setTheme(t) {
+  if (t === "light" || t === "dark") document.documentElement.dataset.theme = t;
+  else delete document.documentElement.dataset.theme;
+  try { localStorage.setItem(THEME_KEY, t); } catch { /* a convenience only */ }
+}
+try { setTheme(localStorage.getItem(THEME_KEY) || "auto"); } catch { /* auto */ }
 
 function h(tag, attrs = {}, ...kids) {
   const el = document.createElement(tag);
@@ -564,10 +573,6 @@ async function openRouterSignIn() {
 }
 
 // ---------- chat ----------
-function modelLabel(id) {
-  for (const list of Object.values(MODELS)) for (const [k, v] of list) if (k === id) return v;
-  return id || "Pick a model";
-}
 
 function renderChat() {
   ui.view = "chat";
@@ -599,14 +604,14 @@ function emptyChat() {
   }
   return h("div", { class: "empty" },
     h("h2", {}, "What should zenpilot do?"),
-    SUGGESTIONS.map(([icon, text]) => h("button", { class: "chip", on: { click: () => sendTask(text) } }, h("span", {}, icon), h("span", {}, text))));
+    h("p", { class: "lede" }, "It clicks and types in this window while you watch. You can stop it any time."),
+    h("div", { class: "ideas" }, SUGGESTIONS.map((text) => h("button", { class: "idea", on: { click: () => sendTask(text) } }, text))));
 }
 
 // The composer is built once so a half-typed message survives re-renders.
 const composer = (() => {
-  const ta = h("textarea", { placeholder: "Ask zenpilot to do something…", rows: 2 });
+  const ta = h("textarea", { placeholder: "Ask zenpilot to do something", rows: 2 });
   const send = h("button", { class: "send", disabled: true, title: "Send", "aria-label": "Send" }, SEND_ICON());
-  const model = h("button", { class: "model", title: "Change model", on: { click: () => renderSettings() } });
   const submit = () => {
     const text = ta.value.trim();
     if (!text) return;
@@ -618,8 +623,8 @@ const composer = (() => {
   send.addEventListener("click", submit);
   ta.addEventListener("input", () => { send.disabled = !ta.value.trim(); store.set({ draft: ta.value }); });
   ta.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); } });
-  const el = h("div", { class: "composer" }, ta, h("div", { class: "bar" }, model, send));
-  return { el, ta, send, model };
+  const el = h("div", { class: "composer" }, ta, send);
+  return { el, ta, send };
 })();
 
 function renderFooter(focus) {
@@ -628,7 +633,6 @@ function renderFooter(focus) {
   clear(footer);
   const c = ui.chat;
   footer.append(c.running ? workingBar() : composer.el);
-  composer.model.textContent = modelLabel(ui.settings && ui.settings.model) + " ⌄";
   if (!c.running && focus) setTimeout(() => composer.ta.focus(), 0);
   const s = ui.settings;
   const where = !s ? "" : "Working in this window";
@@ -646,11 +650,12 @@ function workingBar() {
     const r = await request({ type });
     if (r.type === "error") add({ kind: "error", code: r.code, text: r.message });
   };
-  return h("div", { class: "working" },
-    h("span", { class: paused ? "pause-dot" : "spin" }),
-    h("span", { class: "now" }, paused ? "Paused. Reading still works." : ui.now || "Thinking…"),
-    h("button", { class: "btn small", on: { click: ctl(paused ? "chat.resume" : "chat.pause") } }, paused ? "Resume" : "Pause"),
-    h("button", { class: "btn small", on: { click: ctl("chat.stop") } }, "Stop"));
+  const waiting = waitingCard();
+  return h("div", { class: "run" },
+    h("span", { class: "live" + (paused || waiting ? " paused" : "") }),
+    h("span", { class: "now" }, paused ? "Paused" : waiting ? "Waiting for you" : "Working"),
+    !waiting && h("button", { class: "btn small", on: { click: ctl(paused ? "chat.resume" : "chat.pause") } }, paused ? "Resume" : "Pause"),
+    h("button", { class: "btn small stop", on: { click: ctl("chat.stop") } }, "Stop"));
 }
 
 async function sendTask(text, retried = false) {
@@ -702,17 +707,19 @@ function buildItem(item) {
       return h("div", { class: "banner err" }, h("span", {}, item.text),
         item.fix && h("button", { class: "btn small", on: { click: item.fix[1] } }, item.fix[0]));
     case "summary":
-      return h("div", { class: "summary" }, h("span", {}, `⏱ ${item.time}`), h("span", {}, `${item.steps} steps`), h("span", {}, usd(item.cost)));
+      return h("div", { class: "summary" }, `${item.steps} step${item.steps === 1 ? "" : "s"} · ${item.time}${item.cost ? ` · ${usd(item.cost)}` : ""}`);
     case "steps": {
       const done = item.list.filter((s) => s.status === "done").length;
       const running = item.list.some((s) => s.status === "running");
-      const el = h("details", { class: "steps", open: item.open },
-        h("summary", {}, `${done} step${done === 1 ? "" : "s"}${running ? "" : " done"}`),
-        h("ol", {}, item.list.map((s) => h("li", { class: s.status + (s.fresh ? " new" : ""), title: s.detail ? String(s.detail).slice(0, 400) : null },
+      const now = item.list.find((s) => s.status === "running");
+      const shown = item.list.filter((s) => s !== now);
+      const fold = h("details", { class: "steps", open: item.open },
+        h("summary", {}, `${done} step${done === 1 ? "" : "s"} done`),
+        h("ol", {}, shown.map((s) => h("li", { class: s.status + (s.fresh ? " new" : ""), title: s.detail ? String(s.detail).slice(0, 400) : null },
           h("span", { class: "d" }, STEP_GLYPH[s.status] || "·"), h("span", {}, s.label)))));
       item.list.forEach((s) => { s.fresh = false; }); // only a step's first render fades in
-      el.addEventListener("toggle", () => { item.open = el.open; });
-      return el;
+      fold.addEventListener("toggle", () => { item.open = fold.open; });
+      return h("div", { class: "act" }, now && h("div", { class: "now" }, h("i"), now.label), shown.length > 0 && fold);
     }
     case "question": return questionCard(item);
     case "approval": return approvalCard(item);
@@ -737,7 +744,7 @@ function buildItem(item) {
       if (item.answer) return h("div", { class: "resolved" }, item.answer === "yes" ? "✓ Zen restarted with remote control." : "Not restarted.");
       const always = h("input", { type: "checkbox" });
       return h("div", { class: "card attn" },
-        h("h3", {}, h("span", { class: "pill" }, "First"), "Restart Zen?"),
+        h("h3", {}, "Restart Zen first?"),
         h("p", { class: "muted small", style: "margin:0" }, "zenpilot needs Zen's remote control, which only turns on at launch. Your tabs come back."),
         h("label", { class: "toggle check-row" }, always, h("span", { class: "small" }, "Don't ask again")),
         h("div", { class: "row" },
@@ -786,7 +793,7 @@ function questionCard(item) {
     body.push(h("div", { class: q.kind === "choice" ? "col" : "row" }, btns));
   }
   return h("div", { class: "card" + (item.here ? " attn" : "") },
-    h("h3", {}, h("span", { class: "pill" }, "Asks"), "zenpilot has a question"),
+    h("h3", {}, "zenpilot has a question"),
     h("p", { style: "margin:0" }, q.text),
     !item.here && h("p", { class: "muted small", style: "margin:0" }, "Also shown in your other zenpilot window."),
     ...body);
@@ -830,9 +837,9 @@ function approvalCard(item) {
   yes.addEventListener("click", () => decide(true, [yes, no]));
   no.addEventListener("click", () => decide(false, [yes, no]));
   return h("div", { class: "card" + (item.here ? " attn" : "") },
-    h("h3", {}, h("span", { class: "pill" }, a.kind === "site" ? "Asks" : "Check"), copy[0]),
+    h("h3", {}, copy[0]),
     a.reason && h("p", { class: "muted small", style: "margin:0" }, a.reason),
-    a.kind !== "site" && h("div", { class: "dest" }, `${a.method || (a.kind === "send" ? "POST" : "GET")} ${site} › ${a.path || "/"}`),
+    a.kind !== "site" && h("div", { class: "dest" }, `${site}${a.path && a.path !== "/" ? a.path : ""}`),
     payloadView(a.payload),
     a.kind === "send" && h("p", { class: "muted small", style: "margin:0" }, "Nothing has been sent yet."),
     !item.here && h("p", { class: "muted small", style: "margin:0" }, "Also shown in your other zenpilot window."),
@@ -921,7 +928,16 @@ async function renderSettings() {
   const kind = providerKind(s) || "anthropic";
   const box = h("div", { class: "set" }, backHeader("Settings"));
   main.append(box);
-  if (!connected) box.append(h("p", { class: "note" }, "The helper app isn't running. Settings are kept by the helper."));
+  let theme = "auto";
+  try { theme = localStorage.getItem(THEME_KEY) || "auto"; } catch { /* auto */ }
+  const seg = h("div", { class: "seg", role: "radiogroup" }, [["auto", "Auto"], ["light", "Light"], ["dark", "Dark"]].map(([v, label]) =>
+    h("button", {
+      class: v === theme ? "on" : "", role: "radio", "aria-checked": String(v === theme),
+      on: { click: (e) => { setTheme(v); seg.querySelectorAll("button").forEach((b) => { b.classList.toggle("on", b === e.currentTarget); b.setAttribute("aria-checked", String(b === e.currentTarget)); }); } },
+    }, label)));
+  box.append(h("section", {}, h("label", {}, "Appearance"), seg,
+    h("span", { class: "muted small" }, "Auto matches your system's light or dark mode.")));
+  if (!connected) box.append(h("p", { class: "note" }, "The helper app isn't running. The settings below are kept by the helper."));
 
   // AI
   const ai = h("section", {}, h("label", {}, "AI"));

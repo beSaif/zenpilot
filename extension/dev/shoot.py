@@ -184,7 +184,7 @@ async def main() -> None:
         await click("Allow for this chat")
         await until("Read the job page")
         await click("Pause", "footer")
-        await until("Paused. Reading still works.")
+        await until("Resume")
         await shot("paused")
         await click("Resume", "footer")
         await asyncio.sleep(1)
