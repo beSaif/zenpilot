@@ -146,29 +146,38 @@
       }
     `);
     root.adoptedStyleSheets = [sheet];
-    root.innerHTML = `<div class="spot" hidden></div><div class="caret" hidden></div>
-      <div class="cur" hidden><span class="tap"></span><svg viewBox="0 0 24 28" aria-hidden="true">
-        <path d="M4 2.5v19.2l4.9-4.6 3.2 7.6 3.6-1.5-3.2-7.5h6.9z" fill="rgb(232, 96, 60)" stroke="#fff"
-          stroke-width="1.8" stroke-linejoin="round"/></svg></div>
-      <div class="edge" hidden></div>
-      <div class="bubble" role="region" aria-label="zenpilot guide" hidden><div class="notch"></div>
-        <div class="head"><span class="count"></span>
-          <button type="button" class="x" data-send="stop" aria-label="End the guide" title="End the guide">×</button></div>
-        <div class="say"></div><div class="why"></div>
-        <div class="typed"><code></code><button type="button" class="copy">Copy</button></div>
-        <div class="keys"></div>
-        <div class="going" hidden><span class="bar"><i></i></span><span>Keep going…</span></div>
-        <div class="nudge" role="status" hidden></div>
-        <div class="tip"></div>
-        <div class="row"><button type="button" class="soft" data-send="hint">Hint</button>
-          <button type="button" class="soft" data-send="do">Do it for me</button><span class="grow"></span>
-          <button type="button" class="ghost" data-send="skip">Skip</button>
-          <button type="button" class="primary" data-send="ok">Got it</button></div>
-        <div class="busy" hidden>Doing it for you…</div>
-        <div class="nice"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="10" fill="rgb(34, 197, 94)"/>
-          <path d="M5.6 10.4l2.9 2.9 5.9-6.2" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round"
-          stroke-linejoin="round"/></svg>Nice!</div>
-        <span class="live" aria-live="polite"></span></div>`;
+    // Built node by node: pages that require Trusted Types (Google's consent page) block innerHTML.
+    const h = (tag, attrs, ...kids) => {
+      const n = ["svg", "path", "circle"].includes(tag)
+        ? document.createElementNS("http://www.w3.org/2000/svg", tag) : document.createElement(tag);
+      for (const [k, v] of Object.entries(attrs || {})) n.setAttribute(k, v);
+      n.append(...kids);
+      return n;
+    };
+    const button = (send, cls, text, label) =>
+      h("button", {type: "button", class: cls, "data-send": send, ...(label && {"aria-label": label, title: label})}, text);
+    root.append(
+      h("div", {class: "spot", hidden: ""}), h("div", {class: "caret", hidden: ""}),
+      h("div", {class: "cur", hidden: ""}, h("span", {class: "tap"}),
+        h("svg", {viewBox: "0 0 24 28", "aria-hidden": "true"}, h("path", {d: "M4 2.5v19.2l4.9-4.6 3.2 7.6 3.6-1.5-3.2-7.5h6.9z",
+          fill: "rgb(232, 96, 60)", stroke: "#fff", "stroke-width": "1.8", "stroke-linejoin": "round"}))),
+      h("div", {class: "edge", hidden: ""}),
+      h("div", {class: "bubble", role: "region", "aria-label": "zenpilot guide", hidden: ""}, h("div", {class: "notch"}),
+        h("div", {class: "head"}, h("span", {class: "count"}), button("stop", "x", "\u00d7", "End the guide")),
+        h("div", {class: "say"}), h("div", {class: "why"}),
+        h("div", {class: "typed"}, h("code"), h("button", {type: "button", class: "copy"}, "Copy")),
+        h("div", {class: "keys"}),
+        h("div", {class: "going", hidden: ""}, h("span", {class: "bar"}, h("i")), h("span", null, "Keep going\u2026")),
+        h("div", {class: "nudge", role: "status", hidden: ""}),
+        h("div", {class: "tip"}),
+        h("div", {class: "row"}, button("hint", "soft", "Hint"), button("do", "soft", "Do it for me"), h("span", {class: "grow"}),
+          button("skip", "ghost", "Skip"), button("ok", "primary", "Got it")),
+        h("div", {class: "busy", hidden: ""}, "Doing it for you\u2026"),
+        h("div", {class: "nice"}, h("svg", {viewBox: "0 0 20 20", "aria-hidden": "true"},
+          h("circle", {cx: "10", cy: "10", r: "10", fill: "rgb(34, 197, 94)"}),
+          h("path", {d: "M5.6 10.4l2.9 2.9 5.9-6.2", fill: "none", stroke: "#fff", "stroke-width": "2.2",
+            "stroke-linecap": "round", "stroke-linejoin": "round"})), "Nice!"),
+        h("span", {class: "live", "aria-live": "polite"})));
     const $ = (sel) => root.querySelector(sel);
     g = globalThis.zenpilotGuide = {
       host, root, spot: $(".spot"), cur: $(".cur"), caret: $(".caret"), edge: $(".edge"), bubble: $(".bubble"),
@@ -377,7 +386,7 @@
       g.cur.style.transform = `translate(${pos[0]}px, ${pos[1]}px)`;
     }
     const resting = s.arrived && m && m.seen && !s.done;
-    g.cur.classList.toggle("tapping", !!resting && ["click", "select"].includes(act));
+    g.cur.classList.toggle("tapping", !!resting && !s.opened && ["click", "select"].includes(act));
 
     // The spotlight, 6px outside the visible part.
     if (m && m.seen) {
@@ -416,10 +425,16 @@
       const cx = (anchor.l + anchor.r) / 2, cy = (anchor.t + anchor.b) / 2;
       // Below, clear of the cursor that rests on the element.
       const below = Math.max(anchor.b + gap, s.el && pos && s.glide == null ? pos[1] + 30 : 0);
-      if (below + h <= vh - 8) { side = "top"; y = below; x = clamp(cx - w / 2, 8, vw - w - 8); }
-      else if (anchor.t - gap - h >= 8) { side = "bottom"; y = anchor.t - gap - h; x = clamp(cx - w / 2, 8, vw - w - 8); }
-      else if (anchor.r + gap + w <= vw - 8) { side = "left"; x = anchor.r + gap; y = clamp(cy - h / 2, 8, vh - h - 8); }
-      else if (anchor.l - gap - w >= 8) { side = "right"; x = anchor.l - gap - w; y = clamp(cy - h / 2, 8, vh - h - 8); }
+      // Named by where the notch goes: "top" is a bubble below the element.
+      const fits = {
+        top: below + h <= vh - 8 && [clamp(cx - w / 2, 8, vw - w - 8), below],
+        bottom: anchor.t - gap - h >= 8 && [clamp(cx - w / 2, 8, vw - w - 8), anchor.t - gap - h],
+        left: anchor.r + gap + w <= vw - 8 && [anchor.r + gap, clamp(cy - h / 2, 8, vh - h - 8)],
+        right: anchor.l - gap - w >= 8 && [anchor.l - gap - w, clamp(cy - h / 2, 8, vh - h - 8)],
+      };
+      // An open dropdown's menu drops below it: keep out of its way.
+      side = (s.opened ? ["bottom", "right", "left", "top"] : ["top", "bottom", "left", "right"]).find((k) => fits[k]) || "";
+      if (side) [x, y] = fits[side];
       else { x = clamp(cx - w / 2, 8, vw - w - 8); y = vh - h - 16; }
       if (side) {
         const n = g.notch.style;
@@ -495,7 +510,7 @@
     if (["tab", "link", "checkbox", "switch", "radio", "option"].includes(role)) return role === "option" ? "item" : role;
     if (role === "menuitem" || role === "menuitemcheckbox") return "menu item";
     if (tag === "a") return "link";
-    if (tag === "select") return "dropdown";
+    if (tag === "select" || role === "combobox") return "dropdown";
     if (tag === "input" && ["checkbox", "radio"].includes(type)) return type;
     if (tag === "input" || tag === "textarea") return "field";
     return tag === "button" || role === "button" ? "button" : "item";
@@ -526,7 +541,33 @@
   const native = el && el.tagName === "SELECT";
   if (s.done || !el && act !== "press") {
     // Nothing to watch: a step without a target only has its buttons.
-  } else if (act === "click" || act === "select" && !native) {
+  } else if (act === "select" && !native) {
+    // A custom dropdown: opening it is fine; clicking the item with the step's text completes the step.
+    const items = "[role=option], [role=menuitem], [role=menuitemradio], [role=menuitemcheckbox], [role=listitem], li";
+    const label = (n) => (n.innerText || n.textContent || "").replace(/\s+/g, " ").trim();
+    // Not el itself or its own label, say a "2023" it already shows, until it's open.
+    const ok = (n) => n && n !== el && !n.contains(el) && (s.opened || !el.contains(n));
+    on("click", (e) => {
+      const t = e.target, item = t.closest?.(items);
+      const hit = step.text ? [item, t].find((n) => ok(n) && norm(label(n)) === norm(step.text)) : null;
+      const picked = hit || (s.opened && ok(item) ? item : null);
+      if (picked) {
+        const value = label(picked);
+        s.hit = true;
+        return later(() => finish(s, "selected", step.text ? {value, matches: !!hit} : {value}));
+      }
+      if (inside(t)) {
+        if (s.opened) return;
+        s.opened = true;
+        rich(g.say, step.text ? `Now choose \u201c${step.text}\u201d` : "Now choose an option");
+        g.nudge.hidden = true;
+        s.key = "";
+        g.live.textContent = g.say.textContent;
+        return;
+      }
+      if (!t.closest?.("[role=listbox], [role=menu]")) wrong(e);
+    });
+  } else if (act === "click") {
     // On the click, not the press, and a tick later, so the page has handled it first.
     on("click", (e) => (inside(e.target) ? ((s.hit = true), later(() => finish(s, "clicked"))) : wrong(e)));
   } else if (act === "select") {

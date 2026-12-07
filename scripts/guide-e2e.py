@@ -70,7 +70,7 @@ def serve_fixtures() -> str:
 
 # Finds a control by its text in the page (for a wrong click), and the bubble's buttons in guide.js's sandbox.
 FIND_JS = """(text) => {
-  const el = [...document.querySelectorAll("button, a, [role=tab], [role=button]")]
+  const el = [...document.querySelectorAll("button, a, li, [role=tab], [role=button], [role=option], [role^=menuitem]")]
     .find((e) => e.textContent.trim() === text && e.checkVisibility());
   if (!el) return null;
   const r = el.getBoundingClientRect();
@@ -90,13 +90,13 @@ async def click_at(context: str, x: float, y: float) -> None:
 
 async def play_user(done: asyncio.Event, plan: dict) -> None:
     """Do each step the page shows, the way plan says: {n: "wrong:<text>" | "do" | "type:<text>"}."""
-    b, seen = server.browser, set()
+    b, seen = server.browser, []
     while not done.is_set():
         g = b._guide
-        if not g or id(g["fut"]) in seen or g["fut"].done():
+        if not g or any(f is g["fut"] for f in seen) or g["fut"].done():
             await asyncio.sleep(0.2)
             continue
-        seen.add(id(g["fut"]))  # a replay shows the same step ids again
+        seen.append(g["fut"])  # by object: a replay shows the same step ids again
         n, step, ref = len(seen), g["step"], g["ref"]
         await asyncio.sleep(READ_SECONDS)
         how = plan.get(n, "")
@@ -115,11 +115,19 @@ async def play_user(done: asyncio.Event, plan: dict) -> None:
                 if at := await b.run(ref.context, BUBBLE_JS, "ok", sandbox="zenpilot"):
                     await click_at(ref.context, *at)
             elif action == "press":
+                if ref.shared_id:  # into the field the step points at
+                    await b.run(ref.context, "(el) => el.focus()", {"sharedId": ref.shared_id})
                 await b._keys(ref, parse_keys(text or "Enter"))
             elif action in ("type", "select"):
                 if action == "type":
                     await b._click(ref)
                     await b.run(ref.context, SELECT_CONTENT_JS, {"sharedId": ref.shared_id})
+                elif not await b.run(ref.context, "(el) => el.tagName === 'SELECT'", {"sharedId": ref.shared_id}):
+                    await b._click(ref)  # a page's own dropdown: open it, then click the option
+                    await asyncio.sleep(1.5)
+                    if at := await b.run(ref.context, FIND_JS, text):
+                        await click_at(ref.context, *at)
+                    continue
                 else:  # a native select takes typed letters when focused
                     await b.run(ref.context, "(el) => el.focus()", {"sharedId": ref.shared_id})
                 for ch in text:
@@ -135,7 +143,11 @@ async def play_user(done: asyncio.Event, plan: dict) -> None:
                     "input.performActions", {"context": ref.context, "actions": [pointer | {"actions": [move]}]}
                 )
             else:
-                await b._click(ref)
+                for _ in range(3):  # a page still loading can swallow a click; a person clicks again
+                    await b._click(ref)
+                    await asyncio.sleep(4)
+                    if g["fut"].done():
+                        break
         except Exception as e:  # the page changed under us: the next step will say
             print(f"  user: step {n} failed: {e!r}")
 
@@ -226,7 +238,7 @@ LIVE = {
     ),
     "osm": (
         "https://www.openstreetmap.org/",
-        "Show me how to get directions from the Brandenburg Gate to Alexanderplatz in Berlin.",
+        "On this map, show me how to get directions from the Brandenburg Gate to Alexanderplatz in Berlin.",
         {},
         lambda text: "Distance" in text,
         3,
@@ -257,6 +269,8 @@ async def scenario(name: str, provider_settings: dict) -> bool:
         events.append(ev)
         if film:
             film.emit(ev)
+        if ev["type"] == "step" and ev["status"] == "running":
+            print(f"  [{ev['step']}] {ev['label']} ...", flush=True)
         if ev["type"] == "step" and ev["status"] != "running":
             print(f"  [{ev['step']}] {ev['label']}: {ev['status']} {ev.get('detail', '')[:100]}")
         if ev["type"] == "turn.end":
@@ -273,7 +287,7 @@ async def scenario(name: str, provider_settings: dict) -> bool:
             reason = "timeout"
             print("  -> timed out (the scripted user is stuck on a step)")
         steps = lesson.latest(c)
-        page = await server.call_tool("get_text")
+        page = await server.call_tool("read_page")
         ok = reason == "done" and len(steps) >= least and check(str(page))
         print(f"  lesson: {len(steps)} steps, ${c.usd:.3f}. {'PASS' if ok else 'FAIL'}")
         print("  reply:", c.messages[-1]["text"][:400].replace("\n", " / "))
@@ -281,7 +295,7 @@ async def scenario(name: str, provider_settings: dict) -> bool:
             await server.call_tool("navigate", url=start)
             c.provider = None
             again = await lesson.replay(c, emit, practice=True)
-            page = await server.call_tool("get_text")
+            page = await server.call_tool("read_page")
             ok = again == "done" and check(str(page))
             print(f"  practice replay without a model: {again}. {'PASS' if ok else 'FAIL'}")
         return ok

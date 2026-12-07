@@ -73,6 +73,15 @@
   .checks { display: grid; gap: 4px; margin: 0; padding: 0; border: 0; }
   .checks legend { padding: 0; margin: 8px 0 4px; font-size: 12px; font-weight: 600; }
   .checks label { display: flex; align-items: center; gap: 6px; }
+  .combo { position: relative; }
+  .combo [role=combobox] { display: flex; align-items: center; justify-content: space-between; width: 100%; height: 30px; padding: 0 8px; border: 1px solid var(--line); border-radius: 6px; background: #fff; text-align: left; }
+  .combo [role=combobox] svg { width: 12px; height: 12px; color: var(--muted); }
+  .combo [role=combobox][aria-expanded=true] { border-color: var(--brand); box-shadow: 0 0 0 3px var(--brand-soft); }
+  .combo [role=listbox] { position: absolute; left: 0; right: 0; top: calc(100% + 4px); z-index: 4; margin: 0; padding: 4px; list-style: none; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: 0 8px 24px rgba(16,24,40,.14); }
+  .combo [role=listbox][hidden] { display: none; }
+  .combo [role=option] { padding: 6px 8px; border-radius: 5px; cursor: pointer; }
+  .combo [role=option]:hover { background: var(--soft); }
+  .combo [role=option][aria-selected=true] { color: var(--brand); font-weight: 600; }
   .vis-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; margin-top: 8px; }
   .vis-grid button { height: 34px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); display: grid; place-items: center; }
   .vis-grid button[aria-pressed=true] { border-color: var(--brand); background: var(--brand-soft); }
@@ -168,6 +177,14 @@
         <label><input type="checkbox" name="year" value="2025" checked> 2025</label>
         <label><input type="checkbox" name="year" value="2026" checked> 2026</label>
       </fieldset>
+      <span class="field-label" id="fyLabel">Fiscal year</span>
+      <div class="combo">
+        <button type="button" id="fiscalYear" role="combobox" aria-labelledby="fyLabel" aria-haspopup="listbox"
+          aria-expanded="false" aria-controls="fyList"><span>2026</span><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5l3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.5"/></svg></button>
+        <ul role="listbox" id="fyList" aria-labelledby="fyLabel" hidden>
+          <li role="option">2022</li><li role="option">2023</li><li role="option">2024</li><li role="option">2025</li><li role="option" aria-selected="true">2026</li>
+        </ul>
+      </div>
     </section>
     <h2>Visualizations</h2>
     <section>
@@ -360,6 +377,20 @@ document.querySelector(".vis-grid").addEventListener("click", (e) => {
 });
 document.getElementById("gridlines").addEventListener("change", (e) => { grid = e.target.checked; draw(); });
 draw();
+
+// fiscal year dropdown (not a native select)
+const fy = document.getElementById("fiscalYear"), fyList = document.getElementById("fyList");
+const fyOpen = (open) => { fyList.hidden = !open; fy.setAttribute("aria-expanded", String(open)); };
+fy.addEventListener("click", () => fyOpen(fyList.hidden));
+fyList.addEventListener("click", (e) => {
+  const o = e.target.closest("[role=option]");
+  if (!o) return;
+  for (const x of fyList.children) x.setAttribute("aria-selected", String(x === o));
+  fy.querySelector("span").textContent = o.textContent;
+  fyOpen(false);
+  toast("Showing fiscal year " + o.textContent);
+});
+document.addEventListener("click", (e) => { if (!e.target.closest(".combo")) fyOpen(false); });
 
 // export menu
 const exportBtn = document.getElementById("exportBtn"), menu = document.getElementById("exportMenu");

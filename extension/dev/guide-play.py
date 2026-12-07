@@ -59,6 +59,11 @@ def serve() -> int:
         def log_message(self, *a) -> None:
             pass
 
+        def end_headers(self) -> None:
+            if self.path.startswith("/strict-tt.html"):  # like Google's consent page
+                self.send_header("Content-Security-Policy", "require-trusted-types-for 'script'")
+            super().end_headers()
+
     handler = functools.partial(Quiet, directory=str(ROOT / "tests" / "fixture"))
     httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
@@ -296,6 +301,42 @@ async def main() -> bool:
         )
         await asyncio.sleep(0.8)
 
+        # 4b. A custom dropdown (a combobox button and a listbox): opening it is fine, the item completes it.
+        fiscal = await node("document.getElementById('fiscalYear')")
+
+        def option(text: str) -> str:
+            return (
+                f"(() => {{ const r = {by_text('#fyList li', text)}.getBoundingClientRect();"
+                " return [r.left + r.width / 2, r.top + r.height / 2]; })()"
+            )
+
+        await show(fiscal, step("cs1", 'Set "Fiscal year" to 2023', "select", n=4, total=5, text="2023"))
+        await asyncio.sleep(1.1)
+        await click_el(fiscal)
+        await asyncio.sleep(0.6)
+        quiet = inbox.empty()
+        say = await js("globalThis.zenpilotGuide.say.textContent", "zenpilot")
+        check("custom select: opening it is neither done nor wrong", quiet)
+        check("custom select: bubble says what to choose", say == "Now choose 2023", say)
+        await shot("custom-select-open", 0.3)
+        await click(*(await js(option("2023"))))
+        d = await message("done")
+        want = {"id": "cs1", "event": "done", "how": "selected", "value": "2023", "matches": True}
+        check("custom select: the item completes it", d == want, d)
+        await asyncio.sleep(0.9)
+        await show(fiscal, step("cs2", 'Set "Fiscal year" to 2024', "select", n=4, total=5, text="2024"))
+        await asyncio.sleep(1.1)
+        await click_el(fiscal)
+        await asyncio.sleep(0.3)
+        await click(*(await js(option("2022"))))
+        d = await message("done")
+        check(
+            "custom select: another item is matches false",
+            bool(d and d["value"] == "2022" and d["matches"] is False),
+            d,
+        )
+        await asyncio.sleep(0.9)
+
         # 5. Hover.
         amount = await node(by_text("#salesFields li", "ΣAmount"))
         await show(amount, step("h1", 'Point at "Amount" in the Data pane', "hover", n=1, total=None))
@@ -438,6 +479,46 @@ async def main() -> bool:
         await guide("off")
         gone = await js("document.querySelector('zenpilot-guide') === null")
         check("off: removes the overlay", gone)
+
+        # 12. A page that requires Trusted Types, where innerHTML throws.
+        await b.send(
+            "browsingContext.navigate",
+            {"context": ctx, "url": url.replace("guide.html", "strict-tt.html"), "wait": "complete"},
+        )
+        enforced = await js(
+            "(() => { try { document.body.insertAdjacentHTML('beforeend', '<b></b>'); return false; }"
+            " catch { return true; } })()"
+        )
+        check("trusted types: the page enforces them", enforced)
+        accept = await node("document.getElementById('accept')")
+        await show(accept, step("tt1", 'Click "Accept all"', n=1, total=1))
+        await shot("trusted-types", 1.2)
+        await click_el(accept)
+        d = await message("done")
+        check("trusted types: the overlay works there", bool(d and d["id"] == "tt1"), d)
+        await guide("off")
+        from zenpilot.browser import BADGE_JS  # noqa: PLC0415  (only for this report)
+
+        r = await b.send(
+            "script.callFunction",
+            {
+                "functionDeclaration": BADGE_JS,
+                "target": {"context": ctx, "sandbox": "zenpilot"},
+                "arguments": [
+                    arg("on"),
+                    {"type": "channel", "value": {"channel": "zenpilot"}},
+                    arg("Working"),
+                    arg([]),
+                    arg(0),
+                ],
+                "awaitPromise": False,
+            },
+        )
+        print(
+            "INFO the badge (BADGE_JS) on a Trusted Types page:",
+            r["type"],
+            r.get("exceptionDetails", {}).get("text", "ok"),
+        )
 
         failed = [r for r in results if not r[1]]
         print(f"\n{len(results) - len(failed)}/{len(results)} passed; {len(shots)} screenshots in {OUT}")
