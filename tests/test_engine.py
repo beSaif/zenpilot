@@ -25,7 +25,7 @@ from zenpilot.safety import Config, load_config, set_config_value
 @pytest.fixture(autouse=True)
 def chat_settings_reset(monkeypatch):
     """The engine changes server.py's per-process settings; other tests get MCP's back."""
-    for name in ("_zen", "_scope", "_scope_open", "_chat_gate", "_asker", "_call_seconds"):
+    for name in ("_zen", "_scope", "_scope_open", "_chat_gate", "_asker", "_call_seconds", "_chat"):
         monkeypatch.setattr(server, name, getattr(server, name))
 
 
@@ -414,6 +414,47 @@ async def test_a_chat_runs_over_the_socket(engine, monkeypatch, tools):
     got = await s.recv("chat")
     assert got["messages"][1]["text"] == "Done." and got["messages"][1]["steps"][0]["label"] == "Click r1"
     assert [i["chat"] for i in engine.store().list()] == [started["chat"]]  # saved, encrypted
+
+
+async def test_didnt_work_saves_a_report_with_the_chats_browser_calls(engine, monkeypatch, tools, tmp_path):
+    script = [{"tools": [{"name": "click", "input": {"ref": "r1"}}]}, {"text": "Done."}]
+    monkeypatch.setattr(main, "make", lambda settings, keys: Scripted(list(script)))
+    monkeypatch.setattr(main, "finish_task", lambda: asyncio.sleep(0))
+    monkeypatch.setattr(main.Engine, "state", lambda self: {"type": "state", "running": self.running})
+    log = tmp_path / "audit.jsonl"
+    tagged = []
+    tools.answers["click"] = lambda **kw: tagged.append(server._chat) or "clicked"
+    s = await engine.connect()
+    s.send(type="keys", anthropic=None, openai=None, storage="ab" * 32)
+    s.send(type="chat.send", id="1", chat=None, text="Click it on example.com")
+    chat = (await s.recv("chat.started"))["chat"]
+    await s.recv("turn.end")
+    await asyncio.sleep(0.05)
+    assert tagged == [chat] and server._chat is None  # the audit log's tag is on only while the task runs
+    lines = [
+        {
+            "ts": "2026-12-07T10:00:00+00:00",
+            "tool": t,
+            "params": {"ref": "r1"},
+            "domain": "example.com",
+            "ok": False,
+            "error": "Ref r1 is stale",
+            "ms": 12,
+            **({"chat": c} if c else {}),
+        }
+        for t, c in (("click", chat), ("navigate", None), ("hover", "someotherchat"))
+    ]
+    log.write_text("".join(json.dumps(r) + "\n" for r in lines))
+    monkeypatch.setattr(main, "load_config", lambda: SimpleNamespace(audit_log=log, report_dir=tmp_path / "reports"))
+    s.send(type="feedback", id="2", chat=chat, note="It clicked the wrong button.")
+    path = Path((await s.recv("ok"))["path"])
+    text = path.read_text()
+    assert path.parent == tmp_path / "reports" and chat in path.name
+    assert "It clicked the wrong button." in text and "**You:** Click it on example.com" in text
+    assert "- ✓ Click r1" in text and "| click |" in text
+    assert "| navigate |" not in text and "| hover |" not in text  # other chats' and Claude Code's calls
+    s.send(type="feedback", id="3", chat="nosuchchat", note="")
+    assert (await s.recv("error"))["message"] == "No such chat."
 
 
 async def test_no_key_is_an_error_the_sidebar_can_show(engine):

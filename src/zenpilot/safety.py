@@ -475,8 +475,10 @@ def audit(
     ms: float,
     error: str | None = None,
     tab: str | None = None,
+    chat: str | None = None,
 ):
-    """Add a call to the audit log. tab is the tab id it worked on, which params may not name."""
+    """Add a call to the audit log. tab is the tab id it worked on, which params may not name; chat is the
+    sidebar chat whose task made the call."""
     if cfg.audit_redact_urls:
         params = {k: _URL_TAIL.sub(r"\1", v) if isinstance(v, str) else v for k, v in params.items()}
         error = error and _URL_TAIL.sub(r"\1", error)
@@ -492,6 +494,8 @@ def audit(
         record["error"] = error
     if tab:
         record["tab"] = tab
+    if chat:
+        record["chat"] = chat
     cfg.audit_log.parent.mkdir(parents=True, exist_ok=True)
     with cfg.audit_log.open("a") as f:
         f.write(json.dumps(record) + "\n")

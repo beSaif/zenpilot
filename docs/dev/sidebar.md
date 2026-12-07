@@ -21,6 +21,12 @@ OPENAI_API_KEY=... uv run zenpilot chat --provider openai --base-url https://ope
 Approval cards become y/n prompts (`--yes` / `--no` answer them all). Point it at a test Zen with
 `ZENPILOT_CONFIG` as in [live-testing.md](live-testing.md).
 
+## When a task didn't work
+
+"Didn't work?" under a reply saves `~/.local/state/zenpilot/reports/*_flagged_<chat>.md`: the user's
+note, the chat with each step (and a failed step's error), and the chat's rows from the audit log,
+which carry `"chat": "<id>"` for calls the sidebar made. `zenpilot log --errors` shows all failures.
+
 ## Providers
 
 - `anthropic`: the Anthropic API, `claude-sonnet-5-5` by default, `claude-opus-5-5` in settings.

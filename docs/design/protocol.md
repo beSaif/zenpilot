@@ -43,6 +43,7 @@ against this file. Change it only together with all sides.
 | `chats.delete` | `id`, `chat` (id or `"*"`) | reply `ok` |
 | `helper.update` | `id` | reply `ok` or `error` |
 | `zen.restart` | `id` | restart Zen with remote control (offered before a task) |
+| `feedback` | `id`, `chat`, `note` | "Didn't work": save a report on the chat; reply `ok` with `path` |
 
 ## Engine → extension
 

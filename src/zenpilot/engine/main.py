@@ -17,7 +17,7 @@ import sys
 import time
 from contextlib import suppress
 
-from .. import enginesock, handover, server
+from .. import enginesock, handover, report, server
 from ..gate import urls
 from ..safety import domain_of, load_config
 from ..zen import ZenError, launch, port_open
@@ -232,6 +232,18 @@ class Engine:
                 if c != self.running:
                     self.chats.pop(c, None)
             ok()
+        elif kind == "feedback":  # "Didn't work": save a report on the chat for the developers
+            chat = self.chats.get(str(msg.get("chat")))
+            record = chat.record() if chat else self.store().load(str(msg.get("chat")))
+            if record is None:
+                return error("internal", "No such chat.")
+            about = f"{self.settings['provider']} {self.settings['model']}"
+            text = report.flagged(record, str(msg.get("note") or ""), load_config().audit_log, about)
+            try:
+                path = report.save_flagged(load_config().report_dir, record["chat"], text)
+            except OSError as e:
+                return error("internal", f"Couldn't save the report: {e}")
+            client.send({"type": "ok", "re": ident, "path": str(path)})
         elif kind == "zen.restart":
             if self.running:
                 return error("busy", "A task is running; restart Zen when it's done.")
@@ -303,6 +315,7 @@ class Engine:
         chat.gate.failed.clear()
         chat.gate.last = None
         server.set_gate(None if ask == "nothing" else chat.gate)
+        server.set_chat(chat.id)
         server.browser.sync_control()  # a Stop pressed in Claude Code, which this process may not have seen
         if server.browser.stopped:  # a new message after Stop means go on, for every zenpilot
             server.browser.stopped = False
@@ -315,6 +328,7 @@ class Engine:
             self.emit({"type": "error", "code": "internal", "message": f"Something went wrong in zenpilot ({e})."})
             self.emit({"type": "turn.end", "chat": chat.id, "reason": "error"})
         finally:
+            server.set_chat(None)
             await finish_task()
             if self.settings.get("save_chats"):
                 with suppress(OSError):

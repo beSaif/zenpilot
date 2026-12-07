@@ -169,6 +169,19 @@ async def main() -> None:
         await until("Happy to talk any time", 30)  # the end of the reply
         await until("steps done")
         await shot("chat-done")
+        await click("Didn't work?")
+        await until("Nothing is sent")
+        await js("document.querySelector('.flag textarea').value = 'It picked the wrong location.'")
+        await shot("flag-open")
+        await click("Save", ".flag")
+        await until("Saved for the developers")
+        await shot("flag-saved")
+
+        # The restart countdown, shown without restarting: Cancel puts the message back.
+        await js("ui.settings = { ...ui.settings, restart_without_asking: true }; startRestart('Find a flight to Lisbon')")
+        await until("Your tabs and this message come back")
+        await shot("restart-countdown")
+        await click("Cancel", "footer")
 
         await js("document.getElementById('settingsBtn').click()")
         await until("Most steps per task")

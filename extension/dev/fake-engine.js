@@ -73,6 +73,8 @@ class FakeEngine {
         return ok();
       case "zen.restart":
         return setTimeout(() => { this.remote = true; ok(); }, 1200 * this.speed);
+      case "feedback":
+        return setTimeout(() => this.emit({ type: "ok", re, path: `~/.local/state/zenpilot/reports/flagged_${msg.chat}.md` }), 300 * this.speed);
       case "helper.update":
         return setTimeout(ok, 800 * this.speed);
       case "chats.list":

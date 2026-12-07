@@ -231,5 +231,6 @@ async def _run(chat: Chat, call, emit: Callable[[dict], None], n: int) -> Result
     record["status"] = "failed" if result.error else "done"
     first = (result.text.strip().splitlines() or [""])[0]
     detail = first if len(first) <= DETAIL_CHARS else first[: DETAIL_CHARS - 1] + "…"
+    record["detail"] = detail
     emit(step | {"status": record["status"], "detail": detail})
     return result

@@ -224,6 +224,7 @@ function chatFrom(id, messages) {
     else {
       if (m.steps && m.steps.length) c.items.push({ kind: "steps", list: m.steps.map(stepFrom), open: false });
       if (m.text) c.items.push({ kind: "bot", text: m.text });
+      c.items.push({ kind: "flag", chat: id });
     }
   }
   return c;
@@ -321,9 +322,11 @@ function endTurn(ev) {
   else {
     const lastUser = c.items.map((i) => i.kind).lastIndexOf("user");
     if (ev.summary && !c.items.slice(lastUser).some((i) => i.kind === "bot")) add({ kind: "bot", text: ev.summary });
-    const secs = Math.round((Date.now() - c.startedAt) / 1000);
-    add({ kind: "summary", time: secs >= 60 ? `${Math.floor(secs / 60)}m ${secs % 60}s` : `${secs}s`, steps: c.steps, cost: c.taskUsd });
   }
+  const secs = Math.round((Date.now() - c.startedAt) / 1000);
+  add({ kind: "flag", chat: c.id, summary: ev.reason === "done"
+    ? `${c.steps} step${c.steps === 1 ? "" : "s"} · ${secs >= 60 ? `${Math.floor(secs / 60)}m ${secs % 60}s` : `${secs}s`}${c.taskUsd ? ` · ${usd(c.taskUsd)}` : ""}`
+    : "" });
   c.prevUsd += c.taskUsd;
   c.taskUsd = 0;
   refreshChrome();
@@ -745,8 +748,7 @@ function buildItem(item) {
     case "error":
       return h("div", { class: "banner err" }, h("span", {}, item.text),
         item.fix && h("button", { class: "btn small", on: { click: item.fix[1] } }, item.fix[0]));
-    case "summary":
-      return h("div", { class: "summary" }, `${item.steps} step${item.steps === 1 ? "" : "s"} · ${item.time}${item.cost ? ` · ${usd(item.cost)}` : ""}`);
+    case "flag": return flagRow(item);
     case "steps": {
       const done = item.list.filter((s) => s.status === "done").length;
       const running = item.list.some((s) => s.status === "running");
@@ -781,6 +783,30 @@ function buildItem(item) {
         }, "Take over"));
   }
   return h("div");
+}
+
+// Under each reply: the task's numbers and "Didn't work?", which saves a report on the chat (its
+// steps and browser calls, and the user's note) to the helper's reports folder for the developers.
+function flagRow(item) {
+  const row = h("div", { class: "summary" }, item.summary && h("span", {}, item.summary));
+  if (item.flag === "sent") row.append(h("span", {}, "✓ Saved for the developers"));
+  else if (item.flag !== "open") {
+    row.append(h("button", { class: "link", on: { click: () => { item.flag = "open"; refresh(item); item.el.querySelector("textarea")?.focus(); } } }, "Didn't work?"));
+  }
+  if (item.flag !== "open") return row;
+  const note = h("textarea", { class: "field", rows: 2, placeholder: "What went wrong? (optional)" });
+  const why = h("span", { class: "muted small" });
+  const save = h("button", { class: "btn primary small", on: { click: async () => {
+    save.disabled = true;
+    const r = await request({ type: "feedback", chat: item.chat, note: note.value.trim() });
+    if (r.type === "error") { save.disabled = false; why.textContent = r.message; return; }
+    item.flag = "sent";
+    refresh(item);
+  } } }, "Save");
+  const cancel = h("button", { class: "btn small", on: { click: () => { item.flag = undefined; refresh(item); } } }, "Cancel");
+  return h("div", { class: "flag" }, row,
+    h("p", { class: "muted small" }, "Saves this chat, its steps and the browser's log of them on your Mac, for fixing zenpilot. Nothing is sent."),
+    note, h("div", { class: "row" }, save, cancel), why);
 }
 
 function answered(text) { return h("div", { class: "resolved" }, text); }
@@ -835,8 +861,10 @@ function restartBar() {
   const label = h("span", { class: "now" },
     r.going ? "Restarting Zen…" : r.left != null ? `Restarting Zen in ${r.left}` : "Restart Zen to start?");
   r.label = label;
-  return h("div", { class: "run", title: "zenpilot needs Zen's remote control, which only turns on when Zen starts. Your tabs come back." },
-    h("span", { class: "live paused" }), label,
+  return h("div", { class: "run" },
+    h("span", { class: "live paused" }),
+    h("span", { class: "now two" }, label,
+      h("small", {}, "So zenpilot can work in Zen. Your tabs and this message come back.")),
     !r.going && r.left == null && h("button", { class: "btn small", on: { click: restartNow } }, "Restart"),
     !r.going && h("button", { class: "btn small", on: { click: cancelRestart } }, "Cancel"));
 }

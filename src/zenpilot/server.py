@@ -242,12 +242,19 @@ _scope: set[str] | None = None  # set_scope: the sites this task may use without
 _scope_open = False  # the sites of the open tabs join the scope at the next call
 _chat_gate = False  # set_gate was called: the chat engine owns browser.gate
 _any_site = False  # set_any_site: the chat's hands-off setting, every site allowed without asking
+_chat: str | None = None  # set_chat: the sidebar chat whose task is running, for the audit log
 
 
 def set_zen(profile: str | None, port: int) -> None:
     """Drive this Zen profile and port instead of the config's, in this process (the chat's [chat] section)."""
     global _zen
     _zen = (profile, port)
+
+
+def set_chat(chat: str | None) -> None:
+    """Tag the audit log's entries with this chat until set_chat(None), so a chat's calls can be found later."""
+    global _chat
+    _chat = chat
 
 
 def set_any_site(on: bool) -> None:
@@ -761,7 +768,7 @@ def tool(mutates: bool = False, redact: tuple[str, ...] = ()):
                     if kwargs.get(arg) and (element := browser.ref_key(kwargs[arg])):
                         params[name] = element
                 try:
-                    audit(cfg, fn.__name__, params, _domain.get(), ok, ms, error, _tab_id.get())
+                    audit(cfg, fn.__name__, params, _domain.get(), ok, ms, error, _tab_id.get(), _chat)
                 except OSError as e:
                     print(f"zenpilot: audit log write failed: {e}", file=sys.stderr)
                 if finding and session_report.record_call(fn.__name__, _domain.get(), ms, error):
