@@ -1,7 +1,10 @@
 """End-to-end check of the whole sidebar: real extension -> Zen -> host -> chat engine -> model -> Zen.
 
-    ANTHROPIC_API_KEY=sk-... uv run python scripts/sidebar-e2e.py
-    uv run python scripts/sidebar-e2e.py --provider claude-code     # your Claude plan, no key
+    uv run python scripts/sidebar-e2e.py                            # Sonnet on your API key (the default)
+    uv run python scripts/sidebar-e2e.py --provider claude-code     # your Claude plan: slower, longer waits
+
+The key comes from ANTHROPIC_API_KEY, else from the one the sidebar stored in your keychain (macOS may
+ask once to let `security` read it).
 
 Two throwaway Zens: the sidebar runs in zp-test-e2e-ui (port 9421) and the engine works in
 zp-test-e2e-work (port 9422), because this script and the engine can't share one Zen's BiDi session.
@@ -26,8 +29,16 @@ UI, UI_PORT = "zp-test-e2e-ui", 9421
 WORK, WORK_PORT = "zp-test-e2e-work", 9422
 PROVIDER = sys.argv[sys.argv.index("--provider") + 1] if "--provider" in sys.argv else "anthropic"
 KEY = os.environ.pop("ANTHROPIC_API_KEY", "")
+if PROVIDER == "anthropic" and not KEY:  # the key the sidebar saved (service zenpilot, account anthropic)
+    found = subprocess.run(
+        ["/usr/bin/security", "find-generic-password", "-s", "zenpilot", "-a", "anthropic", "-w"],
+        capture_output=True,
+        text=True,
+    )
+    KEY = found.stdout.strip() if found.returncode == 0 else ""
 if PROVIDER == "anthropic" and not KEY:
-    sys.exit("Set ANTHROPIC_API_KEY, or pass --provider claude-code.")
+    sys.exit("No Anthropic key: set ANTHROPIC_API_KEY or save one in the sidebar, or pass --provider claude-code.")
+SLOW = 2.5 if PROVIDER == "claude-code" else 1  # the Claude plan can take 2 min on a task Sonnet does in 30 s
 ID = "sidebar@zenpilot.codesaif.dev"
 UUID = str(uuid.UUID("5e1d0b7a-2c3f-4d8e-9a6b-7c1f0e2d3a4c"))
 NAME = "zenpilot_e2e"
@@ -39,6 +50,8 @@ os.environ["MOZ_REMOTE_ALLOW_SYSTEM_ACCESS"] = "1"  # to drive the sidebar page;
 (DIR / "config.toml").write_text(
     f'prompts = false\nallowlist = ["example.com", "httpbin.org"]\n\n[chat]\nprofile = "{WORK}"\nport = {WORK_PORT}\n'
 )
+(DIR / "state/engine").mkdir(parents=True, mode=0o700)  # the default is hands-off; this run checks the approval card
+(DIR / "state/engine/settings.json").write_text('{"ask_before": "sending"}')
 
 from zenpilot import enginesock, host, zen  # noqa: E402  (after the environment above)
 from zenpilot.bidi import BiDi  # noqa: E402
@@ -111,7 +124,7 @@ async def main() -> int:
             return res["result"].get("value")
 
         async def until(text: str, timeout: float = 60) -> bool:
-            for _ in range(int(timeout * 4)):
+            for _ in range(int(timeout * SLOW * 4)):
                 if await js(f"window.__has({json.dumps(text)})"):
                     return True
                 await asyncio.sleep(0.25)

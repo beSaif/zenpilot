@@ -39,7 +39,7 @@ Approval cards become y/n prompts (`--yes` / `--no` answer them all). Point it a
 | Live (gate, handover, MCP path) | `ZENPILOT_TEST_PROFILE=zp-test-int ZENPILOT_TEST_PORT=9420 scripts/live-test.sh .` |
 | Bench: the Phase 0e tasks on the chat loop | `ANTHROPIC_API_KEY=... scripts/bench-chat.sh` then `scripts/bench-chat.sh --report` |
 | Bench without a model | `scripts/bench-chat.sh --scripted` |
-| Whole chain: extension → host → engine → model → Zen | `ANTHROPIC_API_KEY=... uv run python scripts/sidebar-e2e.py` (or `--provider claude-code`) |
+| Whole chain: extension → host → engine → model → Zen | `uv run python scripts/sidebar-e2e.py` (Sonnet on your API key; `--provider claude-code` is slower) |
 | Host round trip with a stand-in engine | `uv run python scripts/host-e2e.py` |
 | Sidebar screens against the fake engine | `uv run python extension/dev/shoot.py OUT_DIR` |
 
