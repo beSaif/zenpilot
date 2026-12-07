@@ -4,7 +4,11 @@
 //
 // It acts like a native port (postMessage, onMessage, onDisconnect) and scripts one realistic task:
 // a site approval, streamed text, steps, a question, a send approval, cost, then turn.end.
-// Type "busy" in a task to get the "Claude Code is using Zen" flow.
+// Type "busy" in a task to get the "Claude Code is using Zen" flow. A chat.send with mode "guide"
+// (Show me) plays a 4-step lesson instead; guide.replay and guide.export work on its chat.
+//
+// Playback for demo videos: set storage key "play" (a URL of a JSON file, or the object itself) and
+// the next chat.send replays {"events": [{"t": seconds, "msg": {...}}]} instead of a script.
 class FakeEngine {
   constructor() {
     const listeners = () => {
@@ -115,15 +119,46 @@ class FakeEngine {
         return ok();
       }
       case "chat.send":
-        return this.send(msg);
+        return this.play(msg).catch((e) => console.warn("fake engine playback:", e)).then((played) => played || this.send(msg));
+      case "guide.replay": {
+        const c = this.chats.find((x) => x.chat === msg.chat);
+        const lesson = c && [...c.messages].reverse().find((m) => m.lesson)?.lesson;
+        if (!lesson) return this.emit({ type: "error", re, code: "internal", message: "This chat has no lesson to replay." });
+        return this.send({ ...msg, text: msg.practice ? "Practice this lesson" : "Show me this again", lesson });
+      }
+      case "guide.export": {
+        const c = this.chats.find((x) => x.chat === msg.chat);
+        if (!c) return this.emit({ type: "error", re, code: "internal", message: "Open the chat again to save its how-to." });
+        return setTimeout(() => this.emit({ type: "ok", re, path: `/Users/sam/Downloads/zenpilot how-tos/${c.title}/how-to.md` }), 400 * this.speed);
+      }
       default:
         return this.emit({ type: "error", re, code: "internal", message: `Unknown request ${msg.type}` });
     }
   }
 
+  // Replays a recorded event log (see the top of this file); false when none is set.
+  async play(msg) {
+    let log = (await browser.storage.local.get("play")).play;
+    if (!log) return false;
+    await browser.storage.local.remove("play");
+    if (typeof log === "string") log = await (await fetch(log)).json();
+    const chat = log.events.find((e) => e.msg.chat)?.msg.chat;
+    this.control = { ...this.control, stopped: false, paused: false, running: chat };
+    this.state();
+    const t0 = Date.now();
+    for (const { t, msg: m } of log.events) {
+      await new Promise((r) => setTimeout(r, Math.max(0, t * 1000 - (Date.now() - t0))));
+      if (this.closed || this.control.stopped) break;
+      this.emit(m.type === "chat.started" ? { ...m, re: msg.id } : m);
+    }
+    this.control.running = null;
+    this.state();
+    return true;
+  }
+
   send(msg) {
     const re = msg.id;
-    if (!this.hasKey) return this.emit({ type: "error", re, code: "no_key", message: "Add an API key first." });
+    if (!this.hasKey && !msg.lesson) return this.emit({ type: "error", re, code: "no_key", message: "Add an API key first." });
     if (this.task) return this.emit({ type: "error", re, code: "busy", message: "A task is already running." });
     if (/\bbusy\b/i.test(msg.text) && (!this.control.holder || this.control.holder.kind !== "chat")) {
       this.control.holder = { kind: "Claude Code", pid: 4242 };
@@ -135,12 +170,13 @@ class FakeEngine {
     this.emit({ type: "chat.started", re, chat, title });
     this.control = { ...this.control, stopped: false, paused: false, running: chat };
     this.state();
-    const task = (this.task = { chat, title, cancelled: false, usd: 0, tin: 0, tout: 0, steps: 0, text: "" });
-    this.run(task, msg.text).catch((e) => console.warn("fake engine:", e));
+    const task = (this.task = { chat, title, cancelled: false, usd: 0, tin: 0, tout: 0, steps: 0, text: "", log: [] });
+    const guide = msg.lesson || msg.mode === "guide" ? { lesson: msg.lesson, practice: !!msg.practice } : null;
+    this.run(task, msg.text, guide).catch((e) => console.warn("fake engine:", e));
   }
 
   // ---------- the scripted task ----------
-  async run(t, text) {
+  async run(t, text, guide) {
     const chat = t.chat;
     const halt = async () => { // honours Pause; true when the task should end
       while (this.control.paused && !t.cancelled) await this.sleep(150);
@@ -168,6 +204,7 @@ class FakeEngine {
         return false;
       }
       this.emit({ type: "step", chat, step: id, tool, label, status: "done", ...(detail ? { detail } : {}) });
+      t.log.push({ step: id, tool, label, status: "done" });
       cost(0.004 + Math.random() * 0.008, 3200 + Math.floor(Math.random() * 2000), 60 + Math.floor(Math.random() * 90));
       return true;
     };
@@ -184,6 +221,7 @@ class FakeEngine {
       this.state();
     };
     const finish = () => end(t.cancelled === "stopped" ? "stopped" : "done");
+    if (guide) return this.teach(t, guide, { halt, say, step, cost, end, finish });
 
     await this.sleep(500);
     cost(0.006, 4100, 40);
@@ -234,9 +272,57 @@ class FakeEngine {
     end("done", "Filled in, not sent.");
   }
 
+  // ---------- the scripted lesson (Show me), or a replay of a saved one ----------
+  async teach(t, { lesson, practice }, { halt, say, step, cost, end, finish }) {
+    const chat = t.chat;
+    t.lesson = [];
+    const show = async (n, total, g) => { // a guide step: running until the user has done it
+      if (await halt()) return false;
+      const id = `s${++t.steps}`;
+      const ev = { type: "step", chat, step: id, tool: "guide", label: g.say, guide: { n, total, action: g.action, text: g.text, why: g.why, say: g.say } };
+      this.emit({ ...ev, status: "running" });
+      await this.sleep(2800);
+      if (await halt()) { this.emit({ ...ev, status: "failed", detail: "Stopped" }); return false; }
+      this.emit({ ...ev, status: "done", detail: "The user did it." });
+      t.log.push({ step: id, tool: "guide", label: g.say, status: "done" });
+      t.lesson.push(g);
+      return true;
+    };
+    await this.sleep(400);
+    if (lesson) { // a replay: no model, no cost
+      for (const [i, g] of lesson.entries()) if (!(await show(i + 1, lesson.length, g))) return finish();
+      const summary = practice ? `You did all ${lesson.length} steps on your own. Nice work!` : `That's all ${lesson.length} steps. Try **Practice** to do it from memory.`;
+      await say(summary);
+      t.lesson = null; // a replay keeps no lesson of its own
+      return end("done", summary);
+    }
+    cost(0.006, 4100, 40);
+    await say("Sure. I'll point at each control on the page; you do the step, and I'll wait.");
+    const total = FakeEngine.LESSON.length;
+    for (const [i, [reads, g]] of FakeEngine.LESSON.entries()) {
+      for (const [tool, label] of reads) if (!(await step(tool, label))) return finish();
+      if (!(await show(i + 1, total, g))) return finish();
+    }
+    await say("\n\nNice, that's a measure. To recap:\n1. **Modeling** tab\n2. **New measure**\n3. Type the formula\n4. Press **Enter**\n\n"
+      + "**Tip:** a measure recalculates for whatever the visual filters to, so one `Total Sales` works in every chart.");
+    end("done");
+  }
+
+  static LESSON = [
+    [[["read_page", "Read the page"], ["find", 'Find "Modeling"']],
+      { action: "click", say: "Click “Modeling”", why: "Measures live on the Modeling tab of the ribbon.", key: "tab:Modeling" }],
+    [[], { action: "click", say: "Click “New measure”", why: "This opens the formula bar for a new measure.", key: "button:New measure" }],
+    [[["read_page", "Read the formula bar"]],
+      { action: "type", text: "Total Sales = SUM(Sales[Amount])", say: "Type the formula", why: "Name it, then say what it adds up: here, every sale's amount.", key: "textbox:Formula" }],
+    [[], { action: "press", text: "Enter", say: "Press Enter", why: "Enter saves the measure; it shows up in the Data pane.", key: "textbox:Formula" }],
+  ];
+
   save(t, text, reason) {
-    const steps = Array.from({ length: t.steps }, (_, i) => ({ step: `s${i + 1}`, status: "done" }));
-    const messages = [{ role: "user", text }, { role: "assistant", text: t.text || (reason === "stopped" ? "Stopped." : ""), steps }];
+    const steps = t.log;
+    const said = { role: "assistant", text: t.text || (reason === "stopped" ? "Stopped." : ""), steps };
+    if (t.lesson !== undefined) said.mode = "guide";
+    if (t.lesson && t.lesson.length) said.lesson = t.lesson;
+    const messages = [{ role: "user", text }, said];
     const old = this.chats.find((c) => c.chat === t.chat);
     if (old) { old.messages.push(...messages); old.updated = new Date().toISOString(); old.cost = +(old.cost + t.usd).toFixed(4); }
     else this.chats.unshift({ chat: t.chat, title: t.title, updated: new Date().toISOString(), cost: +t.usd.toFixed(4), messages });

@@ -21,7 +21,7 @@ from .. import enginesock, handover, report, server
 from ..gate import urls
 from ..safety import domain_of, load_config
 from ..zen import ZenError, launch, port_open
-from . import config
+from . import config, lesson
 from .asker import Sidebar
 from .loop import Chat, Limits, run_turn
 from .providers import ProviderError, make
@@ -186,7 +186,22 @@ class Engine:
             )
             client.send(self.state())
         elif kind == "chat.send":
-            await self._send(client, ident, msg.get("chat"), str(msg.get("text") or ""))
+            mode = "guide" if msg.get("mode") == "guide" else "do"
+            await self._send(client, ident, msg.get("chat"), str(msg.get("text") or ""), mode)
+        elif kind == "guide.replay":  # a Show me chat's lesson again, without a model; practice: from memory
+            chat = self.chats.get(str(msg.get("chat")))
+            if chat is None or not lesson.latest(chat):
+                return error("internal", "This chat has no lesson to replay.")
+            await self._send(client, ident, chat.id, "", "replay-practice" if msg.get("practice") else "replay")
+        elif kind == "guide.export":  # save the lesson as a how-to with screenshots
+            chat = self.chats.get(str(msg.get("chat")))
+            try:
+                if chat is None:
+                    raise ValueError("Open the chat again to save its how-to.")
+                path = await asyncio.to_thread(lesson.howto, chat)
+            except (ValueError, OSError) as e:
+                return error("internal", str(e))
+            client.send({"type": "ok", "re": ident, "path": str(path)})
         elif kind in ("chat.stop", "chat.pause", "chat.resume"):
             server.browser.press_button(kind.removeprefix("chat."))
             ok()
@@ -274,7 +289,7 @@ class Engine:
         except ProviderError:
             return False
 
-    async def _send(self, client: Client, ident, chat_id, text: str) -> None:
+    async def _send(self, client: Client, ident, chat_id, text: str, mode: str = "do") -> None:
         if self.running:
             client.send({"type": "error", "re": ident, "code": "busy", "message": "A task is running."})
             return
@@ -283,7 +298,7 @@ class Engine:
             chat = Chat(record["chat"], record["title"], messages=record["messages"], usd=record.get("cost", 0))
             chat.created = record.get("created", chat.created)
         chat = chat or Chat.new(text)
-        if chat.provider is None:
+        if chat.provider is None and not mode.startswith("replay"):  # a replay needs no model
             try:
                 chat.provider = make(self.settings, self.keys)
             except ProviderError as e:
@@ -303,9 +318,9 @@ class Engine:
         self.chats[chat.id] = chat
         self.running = chat.id
         client.send({"type": "chat.started", "re": ident, "chat": chat.id, "title": chat.title})
-        self.task = asyncio.create_task(self._run(chat, text))
+        self.task = asyncio.create_task(self._run(chat, text, mode))
 
-    async def _run(self, chat: Chat, text: str) -> None:
+    async def _run(self, chat: Chat, text: str, mode: str = "do") -> None:
         profile, port = self.zen()
         server.set_zen(profile, port)
         ask = self.settings["ask_before"]  # "nothing" (hands-off), "sending" or "sites" (new sites and sending)
@@ -322,7 +337,10 @@ class Engine:
         self.emit(self.state())
         limits = Limits(int(self.settings["step_cap"]), float(self.settings["spend_cap_usd"]))
         try:
-            await run_turn(chat, text, self.emit, limits)
+            if mode.startswith("replay"):
+                await lesson.replay(chat, self.emit, mode == "replay-practice", limits)
+            else:
+                await run_turn(chat, text, self.emit, limits, mode)
         except Exception as e:  # a zenpilot bug: tell the sidebar, keep serving
             print(f"zenpilot chat-engine: turn failed: {e!r}", file=sys.stderr)
             self.emit({"type": "error", "code": "internal", "message": f"Something went wrong in zenpilot ({e})."})
@@ -398,6 +416,7 @@ def prepare(asker, agent: str = "zenpilot", app: str = "the sidebar") -> None:
     server.set_call_seconds(CALL_SECONDS)
     server.browser.kind = "chat"
     server.browser.queue_wait = QUEUE_SECONDS
+    server.browser.guide_shots = True
 
 
 async def finish_task() -> None:
@@ -407,6 +426,8 @@ async def finish_task() -> None:
     server.set_any_site(False)
     with suppress(Exception):
         await server.browser.gate_tabs()
+    with suppress(Exception):
+        await server.browser.guide_off()  # a step the task left on the page
     server.finish_task()
     server.browser.end_take_over()
 

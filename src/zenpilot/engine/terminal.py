@@ -70,7 +70,7 @@ async def chat(args) -> int:
     )
     emit = _printer(as_json)
     try:
-        reason = await run_turn(c, args.task, emit, limits)
+        reason = await run_turn(c, args.task, emit, limits, "guide" if getattr(args, "guide", False) else "do")
     finally:
         await finish_task()
         await server.browser.close()

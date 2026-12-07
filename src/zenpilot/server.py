@@ -3,6 +3,7 @@
 import asyncio
 import contextvars
 import functools
+import hashlib
 import os
 import re
 import signal
@@ -88,6 +89,8 @@ Stop in Zen, stop and ask them how to go on. If they press Pause, reading still 
 actions wait until they press Resume. If a page shows a captcha, zenpilot asks the user to \
 solve it and waits; never try to solve one yourself. When the task is done, close the tabs you \
 opened with close_tab, unless the user wants to see the result or keep working there. \
+When the user wants to learn to do something themselves ("show me how", "teach me", "where do I"), \
+don't do it: show each step with guide, which waits for them to do it. \
 When the tools can't do something a task needs, or only with a workaround, call \
 report_limitation so the zenpilot developers can fix it."""
 
@@ -481,6 +484,7 @@ ACTIONS = {
     "wait_for": ("Waiting for the page", "Waited for the page"),
     "upload": ("Attaching files", "Attached files"),
     "handle_dialog": ("Answering a dialog", "Answered a dialog"),
+    "guide": ("Showing you {el}", "Showed you {el}"),
 }
 
 
@@ -1436,6 +1440,110 @@ async def hover(ref: str) -> str:
     """
     await _check_ref(ref)
     return await browser.hover(ref)
+
+
+GUIDE_FIND_SECONDS = 8  # how long a step given by role and name waits for its control, on a page still loading
+GUIDE_WAIT_SECONDS = 40  # how long a guide call waits for the user, for MCP clients, which give up at 60 s
+GuideAction = Literal["click", "type", "select", "hover", "press", "look"]
+GUIDE_DONE = {
+    "clicked": "The user clicked {el}.",
+    "selected": "The user chose {value} in {el}.",
+    "hovered": "The user moved the mouse over {el}.",
+    "pressed": "The user pressed {text}.",
+    "ok": "The user read it and pressed Got it.",
+    "navigated": "The page navigated (the user clicked a link, or went back).",
+}
+
+
+def _guide_id(tab: str, ref: str | None, say: str, action: str, text: str | None) -> str:
+    return hashlib.sha1(f"{tab}\0{ref}\0{say}\0{action}\0{text}".encode()).hexdigest()[:12]
+
+
+def guide_wait_seconds() -> float:
+    return GUIDE_WAIT_SECONDS if _call_seconds is None else _call_seconds
+
+
+@tool(redact=("text",))
+async def guide(
+    say: str,
+    ref: str | None = None,
+    action: GuideAction = "click",
+    text: str | None = None,
+    why: str | None = None,
+    tip: str | None = None,
+    step: int | None = None,
+    total: int | None = None,
+    practice: bool = False,
+    tab_id: str | None = None,
+) -> str:
+    """Show the user how to do one step themselves, instead of doing it: for when they want to learn.
+
+    Points a cursor at the control (ref, from read_page), highlights it and shows say, the instruction,
+    naming the control as the page shows it (e.g. 'Click "New measure"'), with why: one short sentence
+    on what it does, to teach. Then it waits for the user to do it. action is what they do: click, type
+    (text: what to type, if you know it), select (text: the option), hover, press (text: keys, e.g.
+    "ctrl+s"), or look (nothing to do: they press Got it; leave out ref for a note about the whole page).
+    tip is an optional shortcut. step and total number the steps (total: your best guess). ref can also
+    be a role and name as read_page shows it, like 'button "Export"'. practice=true shows only the
+    instruction until the user asks for a hint, for a lesson they've seen before.
+    Returns what the user did and what changed on the page (new controls get refs), like click; or that
+    they asked you to do the step (it's done for them), skipped it, or ended the guide.
+    """
+    if ref and not REF.fullmatch(ref.strip()):  # a role and name, as a saved lesson keeps them
+        ref = await _step_ref(ref.strip(), await _tab(tab_id), GUIDE_FIND_SECONDS)
+    tab = await (_ref_tab(ref) if ref else _tab(tab_id))
+    key = browser.ref_key(ref) if ref else None
+    el = key or "the page"
+    cfg = _cfg.get()
+    shown = {
+        "id": _guide_id(tab["id"], key or ref, say, action, text),
+        "n": step,
+        "total": total,
+        "say": say,
+        "why": why,
+        "action": action,
+        "text": text,
+        "tip": tip,
+        "can_do": bool(ref) and action != "look" and not cfg.read_only,
+        "practice": practice,
+    }
+    event, at, wrong = await browser.guide(ref, tab, shown, guide_wait_seconds())
+    if event is None:
+        return (
+            "The step is still on the page; the user hasn't done it yet. Call guide again with the same "
+            "arguments to keep waiting, or ask the user whether they're stuck."
+        )
+    kind, how = event.get("event"), event.get("how")
+    first = f" They clicked somewhere else first ({len(wrong)}x); the guide pointed them back." if wrong else ""
+    if kind == "stop":
+        await browser.guide_off()
+        return "The user ended the guide. Stop here: don't show more steps, just reply briefly."
+    if kind == "gone":
+        return f"{el} went away before the user did the step (the page changed). Call read_page and guide again."
+    if kind == "do":  # "Do it for me": zenpilot does this one step, as the tool would
+        await browser.guide_off()
+        name, args = {
+            "click": ("click", {"ref": ref}),
+            "type": ("type", {"ref": ref, "text": text or ""}),
+            "select": ("select", {"ref": ref, "option": text or ""}),
+            "hover": ("hover", {"ref": ref}),
+            "press": ("press_key", {"keys": text or "Enter", "tab_id": tab["id"]}),
+        }[action]
+        return f"The user asked you to do this step, so zenpilot did it for them: {await call_tool(name, **args)}"
+    if kind == "skip":
+        told = "The user skipped this step. Go on with the next one, or ask them if it matters."
+    elif how == "typed":
+        told = f"The user typed in {el}" + (
+            "." if event.get("matches") or not text else ", but not the text you suggested; that may be fine."
+        )
+    else:
+        told = GUIDE_DONE.get(str(how), "The user did the step.").format(
+            el=el, text=text or "the keys", value=_quote(str(event.get("value") or ""))
+        )
+    told += first + (" They needed the hint." if event.get("hinted") else "")
+    if landed.get():  # the wrapper adds the new page's outline
+        return told
+    return told + await browser.changes(tab, [ref] if ref and at.shared_id else [])
 
 
 @tool(mutates=True, redact=("keys",))

@@ -24,14 +24,39 @@ without their answer; otherwise pick the sensible option and say in the summary 
 their settings, zenpilot may ask them before some actions itself; if they decline, don't retry or work around \
 it, but tell them. Keep replies short and plain."""
 
+GUIDE_RULES = """
+
+You are zenpilot, in the user's Zen browser, in Show me mode: the user wants to learn to do the task \
+in their message themselves, so don't do it for them. Find the controls with read_page or find, then show \
+each step with guide, in order, one action per step, and let the user do it; guide waits for them. Opening the \
+right page with new_tab or navigate is fine. In say, name the control as the page shows it (Click "New \
+measure"); in why, teach the idea in one short sentence; for typing, give the text when you know it, and \
+leave it out when only the user knows it (their name, a password). Number the steps and give your best guess \
+of the total. If the user did something else, adapt from where they are. If they ask you to do a step, it's \
+done for them: go on with the next. If they end the guide, stop. If they asked where something is, one guide \
+step with action look pointing at it is enough. When the task is done, reply with a short recap: the steps \
+as a numbered list they can follow next time, and one tip. Keep it plain."""
+# Show me mode uses these tools; the others act on the page, which is the user's job there.
+GUIDE_TOOLS = {
+    "list_tabs", "new_tab", "switch_tab", "close_tab", "navigate", "read_page", "find", "get_text",
+    "screenshot", "scroll", "wait_for", "guide", "report_limitation",
+}  # fmt: skip
 TITLE_CHARS = 60
 LABEL_CHARS = 80
 DETAIL_CHARS = 200
 
 
-def system_prompt() -> str:
-    """The same text every turn, so it stays cached."""
-    return server.INSTRUCTIONS.replace("Claude", "you") + CHAT_RULES
+def system_prompt(mode: str = "do") -> str:
+    """The same text every turn of a mode, so it stays cached."""
+    return server.INSTRUCTIONS.replace("Claude", "you") + (GUIDE_RULES if mode == "guide" else CHAT_RULES)
+
+
+async def tool_schemas(mode: str = "do") -> list[dict]:
+    """The tools for a mode: Show me mode only reads and guides; Do it mode does everything but guide."""
+    tools = await server.tool_schemas()
+    if mode == "guide":
+        return [t for t in tools if t["name"] in GUIDE_TOOLS]
+    return [t for t in tools if t["name"] != "guide"]
 
 
 @dataclass
@@ -45,6 +70,8 @@ class Chat:
     usage: Usage = field(default_factory=Usage)
     created: float = field(default_factory=time.time)
     updated: float = field(default_factory=time.time)
+    mode: str = "do"  # the current task's: "do" or "guide" (Show me)
+    shots: dict[int, bytes] = field(default_factory=dict)  # lesson step -> its screenshot, for a how-to; not saved
 
     @classmethod
     def new(cls, text: str) -> "Chat":
@@ -79,6 +106,8 @@ def label(name: str, args: dict) -> str:
     what = next((str(args[k]) for k in ("url", "ref", "query", "submit_ref", "from_ref", "tab_id") if args.get(k)), "")
     if name == "steps":
         what = f"{len(args.get('steps') or [])} steps"
+    if name == "guide":
+        words, what = "", " ".join(str(args.get("say") or "Look here").split())
     line = f"{words} {what}".strip()
     return line if len(line) <= LABEL_CHARS else line[: LABEL_CHARS - 1] + "…"
 
@@ -94,13 +123,19 @@ def _stopped() -> bool:
     return server.browser.stopped
 
 
-async def run_turn(chat: Chat, text: str, emit: Callable[[dict], None], limits: Limits | None = None) -> str:
-    """Run one task of the chat to its end. Returns why it ended: done, stopped, cap or error."""
+async def run_turn(
+    chat: Chat, text: str, emit: Callable[[dict], None], limits: Limits | None = None, mode: str = "do"
+) -> str:
+    """Run one task of the chat to its end. Returns why it ended: done, stopped, cap or error.
+
+    mode "guide" (Show me) shows the user each step to do themselves instead of doing it.
+    """
     limits = limits or Limits()
+    chat.mode = mode if mode in ("do", "guide") else "do"
     chat.gate.user_said(text)
     chat.provider.add_user(text)
     chat.messages.append({"role": "user", "text": text})
-    said = {"role": "assistant", "text": "", "steps": []}
+    said = {"role": "assistant", "text": "", "steps": []} | ({"mode": "guide"} if chat.mode == "guide" else {})
     chat.messages.append(said)
     spent, steps = 0.0, 0
 
@@ -119,7 +154,7 @@ async def run_turn(chat: Chat, text: str, emit: Callable[[dict], None], limits: 
         if _stopped():
             return end("stopped", "You pressed Stop.")
         try:
-            reply: Reply = await chat.provider.reply(system_prompt(), await server.tool_schemas(), on_text)
+            reply: Reply = await chat.provider.reply(system_prompt(chat.mode), await tool_schemas(chat.mode), on_text)
         except ProviderError as e:
             emit({"type": "error", "code": "provider", "message": str(e)})
             return end("error", str(e))
@@ -190,7 +225,9 @@ async def _run_agent(chat: Chat, emit, limits: Limits, on_text, end) -> str:
         return await _run(chat, Call(f"c{steps}", name, args), emit, steps)
 
     try:
-        usage = await chat.provider.run(system_prompt(), await server.tool_schemas(), on_text, run_tool, lambda: halt)
+        usage = await chat.provider.run(
+            system_prompt(chat.mode), await tool_schemas(chat.mode), on_text, run_tool, lambda: halt
+        )
     except ProviderError as e:
         emit({"type": "error", "code": "provider", "message": str(e)})
         return end("error", str(e))
@@ -217,6 +254,9 @@ async def _run_agent(chat: Chat, emit, limits: Limits, on_text, end) -> str:
 
 async def _run(chat: Chat, call, emit: Callable[[dict], None], n: int) -> Result:
     step = {"type": "step", "chat": chat.id, "step": f"{n}", "tool": call.name, "label": label(call.name, call.input)}
+    taught = call.name == "guide" and _lesson_step(call.input)
+    if taught:  # protocol extension: the sidebar shows it as the user's turn
+        step["guide"] = {k: taught[k] for k in ("n", "total", "action", "text", "why", "say")}
     emit(step | {"status": "running"})
     record = {"tool": call.name, "label": step["label"], "status": "running"}
     chat.messages[-1]["steps"].append(record)
@@ -229,8 +269,43 @@ async def _run(chat: Chat, call, emit: Callable[[dict], None], n: int) -> Result
     except TypeError as e:  # arguments the tool doesn't take
         result = Result(call.id, [f"Wrong arguments for {call.name}: {e}"], True)
     record["status"] = "failed" if result.error else "done"
+    if taught and not result.error:
+        await _learn(chat, taught, result.text)
     first = (result.text.strip().splitlines() or [""])[0]
     detail = first if len(first) <= DETAIL_CHARS else first[: DETAIL_CHARS - 1] + "…"
     record["detail"] = detail
     emit(step | {"status": record["status"], "detail": detail})
     return result
+
+
+# -- lessons: the steps of a Show me task, to replay without a model or save as a how-to ------------
+
+
+def _lesson_step(args: dict) -> dict:
+    """A guide call as a lesson step: the control by role and name (refs don't last), not by ref."""
+    ref = args.get("ref")
+    return {
+        "key": (server.browser.ref_key(ref) if ref else None) or "",
+        "say": str(args.get("say") or ""),
+        "why": args.get("why"),
+        "action": args.get("action") or "click",
+        "text": args.get("text"),
+        "tip": args.get("tip"),
+        "n": args.get("step"),
+        "total": args.get("total"),
+        "ref": ref,
+    }
+
+
+async def _learn(chat: Chat, step: dict, result: str) -> None:
+    """Keep a step the user did (or had done for them) in the turn's lesson, with where it was and a screenshot."""
+    if result.startswith(("The user ended", "The step is still")) or " went away before " in result[:200]:
+        return
+    lesson = chat.messages[-1].setdefault("lesson", [])
+    ref = step.pop("ref", None)
+    if ref:
+        with contextlib.suppress(Exception):
+            step["url"] = await server.browser.ref_url(ref)
+    if shot := server.browser.guide_shot:
+        chat.shots[len(lesson)] = shot
+    lesson.append({k: v for k, v in step.items() if v not in (None, "")})

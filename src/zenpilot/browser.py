@@ -342,6 +342,23 @@ CLEAR_BADGE_JS = """(x, y, screen) => {
   return true;
 }"""
 
+# Show me mode: guide.js points a cursor at a control, highlights it and says what to do, then tells
+# zenpilot over this channel what the user did. It runs in the sandbox, so the page can't fake it.
+GUIDE_CHANNEL = "zenpilot-guide"
+GUIDE_ENDS = {"done", "do", "skip", "stop", "gone"}  # what the user can do that ends the wait for a step
+GUIDE_SETTLE = 0.8  # after the user's action, how long the page gets to react before its changes are read
+GUIDE_WRONG = 5  # other places the user clicked, remembered per step
+
+
+def _guide_js() -> str:
+    return (files("zenpilot") / "guide.js").read_text()
+
+
+def _obj(d: dict) -> dict:
+    """A flat dict as a BiDi object argument."""
+    return {"type": "object", "value": [[k, _arg(v)] for k, v in d.items()]}
+
+
 SHOT_MAX = 1024  # default longer side of a screenshot, in pixels: about 870 tokens for a 16:10 viewport
 # An element's size, or the viewport's without one, in CSS pixels, with the device pixel ratio. null if detached.
 BOX_JS = """(el) => {
@@ -920,6 +937,12 @@ class Browser:
         self._cleared = False  # the badge was hidden for the last click, which it covered
         self._input: tuple[bool, list | None, bool] = (False, None, True)  # keys?, click point, in the top frame?
         self._tasks: set[asyncio.Task] = set()  # badge renders started by events
+        # Show me mode: the step the page shows now ({id, fut, context, wrong}), and what the user did
+        # in a step's page while no call was waiting for it (an MCP client's call ended first), by step id.
+        self._guide: dict | None = None
+        self.guide_shots = False  # the chat engine keeps a screenshot of each step, for a how-to
+        self.guide_shot: bytes | None = None  # the latest step's, while guide_shots is on
+        self._guided: dict[str, dict] = {}
         # The user pressed Stop or Pause, on any zenpilot's badge or in the sidebar: shared through
         # handover.control(), and read again at each call, every POLL_SECONDS while holding Zen and while paused.
         self._stopped = False
@@ -1384,6 +1407,96 @@ class Browser:
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
 
+    # -- Show me mode -----------------------------------------------------
+
+    def _on_guide(self, data) -> None:
+        """What the user did with the step guide.js shows: ["guide", {id, event, ...}]."""
+        if not (isinstance(data, list) and len(data) == 2 and data[0] == "guide" and isinstance(data[1], dict)):
+            return
+        event, g = data[1], self._guide
+        if not g or event.get("id") != g["id"]:
+            return
+        if event.get("event") == "wrong":
+            if len(g["wrong"]) < GUIDE_WRONG:
+                g["wrong"].append(event)
+        elif event.get("event") in GUIDE_ENDS and not g["fut"].done():
+            g["fut"].set_result(event)
+
+    async def guide(self, key: str | None, tab: dict, step: dict, wait: float) -> tuple[dict | None, Ref, list]:
+        """Show a step on the page and wait up to wait seconds for the user to do it.
+
+        Returns (what they did, or None if they didn't in time; the ref, or the tab's for a step with no
+        control; the other places they clicked first). A step still waiting stays on the page, and the
+        same step shown again picks up what the user did meanwhile.
+        """
+        if key:
+            ref, _, _ = await self._target(key, self._prepare)  # scrolls it into view
+            el = {"sharedId": ref.shared_id}
+        else:
+            ref, el = Ref(tab["id"], tab["context"], ""), None
+        top = self.top_context(ref)
+        loop = asyncio.get_running_loop()
+        old = self._guide
+        if old and old["id"] == step["id"] and old["context"] == ref.context and not old.get("told"):
+            g = old  # the same step again: the user may have done it meanwhile
+        else:
+            if old and old["context"] != ref.context:
+                await self.guide_off(old["context"])
+            g = self._guide = {"id": step["id"], "fut": loop.create_future(), "context": ref.context, "wrong": []}
+            g |= {"ref": ref, "step": step}  # for a harness playing the user
+        started = self._bidi.expect("browsingContext.navigationStarted", lambda p: p["context"] == top)
+        loaded = self._bidi.expect("browsingContext.load", lambda p: p["context"] == top)
+        try:
+            if not g["fut"].done():
+                channel = {"type": "channel", "value": {"channel": GUIDE_CHANNEL}}
+                shown = await self.run(ref.context, _guide_js(), "show", channel, el, _obj(step), sandbox="zenpilot")
+                if shown == "gone":
+                    raise _stale(key or "")
+                self.guide_shot = None
+                if self.guide_shots:
+                    self._tasks.add(task := loop.create_task(self._guide_snap(top)))
+                    task.add_done_callback(self._tasks.discard)
+            deadline = loop.time() + wait
+            while not g["fut"].done() and (left := deadline - loop.time()) > 0:
+                await asyncio.wait({g["fut"], started}, timeout=min(0.5, left))
+                if started.done() and not g["fut"].done():  # a link they clicked, or Back: the page is going
+                    g["fut"].set_result({"id": step["id"], "event": "done", "how": "navigated"})
+                self.sync_control()
+                if self.stopped and not g["fut"].done():
+                    g["fut"].set_result({"id": step["id"], "event": "stop", "how": "stop"})
+            if not g["fut"].done():
+                return None, ref, g["wrong"]
+            g["told"] = True
+            event = g["fut"].result()
+            if started.done() or event.get("how") == "navigated":
+                with suppress(TimeoutError):
+                    await asyncio.wait_for(asyncio.shield(loaded), 15)
+                if loaded.done():
+                    landed.set({"id": ref.tab, "context": top})
+            elif event.get("event") in ("done", "skip"):
+                await asyncio.sleep(GUIDE_SETTLE)
+            return event, ref, g["wrong"]
+        finally:
+            started.cancel()
+            loaded.cancel()
+
+    async def _guide_snap(self, top: str) -> None:
+        """A screenshot of the step once the cursor got there, for the how-to the lesson can be saved as."""
+        await asyncio.sleep(1.2)
+        with suppress(BrowserError, BiDiError, KeyError, ValueError):
+            shot = await self.call("browsingContext.captureScreenshot", {"context": top}, timeout=5)
+            self.guide_shot = base64.b64decode(shot["data"])
+
+    async def guide_off(self, context: str | None = None) -> None:
+        """Take the guide off the page: the given frame's, or the one showing a step."""
+        context = context or (self._guide or {}).get("context")
+        if context is None:
+            return
+        if self._guide and self._guide["context"] == context:
+            self._guide = None
+        with suppress(BrowserError, BiDiError):
+            await self._sandboxed(context, _guide_js(), "off", None, None, None)
+
     # -- navigation guard -------------------------------------------------
 
     @asynccontextmanager
@@ -1498,6 +1611,9 @@ class Browser:
         return all(isinstance(a, int | float) and p is not None and abs(a - p) <= 2 for a, p in pairs)
 
     def _on_message(self, params: dict) -> None:
+        if params.get("channel") == GUIDE_CHANNEL:
+            self._on_guide(unwrap(params["data"]))
+            return
         if params.get("channel") != "zenpilot":
             return
         data = unwrap(params["data"])

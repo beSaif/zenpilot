@@ -541,7 +541,7 @@ async def test_a_stop_pressed_in_another_zenpilot_is_reported_and_cleared_by_the
     assert engine.state()["stopped"] is True
     seen = []
 
-    async def turn(chat, text, emit, limits):
+    async def turn(chat, text, emit, limits, mode="do"):
         seen.append(handover.control()["stopped"])
 
     async def finish():
@@ -563,7 +563,7 @@ async def test_ask_before_sets_how_much_a_task_asks(engine, monkeypatch, ask, an
     engine.settings["ask_before"] = ask
     seen = {}
 
-    async def turn(chat, text, emit, limits):
+    async def turn(chat, text, emit, limits, mode="do"):
         seen.update(any_site=server._any_site, scoped=server._scope is not None, gated=server.browser.gate is not None)
 
     async def finish():

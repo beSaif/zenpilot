@@ -18,6 +18,11 @@ const SUGGESTIONS = [
   "Fill my IKEA cart for a standing-desk setup",
   "Read my open tabs, note one line each, close them",
 ];
+const LESSONS = [
+  "How do I add a measure in Power BI?",
+  "Show me how to filter emails into a label in Gmail",
+  "Where do I change my email on GitHub?",
+];
 
 // Appearance: Quiet (light) or Dusk (dark); "auto" follows the system. Kept per browser, before first paint.
 const THEME_KEY = "theme";
@@ -142,6 +147,7 @@ function newChat() {
 const ui = {
   conn: { status: "idle" }, hello: null, state: null, engine: "native", fake: false, settings: null,
   view: "loading", onbStep: "welcome", chat: newChat(), past: null, lastEnd: null, now: "", started: false,
+  mode: "do", turn: null, speak: false, // turn: the Show me step the user is doing now
 };
 
 bg.onMessage.addListener((m) => {
@@ -219,14 +225,21 @@ async function recover() {
 function chatFrom(id, messages) {
   const c = newChat();
   c.id = id;
+  let bar = null;
   for (const m of messages) {
     if (m.role === "user") c.items.push({ kind: "user", text: m.text });
     else {
-      if (m.steps && m.steps.length) c.items.push({ kind: "steps", list: m.steps.map(stepFrom), open: false });
+      const steps = (m.steps || []).filter((s) => s.tool !== "guide");
+      if (steps.length) c.items.push({ kind: "steps", list: steps.map(stepFrom), open: false });
+      // A Show me task's steps: its lesson, or for a replay, its guide steps.
+      const taught = m.lesson || (m.steps || []).filter((s) => s.tool === "guide").map((s) => ({ say: s.label, status: s.status }));
+      if (taught.length) c.items.push({ kind: "lesson", list: taught.map((s, i) => ({ n: i + 1, total: taught.length, say: s.say, why: s.why, status: s.status || "done" })) });
       if (m.text) c.items.push({ kind: "bot", text: m.text });
+      if (m.lesson && m.lesson.length) bar = c.items.push({ kind: "lessonbar", chat: id }) - 1;
       c.items.push({ kind: "flag", chat: id });
     }
   }
+  c.items = c.items.filter((i, n) => i.kind !== "lessonbar" || n === bar); // only the latest lesson's actions
   return c;
 }
 const stepFrom = (s) => ({ id: s.step, label: s.label || s.tool || "Step", status: s.status || "done", detail: s.detail });
@@ -245,8 +258,11 @@ function apply(ev) {
       n.running = true;
       n.startedAt = Date.now();
       n.steps = 0;
+      n.guide = ui.sendMode === "guide"; // a Show me turn; known for sure once a guide step arrives
+      ui.sendMode = null;
       ui.lastEnd = null;
       ui.now = "";
+      ui.turn = null;
       if (ui.resending === ev.text) ui.resending = null; // already on screen
       else add({ kind: "user", text: ev.text });
       if (ui.view === "chat") renderChat();
@@ -265,6 +281,8 @@ function apply(ev) {
     }
     case "step": {
       if (!mine(ev)) return;
+      if (ev.guide) c.guide = true;
+      if (c.guide) return lessonStep(ev);
       let g = c.items[c.items.length - 1];
       if (!g || g.kind !== "steps") g = add({ kind: "steps", list: [], open: true });
       let s = g.list.find((x) => x.id === ev.step);
@@ -300,12 +318,42 @@ function apply(ev) {
   }
 }
 
+// A Show me turn: guide steps are the lesson's rows; other steps only show as "Looking at the page…".
+function lessonStep(ev) {
+  const c = ui.chat;
+  let g = c.items[c.items.length - 1];
+  if (!g || g.kind !== "lesson") g = add({ kind: "lesson", list: [], busy: false });
+  if (ev.status === "running") c.steps++;
+  if (ev.guide) {
+    let s = g.list.find((x) => x.id === ev.step);
+    if (!s) { s = { id: ev.step, fresh: true }; g.list.push(s); }
+    if (ev.status === "running" && s.status !== "running" && ui.started) speak(ev.guide.say);
+    Object.assign(s, ev.guide, { status: ev.status });
+  }
+  g.busy = !ev.guide && ev.status === "running";
+  ui.turn = ev.guide && ev.status === "running" ? ev.guide.say : null;
+  refresh(g);
+  refreshChrome();
+}
+
+function speak(text) {
+  if (!ui.speak || !window.speechSynthesis) return;
+  speechSynthesis.cancel();
+  speechSynthesis.speak(new SpeechSynthesisUtterance(String(text || "").replace(/[“”"]/g, "")));
+}
+
 function endTurn(ev) {
   const c = ui.chat;
   c.running = false;
   ui.now = "";
+  ui.turn = null;
   ui.lastEnd = ev.reason;
   for (const item of c.items) {
+    if (item.kind === "lesson" && (item.busy || item.list.some((s) => s.status === "running"))) {
+      item.busy = false;
+      item.list.forEach((s) => { if (s.status === "running") s.status = "stopped"; });
+      refresh(item);
+    }
     if (item.kind === "steps" && (item.open || item.list.some((s) => s.status === "running"))) {
       item.list.forEach((s) => { if (s.status === "running") s.status = ev.reason === "done" ? "done" : "stopped"; });
       if (ev.reason === "done") item.open = false; // finished: the steps fold away so the result shows
@@ -319,9 +367,12 @@ function endTurn(ev) {
   if (ev.reason === "stopped") add({ kind: "note", text: "Stopped. Tell zenpilot how to go on, or start something new." });
   else if (ev.reason === "cap") add({ kind: "note", text: "Stopped at your limit. Raise it in Settings to let tasks go further." });
   else if (ev.reason === "error") add({ kind: "error", text: ev.summary || "Something went wrong." });
-  else {
-    const lastUser = c.items.map((i) => i.kind).lastIndexOf("user");
-    if (ev.summary && !c.items.slice(lastUser).some((i) => i.kind === "bot")) add({ kind: "bot", text: ev.summary });
+  const lastUser = c.items.map((i) => i.kind).lastIndexOf("user");
+  if (ev.reason === "done" && ev.summary && !c.items.slice(lastUser).some((i) => i.kind === "bot")) add({ kind: "bot", text: ev.summary });
+  if (c.id && c.items.slice(lastUser).some((i) => i.kind === "lesson" && i.list.some((s) => s.status === "done"))) {
+    c.items.forEach((i) => { if (i.kind === "lessonbar") i.el?.remove(); }); // only the latest lesson's actions
+    c.items = c.items.filter((i) => i.kind !== "lessonbar");
+    add({ kind: "lessonbar", chat: c.id });
   }
   const secs = Math.round((Date.now() - c.startedAt) / 1000);
   add({ kind: "flag", chat: c.id, summary: ev.reason === "done"
@@ -363,6 +414,7 @@ function renderStatus() {
   else if (ui.view === "onb") text = "Setup";
   else if (ui.chat.running && waitingCard()) { kind = "paused"; text = "Needs you"; }
   else if (ui.chat.running && s.paused) { kind = "paused"; text = "Paused"; }
+  else if (ui.chat.running && ui.turn) { kind = "working"; text = "Your turn"; }
   else if (ui.chat.running) { kind = "working"; text = "Working"; }
   else if (ui.lastEnd === "done") { kind = "done"; text = "Done"; }
   else if (ui.lastEnd === "stopped" || ui.lastEnd === "cap") text = "Stopped";
@@ -606,15 +658,17 @@ function emptyChat() {
           h("button", { class: "btn primary small", on: { click: () => screens.helper() } }, "Set it up"),
           h("a", { class: "btn small", href: DEMO_URL, target: "_blank", rel: "noopener" }, "Watch demo"))));
   }
+  const guide = ui.mode === "guide";
   return h("div", { class: "empty" },
-    h("h2", {}, "What should zenpilot do?"),
-    h("p", { class: "lede" }, "It clicks and types in this window while you watch. You can stop it any time."),
-    h("div", { class: "ideas" }, SUGGESTIONS.map((text) => h("button", { class: "idea", on: { click: () => sendTask(text) } }, text))));
+    h("h2", {}, guide ? "What should zenpilot show you?" : "What should zenpilot do?"),
+    h("p", { class: "lede" }, guide ? "It points at each control on the page and waits while you do the step yourself."
+      : "It clicks and types in this window while you watch. You can stop it any time."),
+    h("div", { class: "ideas" }, (guide ? LESSONS : SUGGESTIONS).map((text) => h("button", { class: "idea", on: { click: () => sendTask(text) } }, text))));
 }
 
 // The composer is built once so a half-typed message survives re-renders.
 const composer = (() => {
-  const ta = h("textarea", { placeholder: "Ask zenpilot to do something", rows: 2 });
+  const ta = h("textarea", { rows: 2 });
   const send = h("button", { class: "send", disabled: true, title: "Send", "aria-label": "Send" }, SEND_ICON());
   const submit = () => {
     const text = ta.value.trim();
@@ -627,9 +681,27 @@ const composer = (() => {
   send.addEventListener("click", submit);
   ta.addEventListener("input", () => { send.disabled = !ta.value.trim(); store.set({ draft: ta.value }); });
   ta.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); } });
-  const el = h("div", { class: "composer" }, ta, send);
-  return { el, ta, send };
+  const modes = h("div", { class: "seg mini", role: "radiogroup", "aria-label": "Mode" }, [["do", "Do it"], ["guide", "Show me"]].map(([v, label]) =>
+    h("button", { "data-mode": v, role: "radio", on: { click: () => setMode(v) } }, label)));
+  const el = h("div", { class: "composer" }, ta, h("div", { class: "bar" }, modes, send));
+  return { el, ta, send, modes };
 })();
+
+// Do it: zenpilot does the task. Show me: it points at each step and the user does it (a lesson).
+const PLACEHOLDER = { do: "Ask zenpilot to do something", guide: "What do you want to learn? e.g. How do I add a measure?" };
+function setMode(mode, save = true) {
+  ui.mode = mode === "guide" ? "guide" : "do";
+  composer.ta.placeholder = PLACEHOLDER[ui.mode];
+  for (const b of composer.modes.children) {
+    b.classList.toggle("on", b.dataset.mode === ui.mode);
+    b.setAttribute("aria-checked", String(b.dataset.mode === ui.mode));
+  }
+  if (!save) return;
+  store.set({ mode: ui.mode });
+  if (ui.view === "chat" && !ui.chat.items.length) main.querySelector(".empty")?.replaceWith(emptyChat());
+  composer.ta.focus();
+}
+setMode("do", false);
 
 function renderFooter(focus) {
   if (ui.view !== "chat") return;
@@ -657,7 +729,8 @@ function workingBar() {
   const waiting = waitingCard();
   return h("div", { class: "run" },
     h("span", { class: "live" + (paused || waiting ? " paused" : "") }),
-    h("span", { class: "now" }, paused ? "Paused" : waiting ? "Waiting for you" : "Working"),
+    paused || waiting || !ui.turn ? h("span", { class: "now" }, paused ? "Paused" : waiting ? "Waiting for you" : "Working")
+      : h("span", { class: "now two" }, h("span", { class: "now" }, "Your turn"), h("small", {}, ...quoted(ui.turn))),
     !waiting && h("button", { class: "btn small", on: { click: ctl(paused ? "chat.resume" : "chat.pause") } }, paused ? "Resume" : "Pause"),
     h("button", { class: "btn small stop", on: { click: ctl("chat.stop") } }, "Stop"));
 }
@@ -672,7 +745,8 @@ async function sendTask(text, retried = false) {
     startRestart(text);
     return;
   }
-  const r = await request({ type: "chat.send", chat: ui.chat.id, text });
+  ui.sendMode = ui.mode;
+  const r = await request({ type: "chat.send", chat: ui.chat.id, text, ...(ui.mode === "guide" ? { mode: "guide" } : {}) });
   if (r.type !== "error") return;
   ui.chat.running = false;
   if (r.code === "held" && !retried) add({ kind: "banner", holder: (ui.state && ui.state.holder && ui.state.holder.kind) || "Another app", text, answer: undefined });
@@ -749,6 +823,8 @@ function buildItem(item) {
       return h("div", { class: "banner err" }, h("span", {}, item.text),
         item.fix && h("button", { class: "btn small", on: { click: item.fix[1] } }, item.fix[0]));
     case "flag": return flagRow(item);
+    case "lesson": return lessonView(item);
+    case "lessonbar": return lessonBar(item);
     case "steps": {
       const done = item.list.filter((s) => s.status === "done").length;
       const running = item.list.some((s) => s.status === "running");
@@ -807,6 +883,53 @@ function flagRow(item) {
   return h("div", { class: "flag" }, row,
     h("p", { class: "muted small" }, "Saves this chat, its steps and the browser's log of them on your Mac, for fixing zenpilot. Nothing is sent."),
     note, h("div", { class: "row" }, save, cancel), why);
+}
+
+// A lesson: one row per step, "Your turn" on the one the user is doing.
+const quoted = (text) => String(text || "").split(/(“[^”]*”|"[^"]*")/).map((part, i) => (i % 2 ? h("b", {}, part) : part));
+
+function lessonView(item) {
+  const el = h("div", { class: "lesson", hidden: !item.list.length && !item.busy },
+    item.list.map((s, i) => h("div", { class: "gstep " + s.status + (s.fresh ? " new" : "") },
+      h("div", { class: "gh" }, h("span", {}, `Step ${s.n || i + 1}${s.total ? ` of ${s.total}` : ""}`),
+        s.status === "running" ? h("span", { class: "chip" }, h("i"), "Your turn")
+          : s.status === "done" ? h("span", { class: "tick" }, "✓")
+            : s.status === "failed" ? h("span", { class: "gfail" }, "Couldn't show it") : null),
+      h("div", { class: "say" }, ...quoted(s.say)),
+      s.why && h("div", { class: "why" }, s.why))),
+    item.busy && h("div", { class: "looking" }, h("i"), "Looking at the page…"));
+  item.list.forEach((s) => { s.fresh = false; });
+  return el;
+}
+
+// Under a Show me reply: the lesson again without the AI, from memory, or as a how-to file.
+function lessonBar(item) {
+  const save = async () => {
+    const r = await request({ type: "guide.export", chat: item.chat });
+    item.saved = r.type === "error" ? null : r.path;
+    item.why = r.type === "error" ? r.message : "";
+    refresh(item);
+  };
+  return h("div", { class: "lessonbar" },
+    h("div", { class: "row" },
+      h("button", { class: "btn small", on: { click: () => replay(item.chat, false) } }, "Show me again"),
+      h("button", { class: "btn small", on: { click: () => replay(item.chat, true) } }, "Practice"),
+      h("button", { class: "btn small", on: { click: save } }, "Save how-to")),
+    item.saved && h("div", { class: "resolved", title: item.saved }, `✓ Saved to …/${item.saved.split("/").slice(-2).join("/")}`),
+    item.why && h("div", { class: "err small" }, item.why));
+}
+
+// A replay runs like a turn: chat.started, guide steps, text and turn.end.
+async function replay(chat, practice) {
+  if (ui.chat.running) return;
+  if (ui.view !== "chat") { if (ui.past && ui.past.id === chat) { ui.chat = ui.past; ui.lastEnd = null; } renderChat(); }
+  apply({ type: "_user", chat, text: practice ? "Practice this lesson" : "Show me this again" });
+  ui.chat.guide = true;
+  const r = await request({ type: "guide.replay", chat, practice });
+  if (r.type !== "error") return;
+  ui.chat.running = false;
+  add({ kind: "error", code: r.code, text: r.message });
+  refreshChrome();
 }
 
 function answered(text) { return h("div", { class: "resolved" }, text); }
@@ -994,7 +1117,7 @@ async function openPast(id) {
   const past = (ui.past = chatFrom(r.chat, r.messages));
   clear(main); clear(footer);
   main.append(backHeader("Saved chat", () => renderHistory()));
-  for (const item of past.items) main.append(buildItem(item));
+  for (const item of past.items) main.append(renderItem(item));
   footer.append(h("button", {
     class: "btn primary block",
     disabled: ui.chat.running,
@@ -1038,6 +1161,13 @@ async function renderSettings() {
     }, label)));
   box.append(h("section", {}, h("label", {}, "Appearance"), seg,
     h("span", { class: "muted small" }, "Auto matches your system's light or dark mode.")));
+  box.append(h("section", {}, h("label", {}, "Show me"),
+    h("div", { class: "toggle" }, h("span", {}, "Read steps aloud"), sw(ui.speak, (v) => {
+      ui.speak = v;
+      store.set({ speak: v });
+      if (!v && window.speechSynthesis) speechSynthesis.cancel();
+    })),
+    h("span", { class: "muted small" }, "Says each step out loud when it's your turn.")));
   if (!connected) box.append(h("p", { class: "note" }, "The helper app isn't running. The settings below are kept by the helper."));
 
   // AI
@@ -1164,8 +1294,10 @@ $("newBtn").addEventListener("click", () => {
 
 async function start() {
   ui.started = true;
-  const [onboarded, step, draft] = await Promise.all([store.get("onboarded"), store.get("onbStep"), store.get("draft")]);
+  const [onboarded, step, draft, mode, speakOn] = await Promise.all(["onboarded", "onbStep", "draft", "mode", "speak"].map((k) => store.get(k)));
   if (draft) { composer.ta.value = draft; composer.send.disabled = false; }
+  setMode(mode, false);
+  ui.speak = !!speakOn;
   if (ui.conn.status === "connected") loadSettings();
   if (ui.chat.running || onboarded) go("chat");
   else go(step || "welcome");
