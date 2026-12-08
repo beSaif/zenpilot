@@ -202,3 +202,44 @@ async def test_the_guide_tool_is_offered_to_mcp_clients_too():
     assert "guide" in names
     assert "guide" in server.INSTRUCTIONS
     assert loop.GUIDE_TOOLS - set(names) == set()  # every Show me tool exists
+
+
+def test_guide_steps_are_numbered_by_the_lesson():
+    """A retried or re-planned step keeps its number; the total is done plus what the model says is left."""
+    chat = SimpleNamespace(messages=[{"role": "assistant", "lesson": [{}, {}, {}]}])
+    # The model restarts its count after a panel closed: still step 4, with its 5 steps left after this one.
+    assert loop._numbered(chat, {"say": "x", "step": 1, "total": 6}) == {"say": "x", "step": 4, "total": 9}
+    assert loop._numbered(chat, {"say": "x", "step": 5, "total": 8})["step"] == 4
+    assert loop._numbered(chat, {"say": "x"})["total"] is None
+
+
+async def test_pause_hides_the_waiting_step_and_stop_ends_it_at_once():
+    b = Browser()
+    calls = []
+    ref = SimpleNamespace(context="c1", tab="t1", shared_id="n1")
+
+    async def target(key, check):
+        return ref, None, ""
+
+    async def run(context, js, cmd, *args, **kw):
+        calls.append(cmd)
+        return True
+
+    async def sandboxed(context, js, cmd, *args):
+        calls.append(cmd)
+
+    b._target, b.run, b._sandboxed = target, run, sandboxed
+    b.sync_control = lambda: None
+    b._bidi = SimpleNamespace(expect=lambda *a: asyncio.get_running_loop().create_future())
+    step = {"id": "s1", "n": 1, "total": 2, "say": "Click Save", "action": "click"}
+    task = asyncio.create_task(b.guide("button:Save", {"id": "t1", "context": "c1"}, step, 30))
+    await asyncio.sleep(0.2)
+    b._paused = True
+    await asyncio.sleep(0.7)
+    assert calls == ["show", "hide"] and not task.done()
+    b._paused = False
+    await asyncio.sleep(0.7)
+    assert calls == ["show", "hide", "show"]
+    b._stopped = True
+    event, _, _ = await asyncio.wait_for(task, 1)
+    assert event["event"] == "stop" and calls[-1] == "off"

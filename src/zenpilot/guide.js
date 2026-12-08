@@ -42,13 +42,57 @@
     return {r, c, v, seen, dir, x: (v.l + v.r) / 2, y: (v.t + v.b) / 2};
   };
 
+  // Out of reach: too small to see, invisible, or left of or above the page's start, where no scrolling goes.
+  // Sites keep the real checkbox there and draw a look-alike (Gmail's filter options).
+  const away = (n) => {
+    const r = n.getBoundingClientRect();
+    if (r.width <= 2 || r.height <= 2) return true;
+    if (n.checkVisibility && !n.checkVisibility({opacityProperty: true, visibilityProperty: true})) return true;
+    return r.right + scrollX <= 0 || r.bottom + scrollY <= 0;
+  };
+  const flat = (v) => (v || "").replace(/\s+/g, " ").trim().toLowerCase();
+  const nameOf = (n) => flat(n.getAttribute("aria-label") ||
+    (n.getAttribute("aria-labelledby") || "").split(/\s+/).map((id) => document.getElementById(id)?.textContent || "").join(" ") ||
+    [...(n.labels || [])].map((l) => l.textContent).join(" ") || n.textContent || n.title);
+  // What the user sees of a control that is out of reach: its label, a visible copy, or the look-alike box beside
+  // the text with its name. [node, sure]: sure when clicking it is the same as clicking the control; else only
+  // the control changing counts.
+  const standIn = (n) => {
+    if (!n || !n.isConnected || !n.getClientRects().length || !away(n)) return [n, true];
+    const ok = (c) => c && c !== n && c.isConnected && c.getClientRects().length && !away(c);
+    const name = nameOf(n);
+    const ids = (n.getAttribute("aria-labelledby") || "").split(/\s+/).filter(Boolean).map((id) => document.getElementById(id));
+    let hit = [...(n.labels || []), ...ids].find(ok);
+    if (!hit && name) {
+      const sel = n.getAttribute("role") ? `[role="${n.getAttribute("role")}"]` : n.tagName.toLowerCase() + (n.type ? `[type="${n.type}"]` : "");
+      hit = [...document.querySelectorAll(sel)].find((c) => ok(c) && nameOf(c) === name);
+    }
+    if (hit) return [hit, true];
+    let text = null;
+    for (let a = n.parentElement, i = 0; !text && name && a && i < 6; a = a.parentElement, i++) {
+      text = [...a.querySelectorAll("*")].find((c) => ok(c) && !c.children.length && flat(c.textContent) === name);
+    }
+    if (!text) return [n, true];
+    // The row that holds the control and its text; in it, a small empty box is the one drawn as the control.
+    let row = text.parentElement;
+    while (row && !row.contains(n)) row = row.parentElement;
+    const small = (c) => { const r = c.getBoundingClientRect(); return r.width >= 8 && r.width <= 48 && r.height >= 8 && r.height <= 48; };
+    const box = row && [...row.querySelectorAll("*")].find((c) => ok(c) && !flat(c.textContent) && small(c) && !c.contains(text));
+    return [box || text, false];
+  };
+
   if (cmd === "where") {
-    const n = el || g?.s?.el;
+    const n = el ? standIn(el)[0] : g?.s?.el;
     const m = n && measure(n, clipsOf(n));
     return m && m.seen ? [Math.round(m.x), Math.round(m.y)] : null;
   }
   if (cmd !== "show") return null;
   if (el && !measure(el, [])) return "gone";
+  // real: the control the step is about; el: what the user sees of it, which the spotlight and cursor follow.
+  const real = el;
+  const [shown, sure] = standIn(real);
+  el = shown;
+  if (el !== real && el && !measure(el, clipsOf(el))?.seen) el.scrollIntoView({block: "center", behavior: "instant"});
 
   if (!g) {
     for (const old of document.querySelectorAll("zenpilot-guide")) old.remove();
@@ -235,13 +279,13 @@
 
   const old = g.s;
   g.drop(old);
-  const s = (g.s = {step, el, on: [], timers: [], clips: el ? clipsOf(el) : [], done: g.done.has(step.id), key: ""});
+  const s = (g.s = {step, el, real, sure, on: [], timers: [], clips: el ? clipsOf(el) : [], done: g.done.has(step.id), key: ""});
   g.el = el;
   g.step = step;
   const act = step.action;
   // The field to type in, when el is a wrapper around it.
-  s.field = el && act === "type" && !el.matches("input, textarea, select, [contenteditable]")
-    ? el.querySelector("input, textarea, [contenteditable]:not([contenteditable=false])") || el : el;
+  s.field = real && act === "type" && !real.matches("input, textarea, select, [contenteditable]")
+    ? real.querySelector("input, textarea, [contenteditable]:not([contenteditable=false])") || real : real;
   const view = () => ({x: innerWidth, y: innerHeight});
   if (!g.last) g.last = [view().x - 90, view().y - 70];
   // Practice ("now you try"): only a docked card until the user asks for a hint or misses twice.
@@ -496,8 +540,19 @@
   }
 
   // What the user did instead, for the nudge and for zenpilot.
+  // A click on no control finds a dialog or form around it (one with controls inside): name what was under the
+  // pointer, or nothing.
+  const BOX = /^(dialog|alertdialog|main|region|document|application|form|group|list|grid|table|tabpanel|navigation|banner|complementary|contentinfo|menu|menubar|toolbar|tree|presentation|none)$/;
   const describe = (t) => {
-    const n = t.closest?.("button, a, input, select, textarea, label, summary, [role], [aria-label], [title]") || t;
+    let n = t.closest?.("button, a, input, select, textarea, label, summary, [role], [aria-label], [title]") || t;
+    const r = n.getBoundingClientRect?.();
+    const box = (BOX.test(n.getAttribute?.("role") || "") || /^(DIALOG|FORM|MAIN|NAV|SECTION|BODY|HTML)$/.test(n.tagName) ||
+      (r && r.width * r.height > (innerWidth * innerHeight) / 5) ||
+      !!n.querySelector?.("button, a[href], input, select, textarea, [role=button], [role=checkbox], [role=link], [role=tab]"));
+    if (box) {
+      const own = (t.innerText || "").replace(/\s+/g, " ").trim();
+      return {tag: (t.tagName || "").toLowerCase(), text: own.length <= 40 ? own : ""};
+    }
     const tag = (n.tagName || "").toLowerCase();
     const field = /^(input|textarea|select)$/.test(tag) && !/^(button|submit|reset|checkbox|radio)$/.test(n.type);
     let text = n.getAttribute?.("aria-label") || (field ? n.labels?.[0]?.innerText || n.placeholder || n.name
@@ -506,7 +561,7 @@
     return {tag, text};
   };
   const kind = () => {
-    const role = el?.getAttribute("role"), tag = el?.tagName.toLowerCase(), type = el?.type;
+    const role = real?.getAttribute("role"), tag = real?.tagName.toLowerCase(), type = real?.type;
     if (["tab", "link", "checkbox", "switch", "radio", "option"].includes(role)) return role === "option" ? "item" : role;
     if (role === "menuitem" || role === "menuitemcheckbox") return "menu item";
     if (tag === "a") return "link";
@@ -520,11 +575,14 @@
   const name = (n) => (n.getAttribute("aria-label") || n.textContent || "").replace(/\s+/g, " ").trim();
   const twin = (t) => {
     const c = t.closest?.("button, a, input, select, [role]");
-    return !!c && c !== el && c.tagName === el.tagName && c.getAttribute("role") === el.getAttribute("role") &&
-      name(c) !== "" && name(c) === name(el);
+    return !!c && c !== real && c.tagName === real.tagName && c.getAttribute("role") === real.getAttribute("role") &&
+      name(c) !== "" && name(c) === name(real);
   };
-  const inside = (t) => !!t && (t === el || el.contains(t) || t.control === el ||
-    t.closest?.("label")?.control === el || twin(t));
+  const inside = (t) => !!t && (sure && (t === el || el.contains(t)) || t === real || real.contains(t) || t.control === real ||
+    t.closest?.("label")?.control === real || twin(t));
+  // A click elsewhere that ticks, opens or selects the control counts: a site's look-alike box drives the real one.
+  const stateOf = (n) => [n.checked, n.open, n.value, ...["checked", "pressed", "selected", "expanded"].map((a) =>
+    n.getAttribute(`aria-${a}`))].join("|");
   const on = (type, fn) => {
     const h = (e) => { if (e.isTrusted && g.s === s && !s.done && !ours(e)) fn(e); };
     window.addEventListener(type, h, true);
@@ -546,7 +604,7 @@
     if (!still) { void g.bubble.offsetWidth; g.bubble.classList.add("shake"); }
     g.live.textContent = g.nudge.textContent;
   };
-  const native = el && el.tagName === "SELECT";
+  const native = real && real.tagName === "SELECT";
   if (s.done || !el && act !== "press") {
     // Nothing to watch: a step without a target only has its buttons.
   } else if (act === "select" && !native) {
@@ -577,16 +635,23 @@
     });
   } else if (act === "click") {
     // On the click, not the press, and a tick later, so the page has handled it first.
-    on("click", (e) => (inside(e.target) ? ((s.hit = true), later(() => finish(s, "clicked"))) : wrong(e)));
+    let pre = null;
+    on("pointerdown", () => { pre = stateOf(real); });
+    on("click", (e) => {
+      if (inside(e.target)) return (s.hit = true), later(() => finish(s, "clicked"));
+      const was = pre ?? stateOf(real);
+      pre = null;
+      later(() => (real.isConnected && stateOf(real) !== was ? finish(s, "clicked") : wrong(e)), 60);
+    });
   } else if (act === "select") {
     on("change", (e) => {
-      if (e.target !== el) return;
-      const value = el.selectedOptions[0]?.text.trim() ?? "";
+      if (e.target !== real) return;
+      const value = real.selectedOptions[0]?.text.trim() ?? "";
       later(() => finish(s, "selected", step.text ? {value, matches: norm(value) === norm(step.text)} : {value}));
     });
     on("click", (e) => { if (!inside(e.target) && e.target.tagName !== "OPTION") wrong(e); });
   } else if (act === "type") {
-    const mine = (t) => t && (t === el || el.contains(t) || (t.isContentEditable && t.contains(el)));
+    const mine = (t) => t && (t === real || real.contains(t) || (t.isContentEditable && t.contains(real)));
     const valueOf = (t) => (t.isContentEditable ? t.innerText : t.value) || "";
     const want = norm(step.text);
     on("input", (e) => {

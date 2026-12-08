@@ -591,3 +591,49 @@ def test_the_scope_is_the_sites_a_message_names():
         "httpbin.org",
         "www.ikea.com",
     }
+
+
+async def test_claude_code_is_interrupted_as_soon_as_stop_is_pressed(monkeypatch):
+    """A Stop while Claude Code writes its next reply ends the turn then, not when the reply is done."""
+    import sys
+    import types
+
+    from zenpilot.engine.providers import ClaudeCode
+
+    interrupted = asyncio.Event()
+
+    class Client:
+        def __init__(self, options):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def query(self, prompt):
+            pass
+
+        async def interrupt(self):
+            interrupted.set()
+
+        async def receive_response(self):  # a reply that only ends when interrupted
+            await interrupted.wait()
+            if False:
+                yield
+
+    errors = dict.fromkeys(["CLINotFoundError", "ProcessError", "CLIConnectionError", "CLIJSONDecodeError"], OSError)
+    sdk = types.SimpleNamespace(
+        ClaudeSDKClient=Client, AssistantMessage=type("A", (), {}), ResultMessage=type("R", (), {}), **errors
+    )
+    monkeypatch.setitem(sys.modules, "claude_agent_sdk", sdk)
+    provider = object.__new__(ClaudeCode)
+    provider.pending, provider.session = ["hi"], None
+    provider.options = lambda *a: None
+    stop = {"pressed": False}
+    loop = asyncio.get_running_loop()
+    loop.call_later(0.2, stop.update, {"pressed": True})
+    started = loop.time()
+    await asyncio.wait_for(provider.run("", [], lambda t: None, None, lambda: stop["pressed"]), 2)
+    assert interrupted.is_set() and loop.time() - started < 1

@@ -520,6 +520,31 @@ async def main() -> bool:
             r.get("exceptionDetails", {}).get("text", "ok"),
         )
 
+        # 13. Gmail's filter options: the real checkbox is off-screen, a look-alike box with no role drives it.
+        await b.send(
+            "browsingContext.navigate",
+            {"context": ctx, "url": url.replace("guide.html", "filter-dialog.html"), "wait": "complete"},
+        )
+        label = await node("document.querySelector('input[aria-label=\"Apply the label:\"]')")
+        await show(label, step("f1", 'Tick "Apply the label:"', n=4, total=6, why="This is what the filter does."))
+        await shot("hidden-checkbox", 1.2)
+        check("hidden checkbox: no scroll chip", await at("edge") is None)
+        point = await guide("where", label)
+        box = await js(
+            "(() => { const r = document.querySelectorAll('.box')[1].getBoundingClientRect();"
+            " return [r.left, r.top, r.right, r.bottom]; })()"
+        )
+        inbox_ = bool(point) and box[0] - 2 <= point[0] <= box[2] + 2 and box[1] - 2 <= point[1] <= box[3] + 2
+        check("hidden checkbox: points at the look-alike box", inbox_, (point, box))
+        await click(840, 110)  # empty space in the dialog
+        w = await message("wrong")
+        check("wrong click: doesn't name the dialog", bool(w) and "Advanced search" not in w.get("what", ""), w)
+        await click(*point)
+        d = await message("done")
+        ticked = await js("document.querySelector('input[aria-label=\"Apply the label:\"]').checked")
+        check("hidden checkbox: ticking the look-alike completes it", bool(d and d["id"] == "f1") and ticked, d)
+        await guide("off")
+
         failed = [r for r in results if not r[1]]
         print(f"\n{len(results) - len(failed)}/{len(results)} passed; {len(shots)} screenshots in {OUT}")
         return not failed

@@ -1446,9 +1446,10 @@ class Browser:
             g |= {"ref": ref, "step": step}  # for a harness playing the user
         started = self._bidi.expect("browsingContext.navigationStarted", lambda p: p["context"] == top)
         loaded = self._bidi.expect("browsingContext.load", lambda p: p["context"] == top)
+        channel = {"type": "channel", "value": {"channel": GUIDE_CHANNEL}}
+        hidden = False
         try:
             if not g["fut"].done():
-                channel = {"type": "channel", "value": {"channel": GUIDE_CHANNEL}}
                 shown = await self.run(ref.context, _guide_js(), "show", channel, el, _obj(step), sandbox="zenpilot")
                 if shown == "gone":
                     raise _stale(key or "")
@@ -1464,6 +1465,12 @@ class Browser:
                 self.sync_control()
                 if self.stopped and not g["fut"].done():
                     g["fut"].set_result({"id": step["id"], "event": "stop", "how": "stop"})
+                    await self.guide_off(ref.context)  # Stop in the sidebar: the step goes at once
+                elif self.paused != hidden:  # Pause hides the step until Resume
+                    hidden = self.paused
+                    with suppress(BrowserError, BiDiError):
+                        cmd = "hide" if hidden else "show"
+                        await self.run(ref.context, _guide_js(), cmd, channel, el, _obj(step), sandbox="zenpilot")
             if not g["fut"].done():
                 return None, ref, g["wrong"]
             g["told"] = True

@@ -30,6 +30,12 @@ the chat's lesson (`engine/lesson.py`): "Show me again" and "Practice" replay it
 control again by role and name, and hand over to the model if one is gone; "Save how-to" writes Markdown with
 a screenshot per step to `~/Downloads/zenpilot how-tos/`. MCP clients get the `guide` tool too.
 
+A control that is out of reach (tiny, invisible, or off the page's left or top, like Gmail's real filter
+checkboxes) is shown by what stands in for it: its label, a visible copy, or the small box beside its name.
+A click that changes the control counts as doing it. The engine numbers the steps from the lesson so far, so
+a retried step keeps its number; what the model writes between steps is dropped. Pause hides the step until
+Resume; Stop takes it off the page and interrupts the model at once; New chat stops a running task.
+
 ```sh
 ANTHROPIC_API_KEY=... uv run zenpilot chat --guide "How do I add a measure?"   # you do the steps in Zen
 ```

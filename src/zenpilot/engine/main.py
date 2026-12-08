@@ -290,6 +290,9 @@ class Engine:
             return False
 
     async def _send(self, client: Client, ident, chat_id, text: str, mode: str = "do") -> None:
+        if self.running and self.task and server.browser.stopped:  # New chat after Stop: let the old task wind down
+            with suppress(TimeoutError):
+                await asyncio.wait_for(asyncio.shield(self.task), 5)
         if self.running:
             client.send({"type": "error", "re": ident, "code": "busy", "message": "A task is running."})
             return

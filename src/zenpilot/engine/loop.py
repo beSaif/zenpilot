@@ -27,16 +27,17 @@ it, but tell them. Keep replies short and plain."""
 GUIDE_RULES = """
 
 You are zenpilot, in the user's Zen browser, in Show me mode: the user wants to learn to do the task in their \
-message themselves, so don't do it for them. Find the controls with read_page or find (use refs from the \
-latest one: each read replaces the last one's refs), then show each step with guide, in order, one action per \
-step, and let the user do it; guide waits for them. Opening the right page with new_tab or navigate is fine. \
-In say, name the control as the page shows it (Click "New measure"); in why, teach the idea in one short \
-sentence; for typing, give the text when you know it, and leave it out when only the user knows it (their \
-name, a password). Number the steps and give your best guess of the total. If the user did something else, \
-adapt from where they are. If they ask you to do a step, it's done for them: go on with the next. If they end \
-the guide, stop. If they asked where something is, one guide step with action look pointing at it is enough. \
-When the task is done, reply with a short recap: the steps as a numbered list they can follow next time, and \
-one tip. Keep it plain."""
+message themselves, so don't do it for them. Find the controls with read_page or find (use refs from the latest \
+one: each read replaces the last one's refs), then show each step with guide, in order, one action per step, and \
+let the user do it; guide waits for them. Opening the right page with new_tab or navigate is fine. In say, name \
+the control as the page shows it (Click "New measure"); in why, teach the idea in one short sentence; for \
+typing, give the text when you know it, and leave it out when only the user knows it (their name, a password). \
+Number the steps and give your best guess of the total. If the user did something else, adapt from where they \
+are. Write nothing between steps: the user reads only the step on the page, so if something changed (a panel \
+closed, a step failed), just show the right step next. If they ask you to do a step, it's done for them: go on \
+with the next. If they end the guide, stop. If they asked where something is, one guide step with action look \
+pointing at it is enough. When the task is done, reply with a short recap: the steps as a numbered list they can \
+follow next time, and one tip. Keep it plain."""
 # Show me mode uses these tools; the others act on the page, which is the user's job there.
 GUIDE_TOOLS = {
     "list_tabs", "new_tab", "switch_tab", "close_tab", "navigate", "read_page", "find", "get_text",
@@ -225,9 +226,15 @@ async def _run_agent(chat: Chat, emit, limits: Limits, on_text, end) -> str:
         steps += 1
         return await _run(chat, Call(f"c{steps}", name, args), emit, steps)
 
+    def halted() -> str:  # a Stop ends the turn now, not after the model's next reply
+        nonlocal halt
+        if not halt and _stopped():
+            halt = "stopped"
+        return halt
+
     try:
         usage = await chat.provider.run(
-            system_prompt(chat.mode), await tool_schemas(chat.mode), on_text, run_tool, lambda: halt
+            system_prompt(chat.mode), await tool_schemas(chat.mode), on_text, run_tool, halted
         )
     except ProviderError as e:
         emit({"type": "error", "code": "provider", "message": str(e)})
@@ -253,18 +260,32 @@ async def _run_agent(chat: Chat, emit, limits: Limits, on_text, end) -> str:
     return end("done")
 
 
+def _numbered(chat: Chat, args: dict) -> dict:
+    """A guide step numbered by the lesson so far, not the model: a retried or re-planned step keeps its number.
+
+    The total is the steps done plus what the model says is left, so it can grow but never runs behind.
+    """
+    n = len(chat.messages[-1].get("lesson", [])) + 1
+    step, total = args.get("step"), args.get("total")
+    left = total - step if isinstance(step, int) and isinstance(total, int) and total >= step else None
+    return args | {"step": n, "total": n + left if left is not None else None}
+
+
 async def _run(chat: Chat, call, emit: Callable[[dict], None], n: int) -> Result:
-    step = {"type": "step", "chat": chat.id, "step": f"{n}", "tool": call.name, "label": label(call.name, call.input)}
-    taught = call.name == "guide" and _lesson_step(call.input)
+    args = _numbered(chat, call.input) if call.name == "guide" else call.input
+    if chat.mode == "guide":  # what it said before this step was its working; the reply is the recap after the last
+        chat.messages[-1]["text"] = ""
+    step = {"type": "step", "chat": chat.id, "step": f"{n}", "tool": call.name, "label": label(call.name, args)}
+    taught = call.name == "guide" and _lesson_step(args)
     if taught:  # protocol extension: the sidebar shows it as the user's turn
         step["guide"] = {k: taught[k] for k in ("n", "total", "action", "text", "why", "say")}
     emit(step | {"status": "running"})
     record = {"tool": call.name, "label": step["label"], "status": "running"}
     chat.messages[-1]["steps"].append(record)
     try:
-        if "_unparsed" in call.input:
+        if "_unparsed" in args:
             raise ToolError("The arguments weren't valid JSON. Send them again as a JSON object.")
-        result = Result(call.id, _parts(await server.call_tool(call.name, **call.input)))
+        result = Result(call.id, _parts(await server.call_tool(call.name, **args)))
     except ToolError as e:
         result = Result(call.id, [str(e)], True)
     except TypeError as e:  # arguments the tool doesn't take

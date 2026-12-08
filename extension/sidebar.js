@@ -274,7 +274,8 @@ function apply(ev) {
     case "text.delta": {
       if (!mine(ev)) return;
       let last = c.items[c.items.length - 1];
-      if (!last || last.kind !== "bot") last = add({ kind: "bot", text: "" });
+      // In Show me, what the model says between steps is its working, not the lesson: held until the turn ends.
+      if (!last || last.kind !== "bot") last = add({ kind: "bot", text: "", hold: !!(c.guide && c.running) });
       last.text = (last.text + ev.text).replace(/^\s+/, "");
       if (last.el) { setMarkdown(last.el, last.text); scrollDown(); }
       return;
@@ -321,12 +322,19 @@ function apply(ev) {
 // A Show me turn: guide steps are the lesson's rows; other steps only show as "Looking at the page…".
 function lessonStep(ev) {
   const c = ui.chat;
-  let g = c.items[c.items.length - 1];
-  if (!g || g.kind !== "lesson") g = add({ kind: "lesson", list: [], busy: false });
+  // Text before a step was the model working it out ("The panel closed, so…"): drop it.
+  for (const i of c.items) if (i.kind === "bot" && i.hold) i.el?.remove();
+  c.items = c.items.filter((i) => !(i.kind === "bot" && i.hold));
+  // One lesson per turn, even with a card or a note between its steps.
+  const lastUser = c.items.map((i) => i.kind).lastIndexOf("user");
+  let g = c.items.slice(lastUser + 1).reverse().find((i) => i.kind === "lesson");
+  if (!g) g = add({ kind: "lesson", list: [], busy: false });
   if (ev.status === "running") c.steps++;
   if (ev.guide) {
-    let s = g.list.find((x) => x.id === ev.step);
+    // A step shown again (it failed, or the page changed) takes its own row back rather than adding one.
+    let s = g.list.find((x) => x.id === ev.step) || (ev.guide.n && g.list.find((x) => x.n === ev.guide.n && x.status !== "done"));
     if (!s) { s = { id: ev.step, fresh: true }; g.list.push(s); }
+    s.id = ev.step;
     if (ev.status === "running" && s.status !== "running" && ui.started) speak(ev.guide.say);
     Object.assign(s, ev.guide, { status: ev.status });
   }
@@ -349,6 +357,7 @@ function endTurn(ev) {
   ui.turn = null;
   ui.lastEnd = ev.reason;
   for (const item of c.items) {
+    if (item.kind === "bot" && item.hold) { item.hold = false; refresh(item); }
     if (item.kind === "lesson" && (item.busy || item.list.some((s) => s.status === "running"))) {
       item.busy = false;
       item.list.forEach((s) => { if (s.status === "running") s.status = "stopped"; });
@@ -817,7 +826,7 @@ const STEP_GLYPH = { running: "●", done: "✓", failed: "✕", stopped: "–" 
 function buildItem(item) {
   switch (item.kind) {
     case "user": return h("div", { class: "msg user" }, item.text);
-    case "bot": return h("div", { class: "msg bot" }, markdown(item.text));
+    case "bot": return h("div", { class: "msg bot", hidden: !!item.hold }, markdown(item.text));
     case "note": return h("div", { class: "resolved" }, item.text);
     case "error":
       return h("div", { class: "banner err" }, h("span", {}, item.text),
@@ -1287,8 +1296,11 @@ function go(view) {
 
 $("settingsBtn").addEventListener("click", () => (ui.view === "settings" ? renderChat() : renderSettings()));
 $("historyBtn").addEventListener("click", () => (ui.view === "history" ? renderChat() : renderHistory()));
+// New chat while a task runs stops it: a Show me step can wait on the user for minutes.
 $("newBtn").addEventListener("click", () => {
-  if (!ui.chat.running) { ui.chat = newChat(); ui.lastEnd = null; }
+  if (ui.chat.running) request({ type: "chat.stop" });
+  ui.chat = newChat();
+  ui.lastEnd = null;
   renderChat();
 });
 
