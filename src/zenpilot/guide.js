@@ -516,7 +516,15 @@
     return tag === "button" || role === "button" ? "button" : "item";
   };
   const ours = (e) => e.composedPath().includes(g.host);
-  const inside = (t) => !!t && (t === el || el.contains(t) || t.control === el || t.closest?.("label")?.control === el);
+  // A page that re-renders a control (Tableau after a filter) puts a copy where the user clicks: same tag, role and name.
+  const name = (n) => (n.getAttribute("aria-label") || n.textContent || "").replace(/\s+/g, " ").trim();
+  const twin = (t) => {
+    const c = t.closest?.("button, a, input, select, [role]");
+    return !!c && c !== el && c.tagName === el.tagName && c.getAttribute("role") === el.getAttribute("role") &&
+      name(c) !== "" && name(c) === name(el);
+  };
+  const inside = (t) => !!t && (t === el || el.contains(t) || t.control === el ||
+    t.closest?.("label")?.control === el || twin(t));
   const on = (type, fn) => {
     const h = (e) => { if (e.isTrusted && g.s === s && !s.done && !ours(e)) fn(e); };
     window.addEventListener(type, h, true);

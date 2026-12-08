@@ -258,8 +258,16 @@ async def scenario(name: str, provider_settings: dict) -> bool:
     check = check or (lambda text: True)
     start = start if start.startswith("http") else BASE + start
     print(f"\n== {name}: {message}")
-    await server.call_tool("new_tab", url=start)
-    await asyncio.sleep(15 if "powerbi" in start or "tableau" in start else 2)  # slow BI pages
+    if FILM:  # the film's size from the start: a later change makes slow pages lay out again
+        b = server.browser
+        await server.call_tool("new_tab")
+        ctx = (await b.tab(None))["context"]
+        viewport = {"width": 1280, "height": 800}
+        await b.call("browsingContext.setViewport", {"context": ctx, "viewport": viewport, "devicePixelRatio": 1.5})
+        await server.call_tool("navigate", url=start)
+    else:
+        await server.call_tool("new_tab", url=start)
+    await asyncio.sleep(25 if "powerbi" in start or "tableau" in start else 2)  # slow BI pages
     c = Chat.new(message)
     c.provider = make(provider_settings, {"anthropic": KEY})
     film = Film(FILM / name) if FILM else None
@@ -286,6 +294,11 @@ async def scenario(name: str, provider_settings: dict) -> bool:
         except TimeoutError:
             reason = "timeout"
             print("  -> timed out (the scripted user is stuck on a step)")
+            if g := server.browser._guide:  # what the page shows, for a look
+                top = server.browser.top_context(g["ref"])
+                shot = await server.browser.call("browsingContext.captureScreenshot", {"context": top})
+                (DIR / f"stuck-{name}.png").write_bytes(base64.b64decode(shot["data"]))
+                print(f"  stuck page: {DIR}/stuck-{name}.png; step context is the top: {g['ref'].context == top}")
         steps = lesson.latest(c)
         page = await server.call_tool("read_page")
         ok = reason == "done" and len(steps) >= least and check(str(page))

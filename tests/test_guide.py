@@ -169,7 +169,7 @@ def test_a_lesson_saves_as_a_how_to_with_its_screenshots(tmp_path):
     path = lesson.howto(c, tmp_path)
     text = path.read_text()
     assert path.name == "how-to.md" and (path.parent / "step-1.png").read_bytes() == b"\x89PNG"
-    assert "## 1. Click \"New measure\"\n\nIt opens the formula bar.\n\n![Step 1](step-1.png)" in text
+    assert '## 1. Click "New measure"\n\nIt opens the formula bar.\n\n![Step 1](step-1.png)' in text
     assert "Type: `Total = SUM(Sales[Amount])`" in text and "> Tip: Tab completes" in text
     assert "Start at <https://example.com/r>." in text
     with pytest.raises(ValueError):
