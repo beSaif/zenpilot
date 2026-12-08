@@ -541,7 +541,7 @@ async def test_a_stop_pressed_in_another_zenpilot_is_reported_and_cleared_by_the
     assert engine.state()["stopped"] is True
     seen = []
 
-    async def turn(chat, text, emit, limits):
+    async def turn(chat, text, emit, limits, mode="do"):
         seen.append(handover.control()["stopped"])
 
     async def finish():
@@ -563,7 +563,7 @@ async def test_ask_before_sets_how_much_a_task_asks(engine, monkeypatch, ask, an
     engine.settings["ask_before"] = ask
     seen = {}
 
-    async def turn(chat, text, emit, limits):
+    async def turn(chat, text, emit, limits, mode="do"):
         seen.update(any_site=server._any_site, scoped=server._scope is not None, gated=server.browser.gate is not None)
 
     async def finish():
@@ -591,3 +591,49 @@ def test_the_scope_is_the_sites_a_message_names():
         "httpbin.org",
         "www.ikea.com",
     }
+
+
+async def test_claude_code_is_interrupted_as_soon_as_stop_is_pressed(monkeypatch):
+    """A Stop while Claude Code writes its next reply ends the turn then, not when the reply is done."""
+    import sys
+    import types
+
+    from zenpilot.engine.providers import ClaudeCode
+
+    interrupted = asyncio.Event()
+
+    class Client:
+        def __init__(self, options):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def query(self, prompt):
+            pass
+
+        async def interrupt(self):
+            interrupted.set()
+
+        async def receive_response(self):  # a reply that only ends when interrupted
+            await interrupted.wait()
+            if False:
+                yield
+
+    errors = dict.fromkeys(["CLINotFoundError", "ProcessError", "CLIConnectionError", "CLIJSONDecodeError"], OSError)
+    sdk = types.SimpleNamespace(
+        ClaudeSDKClient=Client, AssistantMessage=type("A", (), {}), ResultMessage=type("R", (), {}), **errors
+    )
+    monkeypatch.setitem(sys.modules, "claude_agent_sdk", sdk)
+    provider = object.__new__(ClaudeCode)
+    provider.pending, provider.session = ["hi"], None
+    provider.options = lambda *a: None
+    stop = {"pressed": False}
+    loop = asyncio.get_running_loop()
+    loop.call_later(0.2, stop.update, {"pressed": True})
+    started = loop.time()
+    await asyncio.wait_for(provider.run("", [], lambda t: None, None, lambda: stop["pressed"]), 2)
+    assert interrupted.is_set() and loop.time() - started < 1

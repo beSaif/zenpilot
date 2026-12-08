@@ -1074,6 +1074,7 @@ def main() -> None:
     p.add_argument("--yes", action="store_true", help="approve every approval card and take each question's default")
     p.add_argument("--no", action="store_true", help="decline every approval card")
     p.add_argument("--json", action="store_true", help="print events as JSON lines")
+    p.add_argument("--guide", action="store_true", help="Show me mode: guide you through it instead of doing it")
     p.add_argument("--steps", type=int, help="step cap (default: the sidebar's, 60)")
     p.add_argument("--spend", type=float, help="spend cap in dollars (default: the sidebar's, 1.00)")
     p.add_argument("--script", help=argparse.SUPPRESS)  # a JSON file of replies to play instead of a model

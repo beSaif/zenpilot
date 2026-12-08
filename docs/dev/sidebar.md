@@ -21,6 +21,25 @@ OPENAI_API_KEY=... uv run zenpilot chat --provider openai --base-url https://ope
 Approval cards become y/n prompts (`--yes` / `--no` answer them all). Point it at a test Zen with
 `ZENPILOT_CONFIG` as in [live-testing.md](live-testing.md).
 
+## Show me mode
+
+The composer's "Show me" switch sends `mode: "guide"`: the model gets read tools plus `guide` (no click or
+type) and shows each step on the page with `src/zenpilot/guide.js` (ghost cursor, spotlight, bubble), which
+waits for the user to do it and reports back over the `zenpilot-guide` channel. The steps a task taught are
+the chat's lesson (`engine/lesson.py`): "Show me again" and "Practice" replay it without a model, finding each
+control again by role and name, and hand over to the model if one is gone; "Save how-to" writes Markdown with
+a screenshot per step to `~/Downloads/zenpilot how-tos/`. MCP clients get the `guide` tool too.
+
+A control that is out of reach (tiny, invisible, or off the page's left or top, like Gmail's real filter
+checkboxes) is shown by what stands in for it: its label, a visible copy, or the small box beside its name.
+A click that changes the control counts as doing it. The engine numbers the steps from the lesson so far, so
+a retried step keeps its number; what the model writes between steps is dropped. Pause hides the step until
+Resume; Stop takes it off the page and interrupts the model at once; New chat stops a running task.
+
+```sh
+ANTHROPIC_API_KEY=... uv run zenpilot chat --guide "How do I add a measure?"   # you do the steps in Zen
+```
+
 ## When a task didn't work
 
 "Didn't work?" under a reply saves `~/.local/state/zenpilot/reports/*_flagged_<chat>.md`: the user's
@@ -48,6 +67,8 @@ which carry `"chat": "<id>"` for calls the sidebar made. `zenpilot log --errors`
 | Whole chain: extension → host → engine → model → Zen | `uv run python scripts/sidebar-e2e.py` (Sonnet on your API key; `--provider claude-code` is slower) |
 | Host round trip with a stand-in engine | `uv run python scripts/host-e2e.py` |
 | Sidebar screens against the fake engine | `uv run python extension/dev/shoot.py OUT_DIR` |
+| Show me overlay, no model (cursor, bubble, every action) | `uv run python extension/dev/guide-play.py OUT_DIR` |
+| Show me on a real model, a scripted user doing the steps | `uv run python scripts/guide-e2e.py` (`--live`: public sites; `--film DIR`) |
 
 All of them use `zp-test-*` profiles on test ports, their own config, state and keychain file, and a
 test-only native host name, so they never touch the browser you use or your real settings.

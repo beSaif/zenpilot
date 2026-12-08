@@ -29,7 +29,7 @@ against this file. Change it only together with all sides.
 
 | type | fields | meaning |
 |---|---|---|
-| `chat.send` | `id`, `chat` (id or null for new), `text` | start or continue a task |
+| `chat.send` | `id`, `chat` (id or null for new), `text`, `mode?` (`do`, the default, or `guide`: Show me) | start or continue a task |
 | `chat.stop` | `id` | Stop (global, shared control state) |
 | `chat.pause` / `chat.resume` | `id` | Pause / Resume (global) |
 | `takeover` | `id` | take Zen from the current holder until this chat task ends |
@@ -44,6 +44,8 @@ against this file. Change it only together with all sides.
 | `helper.update` | `id` | reply `ok` or `error` |
 | `zen.restart` | `id` | restart Zen with remote control (offered before a task) |
 | `feedback` | `id`, `chat`, `note` | "Didn't work": save a report on the chat; reply `ok` with `path` |
+| `guide.replay` | `id`, `chat`, `practice?` (bool) | show the chat's latest lesson again without a model (`practice`: the user does it from memory, hints on request); replies like `chat.send` |
+| `guide.export` | `id`, `chat` | save the latest lesson as a Markdown how-to with a screenshot per step; reply `ok` with `path` |
 
 ## Engine → extension
 
@@ -53,7 +55,7 @@ against this file. Change it only together with all sides.
 | `error` | `re?`, `code`, `message`, `holder?` (`{kind, pid}`, with `held`) (codes: `no_engine`, `version`, `no_key`, `busy`, `held`, `provider`, `cap`, `internal`) |
 | `chat.started` | `re`, `chat`, `title` |
 | `text.delta` | `chat`, `text` (append to the assistant's current message) |
-| `step` | `chat`, `step` (id), `tool`, `label` (one line, e.g. `Click "Apply"`), `status` (`running`/`done`/`failed`), `detail?` |
+| `step` | `chat`, `step` (id), `tool`, `label` (one line, e.g. `Click "Apply"`), `status` (`running`/`done`/`failed`), `detail?`, `guide?` (for a Show me step, `{n, total, action, text, why, say}`; `running` means it waits for the user) |
 | `question` | `chat`, `question` (id), `text`, `kind` (`yesno`/`text`/`choice`), `choices?` |
 | `approval` | `chat`, `approval` (id), `kind` (`send`/`navigate`/`site`), `origin`, `path`, `method?`, `payload?` (string, truncated 2000 chars), `reason` |
 | `cost` | `chat`, `usd` (task so far), `tokens_in`, `tokens_out`, `cap_usd`, `subscription?` (true for `claude-code`: a Claude plan pays, `usd` is 0) |
@@ -61,7 +63,7 @@ against this file. Change it only together with all sides.
 | `state` | `paused`, `stopped`, `holder` (`{kind, pid}` or null), `running` (chat id or null) |
 | `settings` | `re`, `values` |
 | `chats` | `re`, `items`: `[{chat, title, updated, cost}]` |
-| `chat` | `re`, `chat`, `messages`: `[{role, text, steps?}]` |
+| `chat` | `re`, `chat`, `messages`: `[{role, text, steps?, mode?, lesson?}]` (`lesson`: a Show me task's steps, `[{key, say, why?, action, text?, tip?, url?}]`) |
 
 ## Settings object
 

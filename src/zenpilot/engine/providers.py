@@ -6,6 +6,7 @@ exactly as they came. The loop sees only Reply, Call and Result. Claude Code run
 gets the loop's tool runner instead (ClaudeCode.run).
 """
 
+import asyncio
 import base64
 import json
 import os
@@ -394,30 +395,43 @@ class ClaudeCode:
             raise ProviderError("This zenpilot has no Claude Code support (zenpilot[claude-code]).") from None
         prompt, self.pending = "\n\n".join(self.pending), []
         usage, interrupted = Usage(), False
+
+        async def watch(client) -> None:  # a Stop while the model writes interrupts it now, not at its next message
+            nonlocal interrupted
+            while not halted():
+                await asyncio.sleep(0.3)
+            if not interrupted:
+                interrupted = True
+                await client.interrupt()
+
         try:
             async with sdk.ClaudeSDKClient(options=self.options(system, tools, run_tool)) as client:
                 await client.query(prompt)
-                async for msg in client.receive_response():
-                    if isinstance(msg, sdk.AssistantMessage):
-                        if msg.error:
-                            raise ProviderError(_claude_error(msg.error))
-                        for block in msg.content:
-                            if isinstance(block, sdk.TextBlock) and block.text:
-                                on_text(block.text)
-                    elif isinstance(msg, sdk.ResultMessage):
-                        self.session = msg.session_id or self.session
-                        u = msg.usage or {}
-                        usage = Usage(
-                            u.get("input_tokens") or 0,
-                            u.get("output_tokens") or 0,
-                            u.get("cache_read_input_tokens") or 0,
-                            u.get("cache_creation_input_tokens") or 0,
-                        )
-                        if msg.is_error and not halted():
-                            raise ProviderError(f"Claude Code said: {msg.result or msg.subtype}")
-                    if halted() and not interrupted:
-                        interrupted = True
-                        await client.interrupt()
+                watcher = asyncio.create_task(watch(client))
+                try:
+                    async for msg in client.receive_response():
+                        if isinstance(msg, sdk.AssistantMessage):
+                            if msg.error:
+                                raise ProviderError(_claude_error(msg.error))
+                            for block in msg.content:
+                                if isinstance(block, sdk.TextBlock) and block.text:
+                                    on_text(block.text)
+                        elif isinstance(msg, sdk.ResultMessage):
+                            self.session = msg.session_id or self.session
+                            u = msg.usage or {}
+                            usage = Usage(
+                                u.get("input_tokens") or 0,
+                                u.get("output_tokens") or 0,
+                                u.get("cache_read_input_tokens") or 0,
+                                u.get("cache_creation_input_tokens") or 0,
+                            )
+                            if msg.is_error and not halted():
+                                raise ProviderError(f"Claude Code said: {msg.result or msg.subtype}")
+                        if halted() and not interrupted:
+                            interrupted = True
+                            await client.interrupt()
+                finally:
+                    watcher.cancel()
         except sdk.CLINotFoundError:
             raise ProviderError(NO_CLAUDE) from None
         except (sdk.ProcessError, sdk.CLIConnectionError, sdk.CLIJSONDecodeError) as e:

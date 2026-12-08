@@ -178,7 +178,9 @@ async def main() -> None:
         await shot("flag-saved")
 
         # The restart countdown, shown without restarting: Cancel puts the message back.
-        await js("ui.settings = { ...ui.settings, restart_without_asking: true }; startRestart('Find a flight to Lisbon')")
+        await js(
+            "ui.settings = { ...ui.settings, restart_without_asking: true }; startRestart('Find a flight to Lisbon')"
+        )
         await until("Your tabs and this message come back")
         await shot("restart-countdown")
         await click("Cancel", "footer")
@@ -226,6 +228,29 @@ async def main() -> None:
         await until("Use jobs.lever.co?")
         await click("Stop", "footer")
         await until("Stopped. Tell zenpilot")
+
+        # Show me: the composer's mode switch, a lesson with "Your turn", its actions, then a replay.
+        await js("document.getElementById('newBtn').click()")
+        await click("Show me", "footer")
+        await until("What should zenpilot show you?")
+        await shot("showme-composer")
+        await click("add a measure")
+        await until("STEP 2 OF 4")  # innerText is upper-cased by the CSS
+        await shot("showme-your-turn")
+        await until("Save how-to", 40)
+        await shot("showme-done")
+        await click("Save how-to")
+        await until("Saved to")
+        await js("document.querySelector('main').scrollTop = 9999")
+        await shot("showme-saved")
+        await click("Practice")
+        await until("Practice this lesson")
+        await until("on your own", 30)
+        await shot("showme-practiced")
+        await js("document.getElementById('settingsBtn').click()")
+        await until("Read steps aloud")
+        await js("document.querySelector('main').scrollTop = 0")
+        await shot("settings-showme")
         print(f"\n{len(shots)} screenshots in {OUT}")
     finally:
         try:
