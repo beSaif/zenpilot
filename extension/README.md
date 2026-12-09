@@ -8,6 +8,9 @@ and relays to every open sidebar; the sidebar is plain HTML, CSS and JS with no 
   fan-out to sidebars, questions to the most recently focused sidebar, badge and optional
   notification when no sidebar is open.
 - `sidebar.*`: onboarding, chat, steps, question and approval cards, history, settings.
+- `vendor/markdown-it.umd.min.js`: [markdown-it](https://github.com/markdown-it/markdown-it) 15.0.3,
+  unmodified from the npm package's `dist/browser/` (MIT, `vendor/markdown-it.LICENSE`). The sidebar
+  builds replies' DOM from its tokens. To update it, replace the file with a newer release's, unchanged.
 - `dev/fake-engine.js`: a stand-in engine that speaks the protocol and scripts a task. Dev builds
   only; pick it in Settings > Developer.
 - `dev/shoot.py`: loads this folder into a test Zen, runs the fake-engine flow and saves screenshots.

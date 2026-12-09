@@ -124,6 +124,8 @@ a.btn { display: block; text-decoration: none; }
 .msg.bot p, .msg.bot ul, .msg.bot ol, .msg.bot blockquote, .msg.bot pre { margin: 0 0 8px; }
 .msg.bot ul, .msg.bot ol { padding-left: 18px; }
 .msg.bot li + li { margin-top: 3px; }
+.msg.bot li > ul, .msg.bot li > ol { margin: 3px 0 0; }
+.msg.bot hr { border: 0; border-top: 1px solid var(--line); margin: 10px 0; }
 .msg.bot .md-h { font-weight: 650; }
 .msg.bot blockquote { padding: 2px 0 2px 12px; border-left: 2px solid var(--line); color: var(--soft); }
 .msg.bot code { font: 12.5px var(--mono); background: var(--tint); padding: 1px 4px; border-radius: 4px; }

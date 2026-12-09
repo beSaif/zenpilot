@@ -46,73 +46,50 @@ function h(tag, attrs = {}, ...kids) {
 }
 const clear = (el) => { while (el.firstChild) el.firstChild.remove(); };
 
-// The model's replies are Markdown. Built as DOM nodes, never innerHTML: the text can quote web pages.
-// Covers what replies use: paragraphs, headings, lists, quotes, code blocks, bold, italic, code, links.
-function inline(text) {
-  const out = [];
-  const re = /(`[^`]+`)|(\*\*[^*]+\*\*|__[^_]+__)|(\*[^*\s][^*]*\*|_[^_\s][^_]*_)|(\[[^\]]+\]\((https?:\/\/[^)\s]+)\))/;
-  let rest = text;
-  for (let m; (m = rest.match(re));) {
-    if (m.index) out.push(rest.slice(0, m.index));
-    const t = m[0];
-    if (m[1]) out.push(h("code", {}, t.slice(1, -1)));
-    else if (m[2]) out.push(h("strong", {}, ...inline(t.slice(2, -2))));
-    else if (m[3]) out.push(h("em", {}, ...inline(t.slice(1, -1))));
-    else out.push(h("a", { href: m[5], target: "_blank", rel: "noopener" }, t.slice(1, t.indexOf("]("))));
-    rest = rest.slice(m.index + t.length);
+// The model's replies are Markdown, parsed by markdown-it (vendor/) into tokens. The DOM is built from
+// the tokens, never innerHTML: the text can quote web pages. HTML in the text stays text.
+const md = markdownit({ breaks: true, linkify: true });
+const SAFE_LINK = /^(https?:|mailto:)/i;
+
+function opener(t) {
+  if (t.type === "heading_open") return h("p", { class: "md-h" });
+  if (t.type === "link_open") {
+    const href = t.attrGet("href") || "";
+    return SAFE_LINK.test(href) ? h("a", { href, target: "_blank", rel: "noopener" }) : h("span");
   }
-  if (rest) out.push(rest);
-  return out;
+  const el = h(t.tag, { start: t.attrGet("start") });
+  const align = /text-align:(\w+)/.exec(t.attrGet("style") || "");
+  if (align) el.style.textAlign = align[1];
+  return el;
 }
 
-// A table: a row of cells split by |, a |---|---| line under it, then the body rows.
-const TABLE_RULE = /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/;
-const cells = (row) => row.trim().replace(/^\||(?<!\\)\|$/g, "").split(/(?<!\\)\|/).map((c) => c.trim().replace(/\\\|/g, "|"));
+function leaf(t) {
+  switch (t.type) {
+    case "inline": return build(t.children);
+    case "code_inline": return h("code", {}, t.content);
+    case "fence": case "code_block": return h("pre", {}, h("code", {}, t.content.replace(/\n$/, "")));
+    case "softbreak": case "hardbreak": return h("br");
+    case "hr": return h("hr");
+    default: return t.content; // text, and an image's alt text: replies don't load images
+  }
+}
 
-function markdown(text) {
-  const frag = document.createDocumentFragment();
-  const lines = text.split("\n");
-  const isTable = (i) => lines[i].includes("|") && (lines[i + 1] || "").includes("|") && TABLE_RULE.test(lines[i + 1]);
-  for (let i = 0; i < lines.length;) {
-    const line = lines[i];
-    if (isTable(i)) {
-      const head = cells(line);
-      const body = [];
-      for (i += 2; i < lines.length && lines[i].includes("|") && lines[i].trim(); i++) body.push(cells(lines[i]));
-      frag.append(h("div", { class: "md-table" }, h("table", {},
-        h("thead", {}, h("tr", {}, head.map((c) => h("th", {}, ...inline(c))))),
-        h("tbody", {}, body.map((r) => h("tr", {}, head.map((_, n) => h("td", {}, ...inline(r[n] || "")))))))));
-    } else if (/^```/.test(line)) {
-      const code = [];
-      for (i++; i < lines.length && !/^```/.test(lines[i]); i++) code.push(lines[i]);
-      i++;
-      frag.append(h("pre", {}, h("code", {}, code.join("\n"))));
-    } else if (/^#{1,6}\s/.test(line)) {
-      frag.append(h("p", { class: "md-h" }, ...inline(line.replace(/^#+\s+/, ""))));
-      i++;
-    } else if (/^\s*>/.test(line)) {
-      const quote = [];
-      for (; i < lines.length && /^\s*>/.test(lines[i]); i++) quote.push(lines[i].replace(/^\s*>\s?/, ""));
-      frag.append(h("blockquote", {}, markdown(quote.join("\n"))));
-    } else if (/^\s*([-*•]|\d+[.)])\s+/.test(line)) {
-      const ordered = /^\s*\d/.test(line);
-      const list = h(ordered ? "ol" : "ul", {});
-      for (; i < lines.length && /^\s*([-*•]|\d+[.)])\s+/.test(lines[i]); i++) {
-        list.append(h("li", {}, ...inline(lines[i].replace(/^\s*([-*•]|\d+[.)])\s+/, ""))));
-      }
-      frag.append(list);
-    } else if (!line.trim()) {
-      i++;
-    } else {
-      const para = [];
-      for (; i < lines.length && lines[i].trim() && !isTable(i) && !/^(```|#{1,6}\s|\s*>|\s*([-*•]|\d+[.)])\s+)/.test(lines[i]); i++) para.push(lines[i]);
-      const p = h("p", {});
-      para.forEach((l, n) => { if (n) p.append(h("br")); p.append(...inline(l)); });
-      frag.append(p);
+function build(tokens) {
+  const stack = [document.createDocumentFragment()];
+  for (const t of tokens) {
+    const top = stack[stack.length - 1];
+    if (t.nesting === -1) stack.pop();
+    else if (t.nesting === 0) top.append(leaf(t));
+    else if (t.hidden) stack.push(top); // a tight list's paragraph: its text goes straight in the li
+    else {
+      const el = opener(t);
+      top.append(t.tag === "table" ? h("div", { class: "md-table" }, el) : el); // a wide table scrolls
+      stack.push(el);
     }
   }
-  return frag;
+  return stack[0];
 }
+const markdown = (text) => build(md.parse(text, {}));
 const setMarkdown = (el, text) => { clear(el); el.append(markdown(text)); };
 const svg = (d, box = "0 0 16 16") => {
   const s = document.createElementNS("http://www.w3.org/2000/svg", "svg");

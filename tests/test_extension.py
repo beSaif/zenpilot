@@ -24,7 +24,14 @@ def test_amo_build_leaves_out_dev_files(tmp_path):
         names = z.namelist()
         manifest = json.loads(z.read("manifest.json"))
     assert not any(n.startswith("dev/") for n in names)
-    assert {"manifest.json", "background.js", "sidebar.html", "sidebar.js", "wire.js"} <= set(names)
+    assert {
+        "manifest.json",
+        "background.js",
+        "sidebar.html",
+        "sidebar.js",
+        "wire.js",
+        "vendor/markdown-it.umd.min.js",
+    } <= set(names)
     assert manifest["background"]["scripts"] == ["wire.js", "background.js"]
 
 
