@@ -253,6 +253,26 @@ async def main() -> None:
         await until("Read steps aloud")
         await js("document.querySelector('main').scrollTop = 0")
         await shot("settings-showme")
+
+        # Text selected on the page goes with the next message: the chip, then the sent message's quote.
+        await js("document.getElementById('newBtn').click()")
+        await click("Do it", "footer")
+        await js(
+            "browser.storage.local.set({selection: {title: 'Returns and refunds – Northwind', "
+            "url: 'https://shop.example/returns', text: 'Items can be returned within 30 days of delivery. "
+            "Refunds go back to the original payment method within 5–10 business days, minus a restocking fee "
+            "of 15% for opened electronics.'}})"
+        )
+        # A test window may never get focus, so the focus event is sent by hand.
+        await js("document.querySelector('textarea').dispatchEvent(new FocusEvent('focus'))")
+        await until("Your selection")
+        await js("""(() => { const ta = document.querySelector('textarea');
+                   ta.value = 'Does the fee apply to headphones?'; ta.dispatchEvent(new Event('input')); })()""")
+        await shot("selection-chip")
+        await js("document.querySelector('.send').click()")
+        await until("Use jobs.lever.co?")
+        await shot("selection-sent")
+        await click("Stop", "footer")
         print(f"\n{len(shots)} screenshots in {OUT}")
     finally:
         try:

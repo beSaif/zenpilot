@@ -21,6 +21,7 @@ from zenpilot.browser import (
     MENU_RESULT_JS,
     NETWORK_LIMIT,
     PREPARE_JS,
+    SELECTION_JS,
     TAB_STATE_JS,
     Browser,
     BrowserError,
@@ -140,6 +141,41 @@ class TabsBrowser(FakeBrowser):
         assert fn == TAB_STATE_JS
         on = context == self.user
         return [f"Tab {context}", "visible" if on else "hidden", on]
+
+
+class SelectionBrowser(FakeBrowser):
+    """Tabs answer SELECTION_JS from self.states (context -> [title, visibility, text]); w2 is the focused window."""
+
+    def __init__(self, contexts, states):
+        super().__init__(contexts)
+        self.states = states
+
+    async def call(self, method, params=None, timeout=30):
+        if method == "browser.getClientWindows":
+            return {"clientWindows": [{"clientWindow": "w1"}, {"clientWindow": "w2", "active": True}]}
+        return await super().call(method, params, timeout)
+
+    async def run(self, context, fn, *args, timeout=15, sandbox=None):
+        assert fn == SELECTION_JS and sandbox == "zenpilot"
+        if context not in self.states:
+            raise BrowserTimeout("a tab that never answers")
+        return self.states[context]
+
+
+async def test_the_selection_comes_from_a_tab_the_user_can_see():
+    tabs = [
+        ctx("a", "https://old.example/"),
+        ctx("b", "https://shop.example/returns"),
+        ctx("c", "https://slow.example/"),
+    ]
+    b = SelectionBrowser(tabs, {"a": ["Old", "hidden", "kept from last week"], "b": ["Returns", "visible", "30 days"]})
+    assert await b.selection() == {"text": "30 days", "title": "Returns", "url": "https://shop.example/returns"}
+    b.states["b"] = ["Returns", "visible", ""]
+    assert await b.selection() is None  # a covered tab's selection is old news
+    # Two windows on screen, each with a selection: the focused one's.
+    b.contexts.append({"context": "d", "url": "https://docs.example/", "clientWindow": "w2"})
+    b.states |= {"b": ["Returns", "visible", "30 days"], "d": ["Docs", "visible", "the focused one"]}
+    assert (await b.selection())["text"] == "the focused one"
 
 
 async def test_calls_without_tab_id_stay_on_the_tab_zenpilot_used():

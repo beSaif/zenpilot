@@ -9,6 +9,7 @@
 //
 // Playback for demo videos: set storage key "play" (a URL of a JSON file, or the object itself) and
 // the next chat.send replays {"events": [{"t": seconds, "msg": {...}}]} instead of a script.
+// selection.get answers with storage key "selection" ({text, title, url}), else nothing selected.
 class FakeEngine {
   constructor() {
     const listeners = () => {
@@ -118,6 +119,8 @@ class FakeEngine {
         resolve(msg.type === "answer" ? msg.value : msg.allow);
         return ok();
       }
+      case "selection.get":
+        return browser.storage.local.get("selection").then(({ selection }) => this.emit({ type: "selection", re, selection: selection || null }));
       case "chat.send":
         return this.play(msg).catch((e) => console.warn("fake engine playback:", e)).then((played) => played || this.send(msg));
       case "guide.replay": {

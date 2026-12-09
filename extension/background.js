@@ -133,7 +133,7 @@ function record(msg) {
 
 function recordOutgoing(msg) {
   if (msg.type === "chat.send") {
-    const ev = { type: "_user", chat: msg.chat, text: msg.text };
+    const ev = { type: "_user", chat: msg.chat, text: msg.text, ...(msg.selection ? { selection: msg.selection.text } : {}) };
     if (!msg.chat || msg.chat !== transcriptChat) { transcript = []; transcriptChat = msg.chat || null; }
     transcript.push(ev);
     broadcast(ev);

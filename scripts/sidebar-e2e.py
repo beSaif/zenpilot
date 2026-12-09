@@ -167,6 +167,47 @@ async def main() -> int:
         if PROVIDER == "anthropic":
             checks["key.set stored the key in the (test) keychain"] = stored
 
+        # 0: text selected in the work Zen goes with the message. Set up before the engine holds that Zen:
+        # one BiDi session per Zen. The text is made up, so only the selection can tell the model it.
+        w = BiDi(f"ws://127.0.0.1:{WORK_PORT}/session")
+        try:
+            await w.connect({})
+            wctx = (await w.send("browsingContext.getTree", {"maxDepth": 0}, timeout=60))["contexts"][0]["context"]
+            await w.send(
+                "browsingContext.navigate", {"context": wctx, "url": "https://example.com/", "wait": "complete"}
+            )
+            selected = await w.send(
+                "script.evaluate",
+                {
+                    "expression": "const h = document.createElement('p'); h.textContent = 'Saffron otter 42'; "
+                    "document.body.prepend(h); "
+                    "getSelection().selectAllChildren(h)",
+                    "target": {"context": wctx},
+                    "awaitPromise": False,
+                },
+            )
+            if selected.get("type") == "exception":
+                raise RuntimeError(f"selecting text failed: {selected['exceptionDetails'].get('text')}")
+        finally:
+            await w.close()
+        await js("document.querySelector('textarea').dispatchEvent(new FocusEvent('focus'))")
+        checks["selection: chip shows the text selected in Zen"] = await until("Your selection", 20) and await until(
+            "Saffron otter 42", 5
+        )
+        await js("window.__send('Repeat the text I selected, word for word. Do not open or read any page.')")
+        checks["selection: quoted on the sent message"] = bool(
+            await js("document.querySelector('.msg.user .quote')?.textContent === 'Saffron otter 42'")
+        )
+        for _ in range(240):
+            if not await js("ui.chat.running"):
+                break
+            await asyncio.sleep(0.5)
+        checks["selection: the model saw it"] = bool(
+            await js("[...document.querySelectorAll('.msg.bot')].some((m) => m.innerText.includes('Saffron otter 42'))")
+        )
+        await js("document.getElementById('newBtn').click()")
+        await asyncio.sleep(0.5)
+
         # 1: a read task.
         await js("window.__send('Open https://example.com and tell me its main heading, word for word.')")
         checks["read task: steps shown"] = await until("example.com", 60)

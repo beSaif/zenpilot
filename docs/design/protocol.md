@@ -29,7 +29,8 @@ against this file. Change it only together with all sides.
 
 | type | fields | meaning |
 |---|---|---|
-| `chat.send` | `id`, `chat` (id or null for new), `text`, `mode?` (`do`, the default, or `guide`: Show me) | start or continue a task |
+| `chat.send` | `id`, `chat` (id or null for new), `text`, `mode?` (`do`, the default, or `guide`: Show me), `selection?` (as `selection.get` gave it) | start or continue a task; the selection goes to the model fenced as page content |
+| `selection.get` | `id` | reply `selection`: the text the user selected in a tab they can see, to offer with their message |
 | `chat.stop` | `id` | Stop (global, shared control state) |
 | `chat.pause` / `chat.resume` | `id` | Pause / Resume (global) |
 | `takeover` | `id` | take Zen from the current holder until this chat task ends |
@@ -61,9 +62,10 @@ against this file. Change it only together with all sides.
 | `cost` | `chat`, `usd` (task so far), `tokens_in`, `tokens_out`, `cap_usd`, `subscription?` (true for `claude-code`: a Claude plan pays, `usd` is 0) |
 | `turn.end` | `chat`, `reason` (`done`/`stopped`/`cap`/`error`), `summary?` |
 | `state` | `paused`, `stopped`, `holder` (`{kind, pid}` or null), `running` (chat id or null) |
+| `selection` | `re`, `selection` (`{text, title, url}`, or null: nothing selected, a task is running, or Zen is busy or has no remote control) |
 | `settings` | `re`, `values` |
 | `chats` | `re`, `items`: `[{chat, title, updated, cost}]` |
-| `chat` | `re`, `chat`, `messages`: `[{role, text, steps?, mode?, lesson?}]` (`lesson`: a Show me task's steps, `[{key, say, why?, action, text?, tip?, url?}]`) |
+| `chat` | `re`, `chat`, `messages`: `[{role, text, selection?, steps?, mode?, lesson?}]` (`selection`: the text sent with a user message) (`lesson`: a Show me task's steps, `[{key, say, why?, action, text?, tip?, url?}]`) |
 
 ## Settings object
 

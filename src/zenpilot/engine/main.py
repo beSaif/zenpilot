@@ -33,6 +33,7 @@ LINE_LIMIT = 16 * 1024 * 1024
 CALL_SECONDS = 24 * 3600  # the chat has no MCP client to give up after 60 s
 QUEUE_SECONDS = handover.RELEASE_IDLE_SECONDS + 15  # an idle MCP holder lets go after RELEASE_IDLE_SECONDS
 TAKEOVER_SECONDS = 60  # a take-over no task follows ends after this long, so MCP clients aren't refused for good
+SELECTION_SECONDS = 4  # past this, the sidebar offers no selection rather than wait for Zen
 
 
 def version() -> str:
@@ -67,6 +68,7 @@ class Engine:
         self.detected: str | None = None  # the profile the sidebar runs in, as the host found it
         self.settings = config.load()
         self.chats: dict[str, Chat] = {}
+        self.peeks: set[asyncio.Task] = set()  # selection.get reads still running
         self.running: str | None = None
         self.task: asyncio.Task | None = None
         self.take_over_timer: asyncio.Task | None = None  # _end_unused_take_over, after a take-over
@@ -187,7 +189,12 @@ class Engine:
             client.send(self.state())
         elif kind == "chat.send":
             mode = "guide" if msg.get("mode") == "guide" else "do"
-            await self._send(client, ident, msg.get("chat"), str(msg.get("text") or ""), mode)
+            selection = msg.get("selection") if isinstance(msg.get("selection"), dict) else None
+            await self._send(client, ident, msg.get("chat"), str(msg.get("text") or ""), mode, selection)
+        elif kind == "selection.get":  # the text the user selected in Zen, to offer with their next message
+            task = asyncio.create_task(self._selection(client, ident))  # not awaited: Zen may be slow
+            self.peeks.add(task)
+            task.add_done_callback(self.peeks.discard)
         elif kind == "guide.replay":  # a Show me chat's lesson again, without a model; practice: from memory
             chat = self.chats.get(str(msg.get("chat")))
             if chat is None or not lesson.latest(chat):
@@ -289,7 +296,18 @@ class Engine:
         except ProviderError:
             return False
 
-    async def _send(self, client: Client, ident, chat_id, text: str, mode: str = "do") -> None:
+    async def _selection(self, client: Client, ident) -> None:
+        found = None
+        if not self.running:
+            try:
+                found = await asyncio.wait_for(server.page_selection(*self.zen()), SELECTION_SECONDS)
+            except Exception:  # nothing to offer: Zen is busy, slow or gone
+                pass
+        client.send({"type": "selection", "re": ident, "selection": found})
+
+    async def _send(
+        self, client: Client, ident, chat_id, text: str, mode: str = "do", selection: dict | None = None
+    ) -> None:
         if self.running and self.task and server.browser.stopped:  # New chat after Stop: let the old task wind down
             with suppress(TimeoutError):
                 await asyncio.wait_for(asyncio.shield(self.task), 5)
@@ -321,9 +339,9 @@ class Engine:
         self.chats[chat.id] = chat
         self.running = chat.id
         client.send({"type": "chat.started", "re": ident, "chat": chat.id, "title": chat.title})
-        self.task = asyncio.create_task(self._run(chat, text, mode))
+        self.task = asyncio.create_task(self._run(chat, text, mode, selection))
 
-    async def _run(self, chat: Chat, text: str, mode: str = "do") -> None:
+    async def _run(self, chat: Chat, text: str, mode: str = "do", selection: dict | None = None) -> None:
         profile, port = self.zen()
         server.set_zen(profile, port)
         ask = self.settings["ask_before"]  # "nothing" (hands-off), "sending" or "sites" (new sites and sending)
@@ -343,7 +361,7 @@ class Engine:
             if mode.startswith("replay"):
                 await lesson.replay(chat, self.emit, mode == "replay-practice", limits)
             else:
-                await run_turn(chat, text, self.emit, limits, mode)
+                await run_turn(chat, text, self.emit, limits, mode, selection=selection)
         except Exception as e:  # a zenpilot bug: tell the sidebar, keep serving
             print(f"zenpilot chat-engine: turn failed: {e!r}", file=sys.stderr)
             self.emit({"type": "error", "code": "internal", "message": f"Something went wrong in zenpilot ({e})."})

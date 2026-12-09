@@ -260,6 +260,31 @@ def set_chat(chat: str | None) -> None:
     _chat = chat
 
 
+SELECTION_CHARS = 8000  # of the text the user selected that goes with their message
+
+
+async def page_selection(profile: str | None, port: int) -> dict | None:
+    """The text the user selected in Zen, for the sidebar to send with their message: {text, title, url}, or None.
+
+    Never waits for Zen: None while another zenpilot holds it or took it over, or it has no remote control.
+    The allowlist doesn't apply: the user picked the text and sees it before sending, and the model gets it
+    fenced as page content.
+    """
+    if not browser.connected:
+        if not port_open(port):
+            return None
+        try:
+            held = handover.holder(port)
+            if (held and held["pid"] != os.getpid()) or handover.taken_over(port):
+                return None
+        except OSError:
+            return None
+    browser.profile = profile  # for the holder record other zenpilots read
+    async with browser.session(port):
+        found = await browser.selection()
+    return found and found | {"text": found["text"][:SELECTION_CHARS]}
+
+
 def set_any_site(on: bool) -> None:
     """Allow every site without asking, in this process, until set_any_site(False): the chat's tasks when the
     user chose not to be asked about sites. The config's allowlist still applies to Claude Code."""

@@ -594,6 +594,20 @@ FILE_NAMES_JS = "(f) => [...f.files].map((x) => x.name)"
 RECT_JS = "(el) => JSON.stringify(el.getBoundingClientRect())"
 
 TAB_STATE_JS = "() => [document.title, document.visibilityState, document.hasFocus()]"
+# The text the user selected: in a text field (never a password), in a same-origin frame, or on the page.
+SELECTION_JS = """() => {
+  const pick = (win) => {
+    const el = win.document.activeElement;
+    if (el && (el.localName === "textarea" || (el.localName === "input" && el.type !== "password"))) {
+      try { const s = el.value.slice(el.selectionStart, el.selectionEnd); if (s.trim()) return s; } catch {}
+    }
+    if (el && (el.localName === "iframe" || el.localName === "frame")) {
+      try { const s = pick(el.contentWindow); if (s) return s; } catch {}
+    }
+    return String(win.getSelection() || "");
+  };
+  return [document.title, document.visibilityState, pick(window).trim()];
+}"""
 USED_TABS = 20  # used tabs remembered, to fall back on when the latest one closes
 
 SCROLL_INFO_JS = """() => [innerWidth, innerHeight, scrollX, scrollY,
@@ -2105,6 +2119,30 @@ class Browser:
         for t, state in zip(tabs, states, strict=True):
             t["title"] = state[0] or ""
         max(zip(tabs, states, strict=True), key=lambda ts: rank(*ts))[0]["active"] = True
+
+    async def selection(self) -> dict | None:
+        """The text the user selected in a tab they can see, {text, title, url}, or None.
+
+        A covered tab keeps its old selection, so only visible tabs count; the focused window's first.
+        """
+        tabs = await self.tabs(probe=False)
+
+        async def read(tab):
+            try:
+                return await self.run(tab["context"], SELECTION_JS, timeout=2, sandbox="zenpilot")
+            except (BrowserError, BiDiError):
+                return ["", "hidden", ""]
+
+        states = await asyncio.gather(*(read(t) for t in tabs))
+        found = [(t, s) for t, s in zip(tabs, states, strict=True) if s[1] == "visible" and s[2]]
+        if len(found) > 1:
+            windows = (await self.call("browser.getClientWindows"))["clientWindows"]
+            focused = next((w["clientWindow"] for w in windows if w.get("active")), None)
+            found.sort(key=lambda ts: ts[0]["window"] != focused)
+        if not found:
+            return None
+        tab, (title, _, text) = found[0]
+        return {"text": text, "title": title or "", "url": tab["url"]}
 
     def last_url(self) -> str:
         """The URL of the page in the tab zenpilot used last, as last seen, or ""."""

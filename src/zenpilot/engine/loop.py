@@ -13,6 +13,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 from .. import server
 from ..gate import Gate
+from ..safety import untrusted
 from .providers import Call, ProviderError, Reply, Result, Usage, cost
 
 CHAT_RULES = """
@@ -125,18 +126,35 @@ def _stopped() -> bool:
     return server.browser.stopped
 
 
+def with_selection(text: str, selection: dict | None) -> str:
+    """The user's message, followed by the text they selected on a page, fenced as page content."""
+    if not selection or not (picked := str(selection.get("text") or "").strip()):
+        return text
+    return (
+        f"{text}\n\nThe user selected this text on a page before writing, so their message may be about it:\n"
+        + untrusted(picked[: server.SELECTION_CHARS], str(selection.get("url") or "page"))
+    )
+
+
 async def run_turn(
-    chat: Chat, text: str, emit: Callable[[dict], None], limits: Limits | None = None, mode: str = "do"
+    chat: Chat,
+    text: str,
+    emit: Callable[[dict], None],
+    limits: Limits | None = None,
+    mode: str = "do",
+    selection: dict | None = None,
 ) -> str:
     """Run one task of the chat to its end. Returns why it ended: done, stopped, cap or error.
 
     mode "guide" (Show me) shows the user each step to do themselves instead of doing it.
+    selection is the text the user selected on a page ({text, title, url}), sent with their message.
     """
     limits = limits or Limits()
     chat.mode = mode if mode in ("do", "guide") else "do"
-    chat.gate.user_said(text)
-    chat.provider.add_user(text)
-    chat.messages.append({"role": "user", "text": text})
+    chat.gate.user_said(text)  # not the selection's: sites a page names aren't sites the user asked for
+    chat.provider.add_user(with_selection(text, selection))
+    picked = str((selection or {}).get("text") or "").strip()[: server.SELECTION_CHARS]
+    chat.messages.append({"role": "user", "text": text} | ({"selection": picked} if picked else {}))
     said = {"role": "assistant", "text": "", "steps": []} | ({"mode": "guide"} if chat.mode == "guide" else {})
     chat.messages.append(said)
     spent, steps = 0.0, 0
