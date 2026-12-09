@@ -114,6 +114,8 @@ async def main() -> None:
 
         async def shot(name: str) -> None:
             await asyncio.sleep(0.4)
+            # The test window doesn't advance animations, so a fresh reply would stay at the fade-in's opacity 0.
+            await js("document.getAnimations().forEach(a => isFinite(a.effect.getTiming().iterations) && a.finish())")
             data = (await b.send("browsingContext.captureScreenshot", {"context": ctx}))["data"]
             path = OUT / f"{len(shots) + 1:02d}-{name}.png"
             path.write_bytes(base64.b64decode(data))

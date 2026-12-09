@@ -65,12 +65,24 @@ function inline(text) {
   return out;
 }
 
+// A table: a row of cells split by |, a |---|---| line under it, then the body rows.
+const TABLE_RULE = /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/;
+const cells = (row) => row.trim().replace(/^\||(?<!\\)\|$/g, "").split(/(?<!\\)\|/).map((c) => c.trim().replace(/\\\|/g, "|"));
+
 function markdown(text) {
   const frag = document.createDocumentFragment();
   const lines = text.split("\n");
+  const isTable = (i) => lines[i].includes("|") && (lines[i + 1] || "").includes("|") && TABLE_RULE.test(lines[i + 1]);
   for (let i = 0; i < lines.length;) {
     const line = lines[i];
-    if (/^```/.test(line)) {
+    if (isTable(i)) {
+      const head = cells(line);
+      const body = [];
+      for (i += 2; i < lines.length && lines[i].includes("|") && lines[i].trim(); i++) body.push(cells(lines[i]));
+      frag.append(h("div", { class: "md-table" }, h("table", {},
+        h("thead", {}, h("tr", {}, head.map((c) => h("th", {}, ...inline(c))))),
+        h("tbody", {}, body.map((r) => h("tr", {}, head.map((_, n) => h("td", {}, ...inline(r[n] || "")))))))));
+    } else if (/^```/.test(line)) {
       const code = [];
       for (i++; i < lines.length && !/^```/.test(lines[i]); i++) code.push(lines[i]);
       i++;
@@ -93,7 +105,7 @@ function markdown(text) {
       i++;
     } else {
       const para = [];
-      for (; i < lines.length && lines[i].trim() && !/^(```|#{1,6}\s|\s*>|\s*([-*•]|\d+[.)])\s+)/.test(lines[i]); i++) para.push(lines[i]);
+      for (; i < lines.length && lines[i].trim() && !isTable(i) && !/^(```|#{1,6}\s|\s*>|\s*([-*•]|\d+[.)])\s+)/.test(lines[i]); i++) para.push(lines[i]);
       const p = h("p", {});
       para.forEach((l, n) => { if (n) p.append(h("br")); p.append(...inline(l)); });
       frag.append(p);
