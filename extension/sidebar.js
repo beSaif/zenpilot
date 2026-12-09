@@ -217,7 +217,7 @@ function chatFrom(id, messages) {
   c.id = id;
   let bar = null;
   for (const m of messages) {
-    if (m.role === "user") c.items.push({ kind: "user", text: m.text, selection: m.selection });
+    if (m.role === "user") c.items.push({ kind: "user", text: m.text, selection: m.selection, page: m.page });
     else {
       const steps = (m.steps || []).filter((s) => s.tool !== "guide");
       if (steps.length) c.items.push({ kind: "steps", list: steps.map(stepFrom), open: false });
@@ -254,7 +254,7 @@ function apply(ev) {
       ui.now = "";
       ui.turn = null;
       if (ui.resending === ev.text) ui.resending = null; // already on screen
-      else add({ kind: "user", text: ev.text, selection: ev.selection });
+      else add({ kind: "user", text: ev.text, selection: ev.selection, page: ev.page });
       if (ui.view === "chat") renderChat();
       return refreshChrome();
     }
@@ -675,10 +675,13 @@ const composer = (() => {
     if (!text) return;
     const picked = ui.selection;
     if (picked) dropSelection();
+    const page = ui.withPage ? ui.page : null;
+    ui.withPage = false;
+    showPage();
     ta.value = "";
     send.disabled = true;
     store.set({ draft: "" });
-    sendTask(text, false, picked);
+    sendTask(text, false, picked, page);
   };
   ta.addEventListener("focus", () => peekSelection());
   send.addEventListener("click", submit);
@@ -686,8 +689,9 @@ const composer = (() => {
   ta.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); } });
   const modes = h("div", { class: "seg mini", role: "radiogroup", "aria-label": "Mode" }, [["do", "Do it"], ["guide", "Show me"]].map(([v, label]) =>
     h("button", { "data-mode": v, role: "radio", on: { click: () => setMode(v) } }, label)));
-  const el = h("div", { class: "composer" }, sel, ta, h("div", { class: "bar" }, modes, send));
-  return { el, ta, send, modes, sel };
+  const page = h("button", { class: "pg", hidden: true, "aria-pressed": "false", on: { click: () => { ui.withPage = !ui.withPage; showPage(); ta.focus(); } } });
+  const el = h("div", { class: "composer" }, sel, ta, h("div", { class: "bar" }, modes, page, send));
+  return { el, ta, send, modes, sel, page };
 })();
 
 // Text the user selected in Zen goes with their next message. The helper reads it when the sidebar
@@ -700,6 +704,9 @@ async function peekSelection() {
   const r = await request({ type: "selection.get" }, 6000);
   peeking = false;
   if (r.type !== "selection") return; // an older helper, or no answer: leave the chip as it is
+  if (!r.page || !ui.page || r.page.id !== ui.page.id) ui.withPage = false; // on for the page it was turned on for
+  ui.page = r.page || null;
+  showPage();
   const s = r.selection && r.selection.text ? r.selection : null;
   if (!s) ui.selectionSkip = null;
   ui.selection = s && s.text !== ui.selectionSkip ? s : null;
@@ -720,6 +727,18 @@ function showSelection() {
       h("span", {}, "Your selection" + (s.title ? ` on ${s.title}` : "")),
       h("button", { class: "x", title: "Don't send it", "aria-label": "Don't send the selection", on: { click: () => { dropSelection(); composer.ta.focus(); } } }, "×")),
     h("div", { class: "quote" }, s.text));
+}
+
+// "This page" sends the tab the user is on with their next message, read for the model. Off until
+// they turn it on, and off again once sent, so a page goes to the model only when they ask.
+function showPage() {
+  const p = ui.page, b = composer.page;
+  b.hidden = !p;
+  if (!p) return;
+  const on = !!ui.withPage, name = p.title || p.url;
+  b.setAttribute("aria-pressed", String(on));
+  b.title = on ? `${name} goes with your message. Click to leave it out.` : `Send ${name} with your message`;
+  b.textContent = (on ? "✓ " : "+ ") + "This page";
 }
 
 // Do it: zenpilot does the task. Show me: it points at each step and the user does it (a lesson).
@@ -770,7 +789,7 @@ function workingBar() {
     h("button", { class: "btn small stop", on: { click: ctl("chat.stop") } }, "Stop"));
 }
 
-async function sendTask(text, retried = false, selection = null) {
+async function sendTask(text, retried = false, selection = null, page = null) {
   if (ui.view !== "chat") renderChat();
   if (ui.conn.status !== "connected") {
     add({ kind: "note", text: "The helper app isn't running, so zenpilot can't start. Set it up first." });
@@ -781,10 +800,10 @@ async function sendTask(text, retried = false, selection = null) {
     return;
   }
   ui.sendMode = ui.mode;
-  const r = await request({ type: "chat.send", chat: ui.chat.id, text, ...(ui.mode === "guide" ? { mode: "guide" } : {}), ...(selection ? { selection } : {}) });
+  const r = await request({ type: "chat.send", chat: ui.chat.id, text, ...(ui.mode === "guide" ? { mode: "guide" } : {}), ...(selection ? { selection } : {}), ...(page ? { page } : {}) });
   if (r.type !== "error") return;
   ui.chat.running = false;
-  if (r.code === "held" && !retried) add({ kind: "banner", holder: (ui.state && ui.state.holder && ui.state.holder.kind) || "Another app", text, selection, answer: undefined });
+  if (r.code === "held" && !retried) add({ kind: "banner", holder: (ui.state && ui.state.holder && ui.state.holder.kind) || "Another app", text, selection, page, answer: undefined });
   else if (r.code === "no_key") add({ kind: "error", code: r.code, text: "Add an API key first, so zenpilot can reach the AI.", fix: ["Add a key", () => screens.provider()] });
   else add({ kind: "error", code: r.code, text: r.message });
   refreshChrome();
@@ -851,7 +870,9 @@ const STEP_GLYPH = { running: "●", done: "✓", failed: "✕", stopped: "–" 
 
 function buildItem(item) {
   switch (item.kind) {
-    case "user": return h("div", { class: "msg user" }, item.selection && h("div", { class: "quote" }, item.selection), item.text);
+    case "user": return h("div", { class: "msg user" },
+      item.page && h("div", { class: "withpage" }, "With this page: " + (typeof item.page === "string" ? item.page : item.page.title || item.page.url)),
+      item.selection && h("div", { class: "quote" }, item.selection), item.text);
     case "bot": return h("div", { class: "msg bot", hidden: !!item.hold }, markdown(item.text));
     case "note": return h("div", { class: "resolved" }, item.text);
     case "error":
@@ -888,7 +909,7 @@ function buildItem(item) {
               item.answer = true;
               refresh(item);
               ui.resending = item.text;
-              sendTask(item.text, true, item.selection);
+              sendTask(item.text, true, item.selection, item.page);
             },
           },
         }, "Take over"));

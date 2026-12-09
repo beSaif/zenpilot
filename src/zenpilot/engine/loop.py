@@ -126,6 +126,25 @@ def _stopped() -> bool:
     return server.browser.stopped
 
 
+def with_tabs(text: str, tabs: list[dict] | None) -> str:
+    """The user's message, followed by the tabs they could see when they sent it, fenced as page content."""
+    if not tabs:
+        return text
+    which, it = ("this tab", "it") if len(tabs) == 1 else ("these tabs, side by side", "one of them")
+    lines = "\n".join(f"{t['id']} {t['url']}" + (f" | {t['title']}" if t["title"] else "") for t in tabs)
+    return (
+        f'{text}\n\nThe user was looking at {which} in Zen when they wrote, so "this page" means {it}; '
+        "pass its id as tab_id:\n" + untrusted(lines, "tab titles")
+    )
+
+
+def with_page(text: str, page: dict | None) -> str:
+    """The user's message, followed by the page they sent with it, as read_page read it."""
+    if not page:
+        return text
+    return f"{text}\n\nThe user sent the page they were on with their message, read for you:\n{page['text']}"
+
+
 def with_selection(text: str, selection: dict | None) -> str:
     """The user's message, followed by the text they selected on a page, fenced as page content."""
     if not selection or not (picked := str(selection.get("text") or "").strip()):
@@ -143,18 +162,23 @@ async def run_turn(
     limits: Limits | None = None,
     mode: str = "do",
     selection: dict | None = None,
+    tabs: list[dict] | None = None,
+    page: dict | None = None,
 ) -> str:
     """Run one task of the chat to its end. Returns why it ended: done, stopped, cap or error.
 
     mode "guide" (Show me) shows the user each step to do themselves instead of doing it.
     selection is the text the user selected on a page ({text, title, url}), sent with their message.
+    tabs are the tabs the user could see when they sent it ([{id, title, url}]).
+    page is the page the user sent with it, read ({title, text}).
     """
     limits = limits or Limits()
     chat.mode = mode if mode in ("do", "guide") else "do"
     chat.gate.user_said(text)  # not the selection's: sites a page names aren't sites the user asked for
-    chat.provider.add_user(with_selection(text, selection))
+    chat.provider.add_user(with_selection(with_page(with_tabs(text, tabs), page), selection))
     picked = str((selection or {}).get("text") or "").strip()[: server.SELECTION_CHARS]
-    chat.messages.append({"role": "user", "text": text} | ({"selection": picked} if picked else {}))
+    sent = ({"selection": picked} if picked else {}) | ({"page": page["title"]} if page else {})
+    chat.messages.append({"role": "user", "text": text} | sent)
     said = {"role": "assistant", "text": "", "steps": []} | ({"mode": "guide"} if chat.mode == "guide" else {})
     chat.messages.append(said)
     spent, steps = 0.0, 0

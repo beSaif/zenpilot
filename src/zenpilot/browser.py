@@ -2144,6 +2144,23 @@ class Browser:
         tab, (title, _, text) = found[0]
         return {"text": text, "title": title or "", "url": tab["url"]}
 
+    async def in_view(self) -> list[dict]:
+        """The tabs the user can see, [{id, title, url}]: the focused window's (two in a split view), else any."""
+        tabs = await self.tabs(probe=False)
+
+        async def read(tab):
+            try:
+                return await self.run(tab["context"], TAB_STATE_JS, timeout=2, sandbox="zenpilot")
+            except (BrowserError, BiDiError):
+                return ["", "hidden", False]
+
+        states = await asyncio.gather(*(read(t) for t in tabs))
+        seen = [(t, s[0]) for t, s in zip(tabs, states, strict=True) if s[1] == "visible"]
+        windows = (await self.call("browser.getClientWindows"))["clientWindows"]
+        focused = next((w["clientWindow"] for w in windows if w.get("active")), None)
+        seen = [ts for ts in seen if ts[0]["window"] == focused] or seen
+        return [{"id": t["id"], "title": title or "", "url": t["url"]} for t, title in seen]
+
     def last_url(self) -> str:
         """The URL of the page in the tab zenpilot used last, as last seen, or ""."""
         return next((self._pages.get(self._contexts[t], "") for t in reversed(self._used) if t in self._contexts), "")

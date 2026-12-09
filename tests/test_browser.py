@@ -156,7 +156,7 @@ class SelectionBrowser(FakeBrowser):
         return await super().call(method, params, timeout)
 
     async def run(self, context, fn, *args, timeout=15, sandbox=None):
-        assert fn == SELECTION_JS and sandbox == "zenpilot"
+        assert fn in (SELECTION_JS, TAB_STATE_JS) and sandbox == "zenpilot"
         if context not in self.states:
             raise BrowserTimeout("a tab that never answers")
         return self.states[context]
@@ -176,6 +176,23 @@ async def test_the_selection_comes_from_a_tab_the_user_can_see():
     b.contexts.append({"context": "d", "url": "https://docs.example/", "clientWindow": "w2"})
     b.states |= {"b": ["Returns", "visible", "30 days"], "d": ["Docs", "visible", "the focused one"]}
     assert (await b.selection())["text"] == "the focused one"
+
+
+async def test_the_tabs_in_view_are_the_focused_windows_visible_ones():
+    tabs = [
+        ctx("a", "https://old.example/"),
+        ctx("b", "https://shop.example/returns"),
+        ctx("c", "https://slow.example/"),
+    ]
+    b = SelectionBrowser(tabs, {"a": ["Old", "hidden", False], "b": ["Returns", "visible", False]})
+    assert await b.in_view() == [{"id": "t2", "title": "Returns", "url": "https://shop.example/returns"}]
+    # A split view in the focused window: both of its tabs, not the other window's.
+    b.contexts += [
+        {"context": "d", "url": "https://docs.example/", "clientWindow": "w2"},
+        {"context": "e", "url": "https://mail.example/", "clientWindow": "w2"},
+    ]
+    b.states |= {"d": ["Docs", "visible", False], "e": ["", "visible", False]}
+    assert [t["url"] for t in await b.in_view()] == ["https://docs.example/", "https://mail.example/"]
 
 
 async def test_calls_without_tab_id_stay_on_the_tab_zenpilot_used():

@@ -270,6 +270,28 @@ async def page_selection(profile: str | None, port: int) -> dict | None:
     The allowlist doesn't apply: the user picked the text and sees it before sending, and the model gets it
     fenced as page content.
     """
+    found = await _peek(profile, port, browser.selection)
+    return found and found | {"text": found["text"][:SELECTION_CHARS]}
+
+
+async def tabs_in_view(profile: str | None, port: int) -> list[dict]:
+    """The tabs the user can see in Zen, [{id, title, url}], to send with their message. Never waits for Zen.
+
+    A tab the allowlist blocks shows only its site, as in list_tabs.
+    """
+    try:
+        cfg = load_config()
+    except (OSError, ValueError):
+        return []
+    cfg.allowlist += sorted(set(grants()) - set(cfg.allowlist))
+    cfg.allow_all_sites = cfg.allow_all_sites or _any_site
+    tabs = await _peek(profile, port, browser.in_view) or []
+    blocked = lambda t: {"id": t["id"], "title": "", "url": f"[not allowlisted: {domain_of(t['url'])}]"}  # noqa: E731
+    return [t if _allowed(cfg, t["url"]) else blocked(t) for t in tabs]
+
+
+async def _peek(profile: str | None, port: int, read):
+    """read() in Zen, or None while another zenpilot holds Zen or took it over, or Zen has no remote control."""
     if not browser.connected:
         if not port_open(port):
             return None
@@ -281,8 +303,7 @@ async def page_selection(profile: str | None, port: int) -> dict | None:
             return None
     browser.profile = profile  # for the holder record other zenpilots read
     async with browser.session(port):
-        found = await browser.selection()
-    return found and found | {"text": found["text"][:SELECTION_CHARS]}
+        return await read()
 
 
 def set_any_site(on: bool) -> None:

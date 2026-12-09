@@ -180,7 +180,8 @@ async def main() -> int:
                 "script.evaluate",
                 {
                     "expression": "const h = document.createElement('p'); h.textContent = 'Saffron otter 42'; "
-                    "document.body.prepend(h); "
+                    "const v = document.createElement('p'); v.textContent = 'Velvet heron 77'; "
+                    "document.body.prepend(h, v); "
                     "getSelection().selectAllChildren(h)",
                     "target": {"context": wctx},
                     "awaitPromise": False,
@@ -190,10 +191,15 @@ async def main() -> int:
                 raise RuntimeError(f"selecting text failed: {selected['exceptionDetails'].get('text')}")
         finally:
             await w.close()
+        await asyncio.sleep(
+            1
+        )  # Zen ends this session a moment after the close; the engine's peek can't connect till then
         await js("document.querySelector('textarea').dispatchEvent(new FocusEvent('focus'))")
         checks["selection: chip shows the text selected in Zen"] = await until("Your selection", 20) and await until(
             "Saffron otter 42", 5
         )
+        if not checks["selection: chip shows the text selected in Zen"]:
+            print("  selection.get:", await js("request({type: 'selection.get'}, 6000).then((r) => JSON.stringify(r))"))
         await js("window.__send('Repeat the text I selected, word for word. Do not open or read any page.')")
         checks["selection: quoted on the sent message"] = bool(
             await js("document.querySelector('.msg.user .quote')?.textContent === 'Saffron otter 42'")
@@ -204,6 +210,25 @@ async def main() -> int:
             await asyncio.sleep(0.5)
         checks["selection: the model saw it"] = bool(
             await js("[...document.querySelectorAll('.msg.bot')].some((m) => m.innerText.includes('Saffron otter 42'))")
+        )
+        await js("document.getElementById('newBtn').click()")
+        await asyncio.sleep(0.5)
+
+        # 0b: "This page" sends the tab the user is on. Only the page has 'Velvet heron 77'.
+        await js("document.querySelector('textarea').dispatchEvent(new FocusEvent('focus'))")
+        checks["page: chip offers the tab the user is on"] = await until("This page", 20)
+        await js("document.querySelector('.composer .pg').click()")
+        await js(
+            'window.__send(\'On the page I sent, what line comes right after "Saffron otter 42"? '
+            "Answer from the page I sent, word for word, without using any tools.')"
+        )
+        checks["page: noted on the sent message"] = await until("With this page: Example Domain", 10)
+        for _ in range(240):
+            if not await js("ui.chat.running"):
+                break
+            await asyncio.sleep(0.5)
+        checks["page: the model saw it"] = bool(
+            await js("[...document.querySelectorAll('.msg.bot')].some((m) => m.innerText.includes('Velvet heron 77'))")
         )
         await js("document.getElementById('newBtn').click()")
         await asyncio.sleep(0.5)

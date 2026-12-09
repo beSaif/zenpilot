@@ -273,6 +273,25 @@ async def main() -> None:
         await until("Use jobs.lever.co?")
         await shot("selection-sent")
         await click("Stop", "footer")
+
+        # "This page" sends the tab the user is on: off, turned on, then noted on the sent message.
+        await js("document.getElementById('newBtn').click()")
+        await js(
+            "browser.storage.local.set({selection: null, page: {id: 't2', "
+            "title: 'Returns and refunds – Northwind', url: 'https://shop.example/returns'}})"
+        )
+        await js("document.querySelector('textarea').dispatchEvent(new FocusEvent('focus'))")
+        await until("This page")
+        await js("""(() => { const ta = document.querySelector('textarea');
+                   ta.value = 'Summarize the refund rules'; ta.dispatchEvent(new Event('input')); })()""")
+        await shot("page-chip")
+        await click("This page", "footer")
+        await until("✓ This page")
+        await shot("page-chip-on")
+        await js("document.querySelector('.send').click()")
+        await until("With this page")
+        await shot("page-sent")
+        await click("Stop", "footer")
         print(f"\n{len(shots)} screenshots in {OUT}")
     finally:
         try:

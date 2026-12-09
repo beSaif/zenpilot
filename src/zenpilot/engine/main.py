@@ -190,8 +190,9 @@ class Engine:
         elif kind == "chat.send":
             mode = "guide" if msg.get("mode") == "guide" else "do"
             selection = msg.get("selection") if isinstance(msg.get("selection"), dict) else None
-            await self._send(client, ident, msg.get("chat"), str(msg.get("text") or ""), mode, selection)
-        elif kind == "selection.get":  # the text the user selected in Zen, to offer with their next message
+            page = msg.get("page") if isinstance(msg.get("page"), dict) else None
+            await self._send(client, ident, msg.get("chat"), str(msg.get("text") or ""), mode, selection, page)
+        elif kind == "selection.get":  # the text the user selected in Zen and the tab they're on, for their message
             task = asyncio.create_task(self._selection(client, ident))  # not awaited: Zen may be slow
             self.peeks.add(task)
             task.add_done_callback(self.peeks.discard)
@@ -297,16 +298,24 @@ class Engine:
             return False
 
     async def _selection(self, client: Client, ident) -> None:
-        found = None
+        found, tabs = None, []
         if not self.running:
-            try:
+            end = time.monotonic() + SELECTION_SECONDS
+            with suppress(Exception):  # nothing to offer: Zen is busy, slow or gone
                 found = await asyncio.wait_for(server.page_selection(*self.zen()), SELECTION_SECONDS)
-            except Exception:  # nothing to offer: Zen is busy, slow or gone
-                pass
-        client.send({"type": "selection", "re": ident, "selection": found})
+            with suppress(Exception):  # the same for the tab, whatever became of the selection
+                tabs = await asyncio.wait_for(server.tabs_in_view(*self.zen()), max(0.5, end - time.monotonic()))
+        client.send({"type": "selection", "re": ident, "selection": found, "page": tabs[0] if tabs else None})
 
     async def _send(
-        self, client: Client, ident, chat_id, text: str, mode: str = "do", selection: dict | None = None
+        self,
+        client: Client,
+        ident,
+        chat_id,
+        text: str,
+        mode: str = "do",
+        selection: dict | None = None,
+        page: dict | None = None,
     ) -> None:
         if self.running and self.task and server.browser.stopped:  # New chat after Stop: let the old task wind down
             with suppress(TimeoutError):
@@ -339,9 +348,11 @@ class Engine:
         self.chats[chat.id] = chat
         self.running = chat.id
         client.send({"type": "chat.started", "re": ident, "chat": chat.id, "title": chat.title})
-        self.task = asyncio.create_task(self._run(chat, text, mode, selection))
+        self.task = asyncio.create_task(self._run(chat, text, mode, selection, page))
 
-    async def _run(self, chat: Chat, text: str, mode: str = "do", selection: dict | None = None) -> None:
+    async def _run(
+        self, chat: Chat, text: str, mode: str = "do", selection: dict | None = None, page: dict | None = None
+    ) -> None:
         profile, port = self.zen()
         server.set_zen(profile, port)
         ask = self.settings["ask_before"]  # "nothing" (hands-off), "sending" or "sites" (new sites and sending)
@@ -361,7 +372,12 @@ class Engine:
             if mode.startswith("replay"):
                 await lesson.replay(chat, self.emit, mode == "replay-practice", limits)
             else:
-                await run_turn(chat, text, self.emit, limits, mode, selection=selection)
+                tabs = []
+                with suppress(Exception):  # Zen busy, slow or gone: the message goes without them
+                    tabs = await asyncio.wait_for(server.tabs_in_view(profile, port), SELECTION_SECONDS)
+                if page is not None:
+                    page = await read_sent_page(page, tabs)
+                await run_turn(chat, text, self.emit, limits, mode, selection=selection, tabs=tabs, page=page)
         except Exception as e:  # a zenpilot bug: tell the sidebar, keep serving
             print(f"zenpilot chat-engine: turn failed: {e!r}", file=sys.stderr)
             self.emit({"type": "error", "code": "internal", "message": f"Something went wrong in zenpilot ({e})."})
@@ -419,6 +435,22 @@ class Engine:
             await asyncio.sleep(30)
             if not self.clients and not self.busy() and time.monotonic() - self.active > IDLE_MINUTES * 60:
                 self.done.set()
+
+
+async def read_sent_page(page: dict, tabs: list[dict]) -> dict:
+    """The page the user sent with their message ({id, title, url} from selection.get): {title, text}.
+
+    text is its outline as read_page gives it, fenced as page content, or why it couldn't be read.
+    """
+    tab_id = str(page.get("id") or "") or (tabs[0]["id"] if tabs else None)
+    title = str(page.get("title") or page.get("url") or "")
+    if not tab_id:
+        return {"title": title, "text": "[zenpilot couldn't find the tab the user was on]"}
+    try:
+        text = await server.call_tool("read_page", tab_id=tab_id)
+    except Exception as e:  # closed, blocked, or the user declined the site
+        text = f"[zenpilot couldn't read the page: {e}]"
+    return {"title": title, "text": text if isinstance(text, str) else ""}
 
 
 def scope(text: str) -> set[str]:
