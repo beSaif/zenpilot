@@ -698,8 +698,12 @@ const composer = (() => {
 // gets focus; once sent or dismissed, the same text isn't offered again until something else is selected.
 let peeking = false;
 async function peekSelection() {
-  if (peeking || ui.view !== "chat" || ui.chat.running || ui.conn.status !== "connected") return;
-  if (!ui.hello || ui.hello.remote === false) return;
+  if (peeking || ui.view !== "chat" || ui.chat.running || ui.conn.status !== "connected" || !ui.hello) return;
+  if (ui.hello.remote === false) { // nothing to read until Zen restarts; the page sent then is the tab in view
+    if (!ui.page || ui.page.id) { ui.withPage = false; ui.page = { id: null }; }
+    showPage();
+    return;
+  }
   peeking = true;
   const r = await request({ type: "selection.get" }, 6000);
   peeking = false;
@@ -731,13 +735,14 @@ function showSelection() {
 
 // "This page" sends the tab the user is on with their next message, read for the model. Off until
 // they turn it on, and off again once sent, so a page goes to the model only when they ask.
+const withPage = (name) => "With this page" + (name ? `: ${name}` : "");
 function showPage() {
   const p = ui.page, b = composer.page;
   b.hidden = !p;
   if (!p) return;
-  const on = !!ui.withPage, name = p.title || p.url;
+  const on = !!ui.withPage, name = p.title || p.url || "The page you're on";
   b.setAttribute("aria-pressed", String(on));
-  b.title = on ? `${name} goes with your message. Click to leave it out.` : `Send ${name} with your message`;
+  b.title = on ? `${name} goes with your message. Click to leave it out.` : `Send ${name.replace(/^The/, "the")} with your message`;
   b.textContent = (on ? "✓ " : "+ ") + "This page";
 }
 
@@ -796,7 +801,7 @@ async function sendTask(text, retried = false, selection = null, page = null) {
     return;
   }
   if (ui.hello && ui.hello.remote === false) {
-    startRestart(text);
+    startRestart(text, page);
     return;
   }
   ui.sendMode = ui.mode;
@@ -811,9 +816,9 @@ async function sendTask(text, retried = false, selection = null, page = null) {
 
 // A real restart reloads this page, so the message, its chat and the tab the user was on are kept
 // in storage; resumeAfterRestart picks them up once the helper is back, and sends the message.
-async function restartZen(text) {
+async function restartZen(text, page = null) {
   const tab = await activeTabIndex();
-  await store.set({ resume: { text, chat: ui.chat.id, tab, at: Date.now() } });
+  await store.set({ resume: { text, chat: ui.chat.id, tab, page, at: Date.now() } });
   const r = await request({ type: "zen.restart" });
   await store.set({ resume: null }); // still here: Zen restarted without reloading the sidebar (or failed)
   if (r.type === "error") { add({ kind: "error", code: r.code, text: r.message }); return false; }
@@ -857,7 +862,7 @@ async function resumeAfterRestart() {
     composer.send.disabled = false;
     return;
   }
-  sendTask(r.text);
+  sendTask(r.text, false, null, r.page);
 }
 
 function renderItem(item) {
@@ -871,7 +876,7 @@ const STEP_GLYPH = { running: "●", done: "✓", failed: "✕", stopped: "–" 
 function buildItem(item) {
   switch (item.kind) {
     case "user": return h("div", { class: "msg user" },
-      item.page && h("div", { class: "withpage" }, "With this page: " + (typeof item.page === "string" ? item.page : item.page.title || item.page.url)),
+      item.page != null && h("div", { class: "withpage" }, withPage(typeof item.page === "string" ? item.page : item.page.title || item.page.url)),
       item.selection && h("div", { class: "quote" }, item.selection), item.text);
     case "bot": return h("div", { class: "msg bot", hidden: !!item.hold }, markdown(item.text));
     case "note": return h("div", { class: "resolved" }, item.text);
@@ -994,10 +999,10 @@ function answered(text) { return h("div", { class: "resolved" }, text); }
 // composer becomes one row: a 5-second countdown with Cancel ("Restart Zen without asking" on), or
 // Restart and Cancel. Only the number changes each second; nothing is rebuilt.
 const RESTART_SECONDS = 5;
-function startRestart(text) {
-  const item = add({ kind: "user", text });
+function startRestart(text, page = null) {
+  const item = add({ kind: "user", text, page });
   const auto = !!(ui.settings && ui.settings.restart_without_asking);
-  ui.restart = { text, item, left: auto ? RESTART_SECONDS : null, timer: null, going: false };
+  ui.restart = { text, page, item, left: auto ? RESTART_SECONDS : null, timer: null, going: false };
   if (auto) {
     ui.restart.timer = setInterval(() => {
       const r = ui.restart;
@@ -1015,10 +1020,10 @@ async function restartNow() {
   clearInterval(r.timer);
   r.going = true;
   renderFooter();
-  if (!(await restartZen(r.text))) { cancelRestart(); return; }
+  if (!(await restartZen(r.text, r.page))) { cancelRestart(); return; }
   ui.restart = null; // still here: Zen restarted without reloading this page
   ui.resending = r.text; // the message is already on screen
-  sendTask(r.text);
+  sendTask(r.text, false, null, r.page);
 }
 
 function cancelRestart() {

@@ -153,6 +153,12 @@ async def test_a_page_the_user_sends_is_read_and_goes_with_their_message(engine,
     tools.answers["read_page"] = ToolError("Unknown tab id 't2'")  # closed meanwhile: the message goes, saying so
     assert (await main.read_sent_page({"id": "t2", "title": "Returns"}, []))["text"].startswith("[zenpilot couldn't")
 
+    # Sent while Zen had no remote control: no id, so after the restart it's the tab in view
+    tools.answers["read_page"] = lambda tab_id: f"Tab {tab_id}"
+    tabs = [{"id": "t9", "title": "Inbox", "url": "https://mail.example/"}]
+    assert await main.read_sent_page({"id": None}, tabs) == {"title": "Inbox", "text": "Tab t9"}
+    assert (await main.read_sent_page({"id": None}, []))["text"] == "[zenpilot couldn't find the tab the user was on]"
+
     c = chat_with([{"text": "15%."}])
     assert await run_turn(c, "what's the fee?", lambda e: None, page=seen[0]) == "done"
     assert c.provider.users[0].endswith(seen[0]["text"]) and "The user sent the page" in c.provider.users[0]

@@ -292,6 +292,20 @@ async def main() -> None:
         await until("With this page")
         await shot("page-sent")
         await click("Stop", "footer")
+
+        # Zen without remote control: the chip still shows; sending it goes through the restart.
+        await js("document.getElementById('newBtn').click()")
+        await js("ui.hello.remote = false; ui.page = null; ui.withPage = false; showPage()")
+        await js("document.querySelector('textarea').dispatchEvent(new FocusEvent('focus'))")
+        await until("This page")
+        await click("This page", "footer")
+        await js("""(() => { const ta = document.querySelector('textarea');
+                   ta.value = 'What does this email ask me to do?'; ta.dispatchEvent(new Event('input')); })()""")
+        await shot("page-chip-no-remote")
+        await js("document.querySelector('.send').click()")
+        await until("Your tabs and this message come back")
+        await shot("page-restart")
+        await click("Cancel", "footer")
         print(f"\n{len(shots)} screenshots in {OUT}")
     finally:
         try:

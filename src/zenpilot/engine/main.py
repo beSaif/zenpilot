@@ -34,6 +34,7 @@ CALL_SECONDS = 24 * 3600  # the chat has no MCP client to give up after 60 s
 QUEUE_SECONDS = handover.RELEASE_IDLE_SECONDS + 15  # an idle MCP holder lets go after RELEASE_IDLE_SECONDS
 TAKEOVER_SECONDS = 60  # a take-over no task follows ends after this long, so MCP clients aren't refused for good
 SELECTION_SECONDS = 4  # past this, the sidebar offers no selection rather than wait for Zen
+PAGE_SECONDS = 15  # a page the user sent is worth waiting for: Zen may have just restarted to read it
 
 
 def version() -> str:
@@ -373,8 +374,9 @@ class Engine:
                 await lesson.replay(chat, self.emit, mode == "replay-practice", limits)
             else:
                 tabs = []
+                wait = SELECTION_SECONDS if page is None else PAGE_SECONDS
                 with suppress(Exception):  # Zen busy, slow or gone: the message goes without them
-                    tabs = await asyncio.wait_for(server.tabs_in_view(profile, port), SELECTION_SECONDS)
+                    tabs = await asyncio.wait_for(server.tabs_in_view(profile, port), wait)
                 if page is not None:
                     page = await read_sent_page(page, tabs)
                 await run_turn(chat, text, self.emit, limits, mode, selection=selection, tabs=tabs, page=page)
@@ -440,10 +442,12 @@ class Engine:
 async def read_sent_page(page: dict, tabs: list[dict]) -> dict:
     """The page the user sent with their message ({id, title, url} from selection.get): {title, text}.
 
+    Without an id (Zen had no remote control when they sent it, and restarted since) it's the tab in view.
     text is its outline as read_page gives it, fenced as page content, or why it couldn't be read.
     """
-    tab_id = str(page.get("id") or "") or (tabs[0]["id"] if tabs else None)
-    title = str(page.get("title") or page.get("url") or "")
+    shown = tabs[0] if tabs and not page.get("id") else {}
+    tab_id = str(page.get("id") or shown.get("id") or "")
+    title = str(page.get("title") or page.get("url") or shown.get("title") or shown.get("url") or "")
     if not tab_id:
         return {"title": title, "text": "[zenpilot couldn't find the tab the user was on]"}
     try:
