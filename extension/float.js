@@ -83,31 +83,34 @@
   const $ = (s) => root.querySelector(s);
   const layer = $(".layer"), panel = $(".panel"), bar = $(".bar"), frame = $("iframe"), bubble = $(".bubble");
 
-  const M = 12; // margin from the viewport edge
-  const vw = () => document.documentElement.clientWidth, vh = () => document.documentElement.clientHeight;
-  const geo = { open: false, x: 0, y: 0, w: 380, h: 640, bx: 0, by: 0 };
-  geo.h = Math.min(geo.h, vh() - 2 * M);
-  geo.x = vw() - geo.w - M - 12;
-  geo.y = M + 12;
-  geo.bx = vw() - 52 - M - 12;
-  geo.by = vh() - 52 - M - 12;
+  // Everything from here is in screen px (CSS px at 100%): the layer's CSS zoom cancels the page's zoom,
+  // which Zen keeps per site, so the panel has one size everywhere. Positions are fractions of the room
+  // left in the window (0 against the left or top margin, 1 against the right or bottom one), so the
+  // bubble keeps its corner however wide the page.
+  const M = 12, B = 52; // margin from the viewport edge, bubble size
+  let Z = 1;
+  const de = document.documentElement, std = document.compatMode === "CSS1Compat";
+  // Quirks-mode pages report the document's height on <html>, not the viewport's.
+  const vw = () => (std ? de.clientWidth : innerWidth) * Z, vh = () => (std ? de.clientHeight : innerHeight) * Z;
+  const geo = { open: false, w: 380, h: 640, x: 1, y: 0, bx: 1, by: 1 };
 
   const clamp = (v, lo, hi) => Math.max(lo, Math.min(v, Math.max(lo, hi)));
+  const room = (size, total) => Math.max(0, total - size - 2 * M);
+  const pos = (f, size, total) => M + clamp(f, 0, 1) * room(size, total);
+  const frac = (p, size, total) => (room(size, total) ? clamp((p - M) / room(size, total), 0, 1) : 0);
+  const size = () => ({ w: clamp(geo.w, 300, vw() - 2 * M), h: clamp(geo.h, 360, vh() - 2 * M) });
   function place() {
-    geo.w = clamp(geo.w, 300, vw() - 2 * M);
-    geo.h = clamp(geo.h, 360, vh() - 2 * M);
-    geo.x = clamp(geo.x, M, vw() - geo.w - M);
-    geo.y = clamp(geo.y, M, vh() - geo.h - M);
-    geo.bx = clamp(geo.bx, M, vw() - 52 - M);
-    geo.by = clamp(geo.by, M, vh() - 52 - M);
+    const { w, h } = size(), W = vw(), H = vh();
+    layer.style.zoom = 1 / Z;
     // left/top, not transform: Gecko 160-162 drops the blur under some transforms (bug 2092494).
-    Object.assign(panel.style, { left: `${geo.x}px`, top: `${geo.y}px`, width: `${geo.w}px`, height: `${geo.h}px` });
-    Object.assign(bubble.style, { left: `${geo.bx}px`, top: `${geo.by}px` });
+    Object.assign(panel.style, { left: `${pos(geo.x, w, W)}px`, top: `${pos(geo.y, h, H)}px`, width: `${w}px`, height: `${h}px` });
+    Object.assign(bubble.style, { left: `${pos(geo.bx, B, W)}px`, top: `${pos(geo.by, B, H)}px` });
     panel.hidden = !geo.open;
     bubble.hidden = geo.open;
   }
+  const setZoom = (z) => { if (z > 0 && z !== Z) { Z = z; place(); } };
   let saving = null; // what we last wrote, so our own storage change isn't applied twice
-  const save = () => { saving = JSON.stringify(geo); store?.set({ float: { ...geo } }).catch(() => {}); };
+  const save = () => { saving = JSON.stringify(geo); store?.set({ floatPanel: { ...geo } }).catch(() => {}); };
 
   // The chat frame shows a one-time token the background minted for this tab: without it the
   // background refuses a framed sidebar, so a page can't frame the chat itself. Background tabs wait.
@@ -140,11 +143,11 @@
       if (e.button !== 0 || (el !== bubble && e.target.closest("button"))) return;
       e.preventDefault();
       el.setPointerCapture(e.pointerId);
-      const sx = e.clientX, sy = e.clientY, start = { ...geo };
+      const sx = e.clientX, sy = e.clientY, start = { ...geo, ...size() };
       let moved = false;
       frame.style.pointerEvents = "none";
       const move = (ev) => {
-        const dx = ev.clientX - sx, dy = ev.clientY - sy;
+        const dx = (ev.clientX - sx) * Z, dy = (ev.clientY - sy) * Z;
         if (Math.abs(dx) + Math.abs(dy) > 3) moved = true;
         onMove(start, dx, dy);
         place();
@@ -162,9 +165,20 @@
       el.addEventListener("pointercancel", up);
     });
   }
-  drag(bar, (s, dx, dy) => { geo.x = s.x + dx; geo.y = s.y + dy; });
-  drag($(".grip"), (s, dx, dy) => { geo.w = s.w + dx; geo.h = s.h + dy; });
-  drag(bubble, (s, dx, dy) => { geo.bx = s.bx + dx; geo.by = s.by + dy; }, (moved) => { if (!moved) open(); });
+  drag(bar, (s, dx, dy) => {
+    geo.x = frac(pos(s.x, s.w, vw()) + dx, s.w, vw());
+    geo.y = frac(pos(s.y, s.h, vh()) + dy, s.h, vh());
+  });
+  drag($(".grip"), (s, dx, dy) => { // the top-left corner stays put
+    geo.w = clamp(s.w + dx, 300, vw() - 2 * M);
+    geo.h = clamp(s.h + dy, 360, vh() - 2 * M);
+    geo.x = frac(pos(s.x, s.w, vw()), geo.w, vw());
+    geo.y = frac(pos(s.y, s.h, vh()), geo.h, vh());
+  });
+  drag(bubble, (s, dx, dy) => {
+    geo.bx = frac(pos(s.bx, B, vw()) + dx, B, vw());
+    geo.by = frac(pos(s.by, B, vh()) + dy, B, vh());
+  }, (moved) => { if (!moved) open(); });
   $(".min").addEventListener("click", close);
   window.addEventListener("resize", place);
 
@@ -180,19 +194,25 @@
   show();
   place();
   (async () => {
-    const saved = store && (await store.get("float").catch(() => ({}))).float;
+    const saved = store && (await store.get("floatPanel").catch(() => ({}))).floatPanel;
     if (saved) Object.assign(geo, saved);
+    const z = globalThis.browser?.runtime?.sendMessage && (await browser.runtime.sendMessage({ type: "float.zoom" }).catch(() => 1));
+    Z = z > 0 ? z : 1;
     place();
     ensureFrame();
   })();
   // Moved, resized, opened or closed in another tab: follow it.
   globalThis.browser?.storage?.onChanged.addListener((ch, area) => {
-    const v = area === "local" && ch.float && ch.float.newValue;
+    const v = area === "local" && ch.floatPanel && ch.floatPanel.newValue;
     if (!v || JSON.stringify(v) === saving) return;
     Object.assign(geo, v);
     place();
     ensureFrame();
   });
 
-  globalThis.__zpFloat = { open, close, move: (x, y) => { geo.x = x; geo.y = y; place(); }, geo };
+  globalThis.browser?.runtime?.onMessage.addListener((m) => { if (m?.type === "float.zoom") setZoom(m.zoom); });
+
+  // For shoot.py: move() takes the panel's top-left in screen px; zoom() stands in for the background.
+  const move = (x, y) => { const { w, h } = size(); geo.x = frac(x, w, vw()); geo.y = frac(y, h, vh()); place(); };
+  globalThis.__zpFloat = { open, close, move, zoom: setZoom, geo };
 })();

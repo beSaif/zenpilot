@@ -242,8 +242,15 @@ syncFloat(false).catch(() => {});
 browser.permissions.onAdded.addListener(() => syncFloat(true).catch(() => {}));
 browser.permissions.onRemoved.addListener(() => syncFloat(false).catch(() => {}));
 
+// The panel cancels the page's zoom (Zen keeps one per site) so it keeps one size and place everywhere.
+browser.tabs.onZoomChange.addListener(({ tabId, newZoomFactor }) => {
+  browser.tabs.sendMessage(tabId, { type: "float.zoom", zoom: newZoomFactor }, { frameId: 0 }).catch(() => {});
+});
+
 browser.runtime.onMessage.addListener((m, sender) => {
-  if (!m || m.type !== "float.token" || !sender.tab || sender.frameId !== 0) return undefined;
+  if (!m || !sender.tab || sender.frameId !== 0) return undefined;
+  if (m.type === "float.zoom") return browser.tabs.getZoom(sender.tab.id);
+  if (m.type !== "float.token") return undefined;
   const token = crypto.randomUUID();
   floatTokens.set(token, sender.tab.id);
   if (floatTokens.size > 100) floatTokens.delete(floatTokens.keys().next().value);

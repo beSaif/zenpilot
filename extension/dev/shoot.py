@@ -119,7 +119,9 @@ async def main() -> None:
                     return
                 await asyncio.sleep(0.2)
             seen = await js(
-                "JSON.stringify({conn: ui.conn, view: ui.view, text: document.body.innerText.slice(0, 600)})", target
+                "JSON.stringify({url: location.href, ui: typeof ui === 'undefined' ? null : [ui.conn, ui.view],"
+                " text: document.body.innerText.slice(0, 600)})",
+                target,
             )
             raise TimeoutError(f"never saw {text!r}; page: {seen}")
 
@@ -192,6 +194,8 @@ async def main() -> None:
             # float.js runs in a sandbox, as the content script will run in its own world.
             sandbox = {"context": ctx, "sandbox": "zp-float"}
             await js(f"globalThis.__zpBase = 'moz-extension://{UUID}/'; globalThis.__zpToken = '{token}'", sandbox)
+            # The test window is often behind another one, and float.js waits for a visible tab to load the chat.
+            await js("Object.defineProperty(document, 'visibilityState', {get: () => 'visible'})", sandbox)
             await js((EXT / "float.js").read_text(), sandbox)
             await shot("float-bubble")
             await js("__zpFloat.open()", sandbox)
@@ -201,11 +205,30 @@ async def main() -> None:
                     break
                 await asyncio.sleep(0.2)
             panel = {"context": kids[0]["context"]}
-            await asyncio.sleep(1)
+            for _ in range(50):  # the frame starts as about:blank
+                if await js("location.href.includes('sidebar.html') && document.readyState === 'complete'", panel):
+                    break
+                await asyncio.sleep(0.2)
+            await asyncio.sleep(0.5)
             await js(JS_HELPERS, panel)
             frames.append(panel)
             await until("What should zenpilot do?", target=panel)
             await shot("float-open")
+
+            # A site Zen keeps at 120%: the panel keeps its size and place, and the chat its text size.
+            # Zoom the way Zen does, from its window (this Zen allows system access, see the top).
+            chrome = await b.send("browsingContext.getTree", {"maxDepth": 0, "moz:scope": "chrome"})
+            win = {"context": chrome["contexts"][0]["context"]}
+
+            async def zoom(z: float) -> None:
+                await js(f"ZoomManager.setZoomForBrowser(gBrowser.selectedBrowser, {z})", win)
+                await js(f"__zpFloat.zoom({z})", sandbox)  # the background tells the content script
+                await asyncio.sleep(0.5)
+
+            await zoom(1.2)
+            print("chat frame width at 120%:", await js("innerWidth", panel), "(380 at 100%)")
+            await shot("float-zoomed")
+            await zoom(1)
             # The background's hello predates the fake restart above; a real restart reloads everything.
             await js("ui.hello.remote = true", panel)
             await click("Apply for this job", target=panel)
