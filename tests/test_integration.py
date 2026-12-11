@@ -886,7 +886,7 @@ def test_doctor_sees_the_running_zen(config):
     # Without `claude`, which would start your registered zenpilot to check it, for up to 10s.
     env["PATH"] = os.pathsep.join(d for d in env["PATH"].split(os.pathsep) if not (Path(d) / "claude").exists())
     out = subprocess.run([exe, "doctor", "--json"], capture_output=True, text=True, env=env, timeout=60).stdout
-    checks = {c["name"]: c for c in json.loads(out)}
+    checks = {c["name"]: c for c in json.loads(out) if c["section"] != "Sidebar"}  # it has a Profile too
     assert checks["Remote control"]["status"] == "ok", checks["Remote control"]
     assert checks["Remote control"]["detail"].startswith(f"on port {PORT}. Tabs (* = active):\n")
     assert checks["Profile"] == {
