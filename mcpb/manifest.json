@@ -139,6 +139,10 @@
       "description": "Move the mouse over an element by ref, to open menus or show tooltips."
     },
     {
+      "name": "guide",
+      "description": "Show the user how to do a step themselves: point at the control and wait for them to do it."
+    },
+    {
       "name": "press_key",
       "description": "Press keys in a tab, e.g. \"Enter\", \"Tab\", \"Escape\" or \"ctrl+a\". Separate several with spaces."
     },

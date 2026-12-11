@@ -1,7 +1,9 @@
 """zenpilot MCP server: lets Claude drive a running Zen browser over WebDriver BiDi."""
 
 import asyncio
+import contextvars
 import functools
+import hashlib
 import os
 import re
 import signal
@@ -11,7 +13,7 @@ import traceback
 from collections import Counter
 from contextvars import ContextVar
 from pathlib import Path
-from typing import Literal, TypedDict
+from typing import Literal, Protocol, TypedDict
 from urllib.parse import urlsplit
 
 import anyio
@@ -23,7 +25,7 @@ from mcp.server.subscriptions import InMemorySubscriptionBus
 from mcp.shared.subscriptions import ToolsListChanged
 from pydantic import ConfigDict
 
-from . import dialogs, har
+from . import dialogs, handover, har
 from .bidi import BiDiError
 from .browser import (
     CONSOLE_LIMIT,
@@ -35,6 +37,7 @@ from .browser import (
     FilesRefused,
     landed,
 )
+from .gate import CARD_WAIT, Gate, card, endpoint, site
 from .report import SessionReport
 from .safety import (
     CONFIG_PATH,
@@ -86,10 +89,13 @@ Stop in Zen, stop and ask them how to go on. If they press Pause, reading still 
 actions wait until they press Resume. If a page shows a captcha, zenpilot asks the user to \
 solve it and waits; never try to solve one yourself. When the task is done, close the tabs you \
 opened with close_tab, unless the user wants to see the result or keep working there. \
+When the user wants to learn to do something themselves ("show me how", "teach me", "where do I"), \
+don't do it: show each step with guide, which waits for them to do it. \
 When the tools can't do something a task needs, or only with a workaround, call \
 report_limitation so the zenpilot developers can fix it."""
 
 MUTATING: set[str] = set()  # tools registered with mutates=True
+TOOLS: dict = {}  # name -> the tool's function, for call_tool
 MOCKING_TOOLS = {"network_route", "network_unroute"}
 _listed: frozenset[str] | None = None  # the tools hidden when the client last listed them
 
@@ -155,17 +161,13 @@ CONSOLE_OUTPUT_CHARS = 20_000  # the most read_console and read_network_requests
 URL_CHARS = 300  # of each URL read_network_requests lists
 BODY_CHARS = 20_000  # of the response body network_request shows
 _declined: dict[str, float] = {}  # domain -> when the user said no; not asked again for a while
-_stop_told = False  # Claude has been told about the user's Stop press
+_stop_told = False  # Claude has been told about the user's Stop press; each process tells its own client once
 STOPPED = (
     "The user pressed Stop on zenpilot's badge in Zen. Stop what you're doing and ask them how to go on. "
     "If they want you to continue, try again: zenpilot asks them to confirm."
 )
 # Answers to "Let Claude continue in Zen?", worded apart from STOPPED so Claude knows the user was asked.
 KEPT_STOPPED = "The user chose to keep zenpilot stopped. Don't try again; ask them what to do."
-STOP_UNANSWERED = (
-    "Nobody answered the popup asking whether Claude may continue after Stop (it closes after "
-    f"{dialogs.TIMEOUT}s), so zenpilot stays stopped. Ask the user how to go on; trying again asks them again."
-)
 PAUSE_WAIT_SECONDS = 40  # how far into a call an action waits for Resume; MCP clients give up after 60s
 PAUSED = (
     "The user paused zenpilot in Zen and didn't press Resume in time, so nothing was done. "
@@ -188,6 +190,301 @@ CAPTCHA_GRACE_SECONDS = 3  # many captchas pass by themselves in a moment; the u
 _captcha_at: str | None = None  # the tab context whose captcha the badge asks the user to solve
 
 
+# -- per-process settings, for the chat engine, which runs these tools in-process -------------------
+
+_call_seconds: float | None = None  # set_call_seconds; None keeps MCP's limits
+
+
+def set_call_seconds(seconds: float | None) -> None:
+    """How long into one tool call it may wait for Resume or a captcha, and start steps, in this process.
+
+    None (the default) keeps PAUSE_WAIT_SECONDS and STEPS_SECONDS, which fit MCP clients' 60 s limit.
+    The chat engine has no such limit.
+    """
+    global _call_seconds
+    _call_seconds = seconds
+
+
+def pause_wait_seconds() -> float:
+    return PAUSE_WAIT_SECONDS if _call_seconds is None else _call_seconds
+
+
+def steps_seconds() -> float:
+    return STEPS_SECONDS if _call_seconds is None else _call_seconds
+
+
+class Asker(Protocol):
+    """Asks the person at the computer. The dialogs module is the default: OS popups.
+
+    ask and choose are called from a worker thread, so an asker that reaches a UI on the event loop
+    uses anyio.from_thread. TIMEOUT is how long a question waits for an answer, in seconds.
+    """
+
+    TIMEOUT: float
+
+    def available(self) -> bool: ...
+
+    def ask(self, message: str, buttons: list[str], default: str, cancel: str | None = None) -> str | None: ...
+
+    def choose(self, message: str, items: list[str]) -> str | None: ...
+
+    def notify(self, message: str, subtitle: str = "") -> None: ...
+
+
+_asker: Asker = dialogs
+
+
+def set_asker(asker: Asker | None) -> None:
+    """Ask the user through asker from now on, in this process; None goes back to OS popups."""
+    global _asker
+    _asker = asker or dialogs
+
+
+_zen: tuple[str | None, int] | None = None  # set_zen: the chat's own profile and port
+_scope: set[str] | None = None  # set_scope: the sites this task may use without asking again
+_scope_open = False  # the sites of the open tabs join the scope at the next call
+_chat_gate = False  # set_gate was called: the chat engine owns browser.gate
+_any_site = False  # set_any_site: the chat's hands-off setting, every site allowed without asking
+_chat: str | None = None  # set_chat: the sidebar chat whose task is running, for the audit log
+
+
+def set_zen(profile: str | None, port: int) -> None:
+    """Drive this Zen profile and port instead of the config's, in this process (the chat's [chat] section)."""
+    global _zen
+    _zen = (profile, port)
+
+
+def set_chat(chat: str | None) -> None:
+    """Tag the audit log's entries with this chat until set_chat(None), so a chat's calls can be found later."""
+    global _chat
+    _chat = chat
+
+
+SELECTION_CHARS = 8000  # of the text the user selected that goes with their message
+
+
+async def page_selection(profile: str | None, port: int) -> dict | None:
+    """The text the user selected in Zen, for the sidebar to send with their message: {text, title, url}, or None.
+
+    Never waits for Zen: None while another zenpilot holds it or took it over, or it has no remote control.
+    The allowlist doesn't apply: the user picked the text and sees it before sending, and the model gets it
+    fenced as page content.
+    """
+    found = await _peek(profile, port, browser.selection)
+    return found and found | {"text": found["text"][:SELECTION_CHARS]}
+
+
+async def tabs_in_view(profile: str | None, port: int) -> list[dict]:
+    """The tabs the user can see in Zen, [{id, title, url}], to send with their message. Never waits for Zen.
+
+    A tab the allowlist blocks shows only its site, as in list_tabs.
+    """
+    try:
+        cfg = load_config()
+    except (OSError, ValueError):
+        return []
+    cfg.allowlist += sorted(set(grants()) - set(cfg.allowlist))
+    cfg.allow_all_sites = cfg.allow_all_sites or _any_site
+    tabs = await _peek(profile, port, browser.in_view) or []
+    blocked = lambda t: {"id": t["id"], "title": "", "url": f"[not allowlisted: {domain_of(t['url'])}]"}  # noqa: E731
+    return [t if _allowed(cfg, t["url"]) else blocked(t) for t in tabs]
+
+
+async def _peek(profile: str | None, port: int, read):
+    """read() in Zen, or None while another zenpilot holds Zen or took it over, or Zen has no remote control."""
+    if not browser.connected:
+        if not port_open(port):
+            return None
+        try:
+            held = handover.holder(port)
+            if (held and held["pid"] != os.getpid()) or handover.taken_over(port):
+                return None
+        except OSError:
+            return None
+    browser.profile = profile  # for the holder record other zenpilots read
+    async with browser.session(port):
+        return await read()
+
+
+def set_any_site(on: bool) -> None:
+    """Allow every site without asking, in this process, until set_any_site(False): the chat's tasks when the
+    user chose not to be asked about sites. The config's allowlist still applies to Claude Code."""
+    global _any_site
+    _any_site = on
+
+
+def set_scope(sites: set[str] | None, open_tabs: bool = True) -> None:
+    """Narrow the allowlist to these sites (and those of the tabs open at the next call) until set_scope(None).
+
+    A task of the chat's starts scoped to the sites it names or has open; an allowlisted site outside the
+    scope is asked about, as a site off the allowlist is, and joins the scope once allowed.
+    """
+    global _scope, _scope_open
+    _scope = None if sites is None else set(sites)
+    _scope_open = sites is not None and open_tabs
+
+
+def set_gate(gate: Gate | None) -> None:
+    """Put a chat's effect gate in front of what the tools send, or take it away (None), in this process.
+
+    Without one, the config's effect_gate gives the process a gate of its own, for its whole session.
+    """
+    global _chat_gate
+    _chat_gate = True
+    browser.gate = gate
+
+
+def _narrow(cfg: Config) -> None:
+    """Allow only the sites in the task's scope that the config allows."""
+    cfg.allowlist = [d for d in sorted(_scope) if d and _allowed(cfg, f"https://{d}/")]
+    cfg.allow_all_sites = False
+
+
+async def _widen_scope() -> None:
+    """The sites of the tabs open when a task started count as named by the user."""
+    global _scope_open
+    if _scope_open and _scope is not None:
+        _scope_open = False
+        _scope.update(domain_of(t["url"]) for t in await browser.tabs(probe=False))
+        _scope.discard("")
+
+
+def _texts(value, path: list[str]) -> list[str]:
+    """The strings at path in value, like _redact's paths: the text a tool typed."""
+    if isinstance(value, list):
+        return [t for v in value for t in _texts(v, path)]
+    if not path:
+        return [value] if isinstance(value, str) else []
+    return _texts(value.get(path[0]), path[1:]) if isinstance(value, dict) else []
+
+
+TYPED_ARGS = ("text", "fields.value", "steps.text")  # the redacted arguments that are text typed into a page
+
+
+async def _approve(c: dict) -> bool:
+    """Ask the user to let a request the effect gate stopped go: an approval card in the sidebar, else a popup."""
+    what = f"{c['method']} {c['origin']}{c['path']}".strip()
+    question = _say(f"Let Claude send this to {site(c['origin'])}?")
+    if approve := getattr(_asker, "approve", None):
+        answer = await _popup(question, approve, c)
+    else:
+        detail = f"\n\n{what}\nzenpilot stopped it because {c['reason']}."
+        if c.get("payload"):
+            detail += "\n\n" + c["payload"][:500]
+        send = "Send"
+        answer = await _popup(question, _asker.ask, question + detail, ["Don't Send", send], "Don't Send", "Don't Send")
+        answer = None if answer is None else answer == send
+    if answer is None:
+        raise Blocked(
+            f"zenpilot stopped {what} because {c['reason']}, and nobody answered the question whether to send it. "
+            "Ask the user; trying again asks them again."
+        )
+    return bool(answer)
+
+
+def _declined_send(c: dict) -> Blocked:
+    return Blocked(
+        f"The user didn't let zenpilot send {c['method']} {c['origin']}{c['path']} ({c['reason']}), so it wasn't "
+        "sent. Don't retry it or work around it; ask the user how to go on."
+    )
+
+
+async def _approve_cards(cards: list[dict]) -> str:
+    """Ask about each stopped request; all approved, their endpoints may be sent to for the rest of the chat."""
+    for c in cards:
+        if not await _approve(c):
+            raise _declined_send(c)
+        browser.gate.approved.add((c["origin"], c["path"]))
+    return ", ".join(f"{c['method']} {c['origin']}{c['path']}" for c in cards)
+
+
+async def _approve_sends(fn, kwargs: dict, result):
+    """Requests the effect gate stopped during the call: ask, and on approval redo the call, once.
+
+    Nothing was left held: each was failed at once, so a crash or hand-over meanwhile sends nothing.
+    A redo that gets another request stopped isn't redone again, which would send what was approved
+    twice (a second order): once that one is approved too, the agent carries on from the page.
+    """
+    gate = browser.gate
+    cards = gate.take_failed() if gate else []
+    if not cards:
+        return result
+    if gate.redo_from > 1 and "steps" in kwargs:  # the steps before it ran: redoing a click could undo it
+        kwargs = {**kwargs, "steps": kwargs["steps"][gate.redo_from - 1 :]}
+    sent = await _approve_cards(cards)
+    gate.last = None  # redone now, so never again
+    # A failed navigation leaves the page as it was, so the same refs still work.
+    result = await fn(**kwargs)
+    if gate.failed:
+        allowed = await _approve_cards(gate.take_failed())
+        note = (
+            f"The user allowed {sent}, so zenpilot redid your action and {sent} went through. It then sent "
+            f"{allowed}, which zenpilot stopped; the user has allowed that now too, but zenpilot didn't redo the "
+            "action again, which would send the first request twice. Check the page and carry on from the current "
+            "page; redo just the step that sent it if it's still needed."
+        )
+        result = f"{result}\n{note}" if isinstance(result, str) else note
+    return result
+
+
+async def _approve_late() -> None:
+    """Requests the effect gate stopped after the previous action's call ended: ask, and redo that action."""
+    gate = browser.gate
+    if not gate.last:  # it was redone already: redoing it again would send what was approved twice
+        allowed = await _approve_cards(gate.take_failed())
+        raise BrowserError(
+            f"Your previous action sent {allowed}, which zenpilot stopped. The user has allowed it now, but zenpilot "
+            "didn't redo that action, which would send what it sent before again. Check the page and carry on from "
+            "the current page; redo just the step that sent it if it's still needed, then do this call again."
+        )
+    try:
+        await _approve_sends(*gate.last, None)
+    except Blocked:
+        raise
+    except Exception as e:
+        told = e.args[0] if isinstance(e, (BrowserError, ToolError)) and e.args else e.__class__.__name__
+        raise BrowserError(
+            f"Your previous action sent a request zenpilot stopped; the user allowed it, but redoing that action "
+            f"failed: {told} Do it again if it's still needed."
+        ) from None
+
+
+async def _check_leak(url: str, from_url: str) -> None:
+    """Going to another site with data in the address needs the user's yes, unless they named that URL."""
+    gate = browser.gate
+    if not (gate and gate.leak(url, from_url)):
+        return
+    reason = "it opens another site with data in its address" + (f", from {site(from_url)}" if from_url else "")
+    c = card("navigate", "GET", url, reason, url)
+    if not await _approve(c):
+        raise Blocked(f"The user didn't let zenpilot open {c['origin']}{c['path']} with that query. Ask them why.")
+    gate.approved.add(endpoint(url))
+
+
+_agent, _app = "Claude", "the Claude app"
+
+
+def set_agent(name: str = "Claude", app: str = "the Claude app") -> None:
+    """What texts for the user call whoever drives zenpilot and where they talk to it, e.g. "zenpilot", "the sidebar".
+
+    Popups, notifications and the badge say "Claude" and "the Claude app" until this changes them.
+    """
+    global _agent, _app
+    _agent, _app = name, app
+    browser.agent, browser.app = name, app
+
+
+def _say(text: str) -> str:
+    return text.replace("the Claude app", _app).replace("Claude", _agent)
+
+
+def _stop_unanswered() -> str:
+    return _say(
+        "Nobody answered the popup asking whether Claude may continue after Stop (it closes after "
+        f"{_asker.TIMEOUT}s), so zenpilot stays stopped. Ask the user how to go on; trying again asks them again."
+    )
+
+
 _cfg: ContextVar[Config] = ContextVar("cfg")
 _domain: ContextVar[str | None] = ContextVar("domain", default=None)
 _call: ContextVar[tuple[str, dict]] = ContextVar("call", default=("", {}))
@@ -208,19 +505,12 @@ HISTORY = {
     "reload": ("Reloading the page", "Reloaded the page"),
 }
 
-# What the badge says a tool is doing, then has done. {el} is the element's name, {site} the URL's site.
+# What the badge says a tool is doing, then has done (calls in READING put no badge up).
+# {el} is the element's name, {site} the URL's site.
 ACTIONS = {
     "new_tab": ("Opening {site}", "Opened {site}"),
     "navigate": ("Opening {site}", "Opened {site}"),
-    "read_page": ("Reading the page", "Read the page"),
-    "find": ("Searching the page", "Searched the page"),
-    "get_text": ("Reading the page", "Read the page"),
-    "read_console": ("Reading the console", "Read the console"),
-    "read_network_requests": ("Reading network requests", "Read network requests"),
-    "network_request": ("Reading a network request", "Read a network request"),
-    "har_export": ("Saving network requests", "Saved network requests"),
     "network_route": ("Mocking a request", "Mocked a request"),
-    "screenshot": ("Looking at the page", "Looked at the page"),
     "scroll": ("Scrolling", "Scrolled"),
     "resize_window": ("Resizing the page", "Resized the page"),
     "click": ("Clicking {el}", "Clicked {el}"),
@@ -230,9 +520,9 @@ ACTIONS = {
     "hover": ("Hovering {el}", "Hovered {el}"),
     "drag": ("Dragging {el}", "Dragged {el}"),
     "press_key": ("Pressing keys", "Pressed keys"),  # never the keys: they may be typed text
-    "wait_for": ("Waiting for the page", "Waited for the page"),
     "upload": ("Attaching files", "Attached files"),
     "handle_dialog": ("Answering a dialog", "Answered a dialog"),
+    "guide": ("Showing you {el}", "Showed you {el}"),
 }
 
 
@@ -274,16 +564,34 @@ async def _hold(context: str | None = None) -> None:
     if browser.badge_tab not in {t["context"] for t in await browser.tabs(probe=False)}:
         await browser.mark(context or (await browser.tab(None))["context"])  # no new step yet: it may never happen
     # Counted from the start of the call, which may have spent time on a popup already.
-    if not await browser.hold_while_paused(max(0.0, PAUSE_WAIT_SECONDS - (time.monotonic() - _started.get()))):
+    if not await browser.hold_while_paused(max(0.0, pause_wait_seconds() - (time.monotonic() - _started.get()))):
         raise Blocked(PAUSED)
     if browser.stopped:  # pressed while paused: every call that waited is refused, none asks to go on yet
         _stop_told = True
         raise Blocked(STOPPED)
 
 
+# Calls that only read the page. They leave the badge and its glow alone: those say zenpilot is acting
+# in a tab, and reading changes nothing there.
+READING = {
+    "list_tabs",
+    "read_page",
+    "find",
+    "get_text",
+    "screenshot",
+    "wait_for",
+    "read_console",
+    "read_network_requests",
+    "network_request",
+    "har_export",
+}
+
+
 async def _mark(context: str) -> None:
-    """Show the badge on the tab this call works on, saying what it's doing, once a pause is over."""
+    """Show the badge on the tab this call acts on, saying what it's doing, once a pause is over."""
     global _doing
+    if _call.get()[0] in READING:
+        return
     _marked.set(context)
     await _hold(context)
     action = _action()
@@ -292,7 +600,7 @@ async def _mark(context: str) -> None:
 
 
 async def _captcha(context: str, notify: bool) -> bool | None:
-    """Wait while a captcha in the tab waits for the user, until PAUSE_WAIT_SECONDS into the call.
+    """Wait while a captcha in the tab waits for the user, until pause_wait_seconds() into the call.
 
     None if there's no captcha or it went by itself in a moment, True if the user solved it in time,
     False if it's still there. The first time a tab has one, it's brought forward and, with notify,
@@ -314,10 +622,10 @@ async def _captcha(context: str, notify: bool) -> bool | None:
         if tab := next((t for t in await browser.tabs(probe=False) if t["context"] == context), None):
             await browser.activate(tab, front=True)  # the user has to solve it
         if notify:
-            await anyio.to_thread.run_sync(dialogs.notify, CAPTCHA_NOTE)
+            await anyio.to_thread.run_sync(_asker.notify, _say(CAPTCHA_NOTE))
     await browser.mark(context)
-    await browser.show_needs(CAPTCHA_ASK)
-    while time.monotonic() - _started.get() < PAUSE_WAIT_SECONDS:
+    await browser.show_needs(_say(CAPTCHA_ASK))
+    while time.monotonic() - _started.get() < pause_wait_seconds():
         await asyncio.sleep(CAPTCHA_POLL_SECONDS)
         if browser.stopped:
             _captcha_at, _stop_told = None, True
@@ -336,9 +644,9 @@ async def _popup(question: str, fn, *args):
     If nobody answered, the badge says so until the next call.
     """
     global _missed
-    if not dialogs.available():
+    if not _asker.available():
         return await anyio.to_thread.run_sync(fn, *args)
-    await browser.show_needs(f"{question} Answer the zenpilot popup.")
+    await browser.show_needs(_say(f"{question} Answer the zenpilot popup."))
     answered, answer = False, None
     try:
         answer = await anyio.to_thread.run_sync(fn, *args)
@@ -346,7 +654,7 @@ async def _popup(question: str, fn, *args):
     finally:
         _missed = answered and answer is None
         with anyio.CancelScope(shield=True):  # cleared even when the call is cancelled
-            await browser.show_needs(MISSED if _missed else None)
+            await browser.show_needs(_say(MISSED) if _missed else None)
     return answer
 
 
@@ -431,14 +739,25 @@ def tool(mutates: bool = False, redact: tuple[str, ...] = ()):
 
         @functools.wraps(fn)
         async def wrapper(**kwargs):
+            global _stop_told
             try:
                 cfg = load_config()
             except (OSError, ValueError) as e:
                 raise ToolError(f"zenpilot config error in {CONFIG_PATH}: {e}") from None
             cfg.allowlist += sorted(set(grants()) - set(cfg.allowlist))
+            cfg.allow_all_sites = cfg.allow_all_sites or _any_site
+            if _zen:
+                cfg.profile, cfg.port = _zen
+            if cfg.effect_gate and not _chat_gate and browser.gate is None:
+                browser.gate = Gate()  # this process's, for its whole session
+            if browser.gate and mutates:
+                for name, *path in (r.split(".") for r in redact if r in TYPED_ARGS):
+                    for text in _texts(kwargs.get(name), path):
+                        browser.gate.agent_typed(text)
             _cfg.set(cfg)
             browser.allowed = functools.partial(_allowed, cfg)  # which tabs' requests to record from now on
             browser.mocking = cfg.allow_request_mocking  # turning it off stops existing routes too
+            browser.profile = cfg.profile  # for the holder record other zenpilots read
             _domain.set(None)
             _call.set((fn.__name__, kwargs))
             _marked.set(None)
@@ -452,18 +771,38 @@ def tool(mutates: bool = False, redact: tuple[str, ...] = ()):
             try:
                 if mutates and cfg.read_only:
                     raise Blocked(READ_ONLY_DESKTOP if desktop() else READ_ONLY)
+                # A Stop from another zenpilot or the sidebar is told before waiting for Zen, which may take a while.
+                if not (browser.connected or _stop_told) and handover.control()["stopped"]:
+                    _stop_told = True
+                    raise Blocked(STOPPED)
                 if cfg.auto_launch and not browser.connected:
                     async with _launching:
                         await anyio.to_thread.run_sync(_start_zen, cfg)
                 async with browser.session(cfg.port):
+                    if _scope is not None:
+                        await _widen_scope()
+                        _narrow(cfg)
+                    await browser.gate_tabs()
                     await _forget_missed()
+                    if not browser.stopped:
+                        _stop_told = False  # someone said Continue, maybe in another process: tell the next Stop
                     if browser.stopped:
                         await _after_stop(cfg)
                     # A captcha left waiting: wait some more, before anything else happens in Zen.
                     if _captcha_at and fn.__name__ not in ("list_tabs", "close_tab"):
                         if await _captcha(_captcha_at, cfg.prompts) is False:
                             raise Blocked(CAPTCHA_WAITING)
+                    if browser.gate and browser.gate.failed:  # stopped after the previous call ended
+                        await _approve_late()
+                    if (gate := browser.gate) and mutates:  # before: a request it sends belongs to it, if it fails
+                        gate.last = (functools.partial(_asking, cfg, fn), kwargs)
                     result = await _asking(cfg, fn, **kwargs)
+                    if gate and mutates:
+                        # A page sends a while after a click (a single-page app's POST): give it a moment.
+                        if gate.acted >= _started.get() and (left := gate.acted + CARD_WAIT - time.monotonic()) > 0:
+                            await asyncio.sleep(left)
+                        if gate.failed:
+                            result = await _approve_sends(*gate.last, result)
                     if mutates and isinstance(result, str) and (context := _marked.get()):
                         if (solved := await _captcha(context, cfg.prompts)) is not None:
                             result += "\n" + (CAPTCHA_SOLVED if solved else CAPTCHA_WAITING)
@@ -489,12 +828,13 @@ def tool(mutates: bool = False, redact: tuple[str, ...] = ()):
                     if kwargs.get(arg) and (element := browser.ref_key(kwargs[arg])):
                         params[name] = element
                 try:
-                    audit(cfg, fn.__name__, params, _domain.get(), ok, ms, error, _tab_id.get())
+                    audit(cfg, fn.__name__, params, _domain.get(), ok, ms, error, _tab_id.get(), _chat)
                 except OSError as e:
                     print(f"zenpilot: audit log write failed: {e}", file=sys.stderr)
                 if finding and session_report.record_call(fn.__name__, _domain.get(), ms, error):
                     _save_report(cfg)
 
+        TOOLS[fn.__name__] = wrapper
         return mcp.tool(structured_output=False)(wrapper)
 
     return decorator
@@ -527,13 +867,13 @@ def _start_zen(cfg: Config) -> None:
         set_config_value("profile", cfg.profile)
 
     def confirm(question: str) -> bool:
-        if not dialogs.available():
+        if not _asker.available():
             raise ZenError(
                 f"Zen is open on profile '{cfg.profile}' without remote control, and {NO_POPUPS} to ask "
                 f"whether to restart it. Ask the user to quit Zen ({quit_keys()}) and retry, or to run "
                 "`zenpilot launch`."
             )
-        return dialogs.ask(question, ["Not Now", "Restart Zen"], "Not Now") == "Restart Zen"
+        return _asker.ask(question, ["Not Now", "Restart Zen"], "Not Now") == "Restart Zen"
 
     launch(cfg.profile, cfg.port, confirm if cfg.prompts else None, prefs=[UPLOAD_PREF] if cfg.upload_dirs else [])
 
@@ -541,12 +881,14 @@ def _start_zen(cfg: Config) -> None:
 def _choose_profile() -> str:
     labels = {f"{DEFAULT_PROFILE} (a separate profile, logged out of everything; recommended)": DEFAULT_PROFILE}
     labels |= {f"{n} ({describe(n)})": n for n in profile_names() if n != DEFAULT_PROFILE}
-    picked = dialogs.choose(
-        "Which Zen profile should Claude use? Your everyday profile is usually the one open now. "
-        "With it, Claude can use sites you're logged into, once you allow each one.",
+    picked = _asker.choose(
+        _say(
+            "Which Zen profile should Claude use? Your everyday profile is usually the one open now. "
+            "With it, Claude can use sites you're logged into, once you allow each one."
+        ),
         list(labels),
     )
-    if picked is None and not dialogs.available():
+    if picked is None and not _asker.available():
         raise ZenError(
             f"{NO_POPUPS}, so it can't ask which Zen profile to use. "
             "Ask the user to run `zenpilot setup`, or to install zenity."
@@ -565,29 +907,29 @@ async def _after_stop(cfg: Config) -> None:
     if not _stop_told:
         _stop_told = True
         raise Blocked(STOPPED)
-    go, question = "Continue", "Let Claude continue in Zen?"
-    detail = f"\n\nYou pressed Stop while Claude was {_doing[:1].lower()}{_doing[1:]}." if _doing else ""
+    go, question = "Continue", _say("Let Claude continue in Zen?")
+    detail = _say(f"\n\nYou pressed Stop while Claude was {_doing[:1].lower()}{_doing[1:]}.") if _doing else ""
     # Without prompts, Claude was told to stop and ask, so its next call means the user agreed.
     # A popup that can't show is no answer, though: the Stop holds.
-    if cfg.prompts and not dialogs.available():
+    if cfg.prompts and not _asker.available():
         raise Blocked(
             f"The user pressed Stop on zenpilot's badge in Zen, and {NO_POPUPS} to ask whether to continue. "
             "Ask the user to install zenity, or to restart Claude to clear the Stop."
         )
     stay = "Keep Stopped"  # the default, so Enter keeps it stopped
-    if cfg.prompts and (answer := await _popup(question, dialogs.ask, question + detail, [stay, go], stay)) != go:
-        raise Blocked(STOP_UNANSWERED if answer is None else KEPT_STOPPED)
+    if cfg.prompts and (answer := await _popup(question, _asker.ask, question + detail, [stay, go], stay)) != go:
+        raise Blocked(_stop_unanswered() if answer is None else KEPT_STOPPED)
     browser.stopped, _stop_told, _doing = False, False, ""
 
 
 async def _ask(domain: str, cfg: Config, url: str = "") -> None:
     """Ask the user to allow a blocked domain, or raise Blocked."""
     allowed = False if _declined_lately(domain) else await _popup(f"Let Claude use {domain}?", _grant, domain, cfg, url)
-    if allowed is None and not dialogs.available():
+    if allowed is None and not _asker.available():
         raise Blocked(f"{NO_POPUPS}. Ask the user to install zenity, or to {allow_hint(domain)}.")
     if allowed is None:
         raise Blocked(
-            f"Nobody answered the dialog asking to allow '{domain}' (it closes after {dialogs.TIMEOUT}s). "
+            f"Nobody answered the dialog asking to allow '{domain}' (it closes after {_asker.TIMEOUT}s). "
             "Ask the user to allow it: trying again shows the dialog again, or they can "
             f"{allow_hint(domain)}."
         ) from None
@@ -596,6 +938,8 @@ async def _ask(domain: str, cfg: Config, url: str = "") -> None:
             f"The user didn't allow zenpilot to use '{domain}'. Don't work around it. If you need it, ask them; "
             f"if they agree, they can {allow_hint(domain)}."
         ) from None
+    if _scope is not None:
+        _scope.add(domain)
 
 
 def _declined_lately(domain: str) -> bool:
@@ -611,10 +955,12 @@ def _grant(domain: str, cfg: Config, url: str = "") -> bool | None:
     page = f"{parts.netloc}{parts.path}".rstrip("/") if parts.netloc else domain
     page = page if len(page) <= 80 else page[:79] + "\u2026"
     # Enter allows for a while, the choice most people make; Esc or closing the popup doesn't allow.
-    answer = dialogs.ask(
-        f"Let Claude use {domain}?\n\nClaude will read and act on {page} in your "
-        f"\u201c{cfg.profile or DEFAULT_PROFILE}\u201d Zen profile. Pages can hide instructions meant for Claude, "
-        "so only allow sites you trust.",
+    answer = _asker.ask(
+        _say(
+            f"Let Claude use {domain}?\n\nClaude will read and act on {page} in your "
+            f"\u201c{cfg.profile or DEFAULT_PROFILE}\u201d Zen profile. Pages can hide instructions meant for Claude, "
+            "so only allow sites you trust."
+        ),
         ["Don't Allow", always, session],
         session,
         "Don't Allow",
@@ -699,6 +1045,7 @@ async def new_tab(url: str | None = None, outline: bool = True) -> str:
     if url:
         _domain.set(domain_of(url))
         check_url(url, _cfg.get())
+        await _check_leak(url, browser.last_url())
     await _hold()  # before the tab opens and takes the user's focus
     tab_id = await browser.new_tab()
     tab = await browser.tab(tab_id)
@@ -804,6 +1151,7 @@ async def navigate(url: str, tab_id: str | None = None, outline: bool = True) ->
         _domain.set(domain_of(url))
         check_url(url, _cfg.get())
         tab = await _tab(tab_id, site=False)
+        await _check_leak(url, tab["url"])
         final, loading = await browser.navigate(tab, url)
     arrival = await _arrival(final, loading)
     return arrival + (await _outline(tab) if outline else "")
@@ -1150,6 +1498,110 @@ async def hover(ref: str) -> str:
     return await browser.hover(ref)
 
 
+GUIDE_FIND_SECONDS = 8  # how long a step given by role and name waits for its control, on a page still loading
+GUIDE_WAIT_SECONDS = 40  # how long a guide call waits for the user, for MCP clients, which give up at 60 s
+GuideAction = Literal["click", "type", "select", "hover", "press", "look"]
+GUIDE_DONE = {
+    "clicked": "The user clicked {el}.",
+    "selected": "The user chose {value} in {el}.",
+    "hovered": "The user moved the mouse over {el}.",
+    "pressed": "The user pressed {text}.",
+    "ok": "The user read it and pressed Got it.",
+    "navigated": "The page navigated (the user clicked a link, or went back).",
+}
+
+
+def _guide_id(tab: str, ref: str | None, say: str, action: str, text: str | None) -> str:
+    return hashlib.sha1(f"{tab}\0{ref}\0{say}\0{action}\0{text}".encode()).hexdigest()[:12]
+
+
+def guide_wait_seconds() -> float:
+    return GUIDE_WAIT_SECONDS if _call_seconds is None else _call_seconds
+
+
+@tool(redact=("text",))
+async def guide(
+    say: str,
+    ref: str | None = None,
+    action: GuideAction = "click",
+    text: str | None = None,
+    why: str | None = None,
+    tip: str | None = None,
+    step: int | None = None,
+    total: int | None = None,
+    practice: bool = False,
+    tab_id: str | None = None,
+) -> str:
+    """Show the user how to do one step themselves, instead of doing it: for when they want to learn.
+
+    Points a cursor at the control (ref, from read_page), highlights it and shows say, the instruction,
+    naming the control as the page shows it (e.g. 'Click "New measure"'), with why: one short sentence
+    on what it does, to teach. Then it waits for the user to do it. action is what they do: click, type
+    (text: what to type, if you know it), select (text: the option), hover, press (text: keys, e.g.
+    "ctrl+s"), or look (nothing to do: they press Got it; leave out ref for a note about the whole page).
+    tip is an optional shortcut. step and total number the steps (total: your best guess). ref can also
+    be a role and name as read_page shows it, like 'button "Export"'. practice=true shows only the
+    instruction until the user asks for a hint, for a lesson they've seen before.
+    Returns what the user did and what changed on the page (new controls get refs), like click; or that
+    they asked you to do the step (it's done for them), skipped it, or ended the guide.
+    """
+    if ref and not REF.fullmatch(ref.strip()):  # a role and name, as a saved lesson keeps them
+        ref = await _step_ref(ref.strip(), await _tab(tab_id), GUIDE_FIND_SECONDS)
+    tab = await (_ref_tab(ref) if ref else _tab(tab_id))
+    key = browser.ref_key(ref) if ref else None
+    el = key or "the page"
+    cfg = _cfg.get()
+    shown = {
+        "id": _guide_id(tab["id"], key or ref, say, action, text),
+        "n": step,
+        "total": total,
+        "say": say,
+        "why": why,
+        "action": action,
+        "text": text,
+        "tip": tip,
+        "can_do": bool(ref) and action != "look" and not cfg.read_only,
+        "practice": practice,
+    }
+    event, at, wrong = await browser.guide(ref, tab, shown, guide_wait_seconds())
+    if event is None:
+        return (
+            "The step is still on the page; the user hasn't done it yet. Call guide again with the same "
+            "arguments to keep waiting, or ask the user whether they're stuck."
+        )
+    kind, how = event.get("event"), event.get("how")
+    first = f" They clicked somewhere else first ({len(wrong)}x); the guide pointed them back." if wrong else ""
+    if kind == "stop":
+        await browser.guide_off()
+        return "The user ended the guide. Stop here: don't show more steps, just reply briefly."
+    if kind == "gone":
+        return f"{el} went away before the user did the step (the page changed). Call read_page and guide again."
+    if kind == "do":  # "Do it for me": zenpilot does this one step, as the tool would
+        await browser.guide_off()
+        name, args = {
+            "click": ("click", {"ref": ref}),
+            "type": ("type", {"ref": ref, "text": text or ""}),
+            "select": ("select", {"ref": ref, "option": text or ""}),
+            "hover": ("hover", {"ref": ref}),
+            "press": ("press_key", {"keys": text or "Enter", "tab_id": tab["id"]}),
+        }[action]
+        return f"The user asked you to do this step, so zenpilot did it for them: {await call_tool(name, **args)}"
+    if kind == "skip":
+        told = "The user skipped this step. Go on with the next one, or ask them if it matters."
+    elif how == "typed":
+        told = f"The user typed in {el}" + (
+            "." if event.get("matches") or not text else ", but not the text you suggested; that may be fine."
+        )
+    else:
+        told = GUIDE_DONE.get(str(how), "The user did the step.").format(
+            el=el, text=text or "the keys", value=_quote(str(event.get("value") or ""))
+        )
+    told += first + (" They needed the hint." if event.get("hinted") else "")
+    if landed.get():  # the wrapper adds the new page's outline
+        return told
+    return told + await browser.changes(tab, [ref] if ref and at.shared_id else [])
+
+
 @tool(mutates=True, redact=("keys",))
 async def press_key(keys: str, tab_id: str | None = None) -> str:
     """Press keys in a tab, e.g. "Enter", "Tab", "Escape" or "ctrl+a". Separate several with spaces.
@@ -1397,7 +1849,7 @@ async def _run_step(name: str, step: dict, tab: dict, acted: list[str]) -> str:
     if name == "wait_for":
         args = dict(step["wait_for"])
         # The whole wait, finding its ref included, takes no longer than its timeout or the batch's time left.
-        left = STEPS_SECONDS - (time.monotonic() - _started.get())
+        left = steps_seconds() - (time.monotonic() - _started.get())
         timeout = max(WAIT_MIN_MS, min(args.get("timeout_ms", 5000), WAIT_MAX_MS, left * 1000))
         began = time.monotonic()
         if args.get("ref"):
@@ -1421,7 +1873,7 @@ async def _run_step(name: str, step: dict, tab: dict, acted: list[str]) -> str:
 
 async def _stop_after(tab: dict) -> str:
     """Why steps should stop before the next step, or ""."""
-    if time.monotonic() - _started.get() > STEPS_SECONDS:
+    if time.monotonic() - _started.get() > steps_seconds():
         return "out of time"
     if await browser.dialog_note(tab["context"]):
         return "the page opened a dialog"
@@ -1460,6 +1912,8 @@ async def steps(steps: list[Step], tab_id: str | None = None) -> str:
     why = ""
     for i, (name, step) in enumerate(plan, 1):
         rest = ", ".join(map(str, range(i + 1, len(plan) + 1)))  # the steps after this one
+        if browser.gate:
+            browser.gate.step = i
         try:
             lines.append(f"{i}. {await _asking(_cfg.get(), _run_step, name, step, tab, acted)}")
             if rest and (why := await _stop_after(tab)):
@@ -1500,6 +1954,43 @@ async def report_limitation(goal: str, problem: str, workaround: str = "") -> st
     return f"Noted in the session report{f' ({path})' if path else ''}. Carry on, or tell the user if you're stuck."
 
 
+TOOLS["report_limitation"] = report_limitation
+
+
+async def tool_schemas() -> list[dict]:
+    """The tools the config allows, as {"name", "description", "input_schema"}, for an agent loop in this process.
+
+    Like the MCP tool list, without an MCP session; call it again at each turn, as the config may change.
+    """
+    hidden = _hidden()
+    tools = await mcp.all_tools()
+    return [
+        {"name": t.name, "description": t.description or "", "input_schema": t.input_schema}
+        for t in tools
+        if t.name not in hidden
+    ]
+
+
+async def call_tool(name: str, **kwargs):
+    """Run a tool in this process, as an MCP call would: a str, or a list with an Image. Raises ToolError.
+
+    Each call runs in a copy of the caller's context, so its per-call state doesn't leak into the caller's.
+    """
+    if name not in TOOLS:
+        raise ToolError(f"Unknown tool: {name}")
+    return await asyncio.create_task(TOOLS[name](**kwargs), context=contextvars.copy_context())
+
+
+def finish_task() -> None:
+    """End of one task (a chat turn): tell the user about its report, then start a new report for the next.
+
+    MCP processes have one task, the whole session, and do this on exit.
+    """
+    global session_report
+    _finish()
+    session_report = SessionReport(zen_version=session_report.zen_version)
+
+
 def _finish() -> None:
     """End of the session: save the report one last time and point the user at it."""
     try:
@@ -1520,7 +2011,7 @@ def _finish() -> None:
         found = f"It noted {things} in a report."
     sites = Counter(c.domain for c in session_report.calls if c.domain and not c.error)
     site = sites.most_common(1)[0][0] if sites else ""
-    dialogs.notify(f"Claude is done in Zen. {found} To send it, {report_hint()}.", site)
+    _asker.notify(_say(f"Claude is done in Zen. {found} To send it, {report_hint()}."), site)
 
 
 async def serve() -> None:

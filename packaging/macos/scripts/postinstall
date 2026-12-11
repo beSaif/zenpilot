@@ -1,0 +1,12 @@
+#!/bin/sh
+# After the per-user install, as the user: register the native host with Zen, and put the
+# "Zen with zenpilot" launcher in ~/Applications. $2 is the install location (~/Library/Application Support).
+set -u
+DEST="${2:-}/zenpilot"
+[ -x "$DEST/bin/zenpilot" ] || DEST="$HOME/Library/Application Support/zenpilot"
+"$DEST/bin/zenpilot" sidebar register || echo "zenpilot: couldn't register the sidebar helper; run \`$DEST/bin/zenpilot doctor\`"
+mkdir -p "$HOME/Applications"
+APP="$HOME/Applications/Zen with zenpilot.app"
+case "$APP" in */Applications/"Zen with zenpilot.app") rm -rf "$APP" ;; esac
+/usr/bin/ditto "$DEST/Zen with zenpilot.app" "$APP"
+exit 0

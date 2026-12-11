@@ -165,7 +165,7 @@ def fake_launch(zen_dir, monkeypatch):
     monkeypatch.setattr(zen, "port_open", lambda port: bool(calls and calls[-1][0] == "open"))
     monkeypatch.setattr(zen, "holder", lambda path: 123)
     monkeypatch.setattr(zen, "quit_zen", lambda pid, path: calls.append(("quit", pid)))
-    monkeypatch.setattr(zen, "_start", lambda cmd, name, port: calls.append(("open", name)))
+    monkeypatch.setattr(zen, "_start", lambda cmd, name, port, front=False: calls.append(("open", name)))
     return calls
 
 
@@ -225,6 +225,14 @@ def test_mac_starts_zen_behind_the_app_in_front(monkeypatch):
     monkeypatch.setattr(zen.subprocess, "run", lambda cmd, **kw: calls.append(cmd))
     zen._start([], "zenpilot", 9333)
     assert calls == [["open", "-gna", str(zen.ZEN_APP), "--args", "-P", "zenpilot", "--remote-debugging-port", "9333"]]
+
+
+def test_mac_restart_from_the_sidebar_comes_back_in_front(monkeypatch):
+    monkeypatch.setattr(zen, "MAC", True)
+    calls = []
+    monkeypatch.setattr(zen.subprocess, "run", lambda cmd, **kw: calls.append(cmd))
+    zen._start([], "zenpilot", 9333, front=True)
+    assert calls[0][:2] == ["open", "-na"]
 
 
 @pytest.mark.parametrize(
@@ -856,6 +864,7 @@ def desktop(tmp_path, monkeypatch, machine):
     (ext / "manifest.json").write_text(json.dumps({"name": "zenpilot", "version": "0.5.1"}))
     (base / "Claude Extensions Settings").mkdir()
     monkeypatch.setattr(cli, "DESKTOP_CONFIG", base / "claude_desktop_config.json")
+    monkeypatch.setattr(cli, "_extension_profiles", lambda: [])  # not the sidebar in the user's own Zen
     return base
 
 
@@ -923,7 +932,7 @@ def test_doctor_groups_its_checks(ready, capsys):
     assert cli.doctor(None) == 0
     out = capsys.readouterr().out
     heads = [line for line in out.splitlines() if line and not line.startswith(" ")]
-    assert heads == ["zenpilot", "Settings", "Zen", "Popups", "Claude"]
+    assert heads == ["zenpilot", "Settings", "Zen", "Popups", "Claude", "Sidebar"]
     assert "✗" not in out and "→" not in out
     assert "  ✓ Remote control: on port 9222. Tabs (* = active):\n      * 1  https://example.com/  Example\n" in out
     assert "  ✓ Questions: zenity on display :0" in out

@@ -1,9 +1,8 @@
 """End to end against a live Zen: MCP stdio client -> zenpilot -> BiDi -> fixture page.
 
-Needs Zen running with --remote-debugging-port 9222 (`zenpilot launch`); skipped otherwise.
-ZENPILOT_TEST_PORT picks another port, e.g. a second Zen on a test profile:
-`open -na /Applications/Zen.app --args -P zenpilot --remote-debugging-port 9333`, and
-ZENPILOT_TEST_PROFILE names that profile (default zenpilot). scripts/live-test.sh sets both.
+Needs a test Zen: ZENPILOT_TEST_PORT (never 9222) and ZENPILOT_TEST_PROFILE (a zp-test-* profile)
+name it, and the tests are skipped without them, so a plain `pytest` never drives the Zen you browse
+with. scripts/live-test.sh starts one and sets both.
 Uses its own temp config and state, so your allowlist, audit log and tab ids are untouched.
 """
 
@@ -27,8 +26,8 @@ from mcp import Client, StdioServerParameters
 
 ROOT = Path(__file__).parent.parent
 FIXTURE = ROOT / "tests" / "fixture"
-PORT = int(os.environ.get("ZENPILOT_TEST_PORT", "9222"))
-PROFILE = os.environ.get("ZENPILOT_TEST_PROFILE", "zenpilot")
+PORT = int(os.environ.get("ZENPILOT_TEST_PORT", "0"))  # conftest skips these without it
+PROFILE = os.environ.get("ZENPILOT_TEST_PROFILE", "zp-test-live")
 
 
 def _zen_running() -> bool:
@@ -38,7 +37,7 @@ def _zen_running() -> bool:
 
 pytestmark = [
     pytest.mark.integration,
-    pytest.mark.skipif(not _zen_running(), reason=f"Zen is not listening on 127.0.0.1:{PORT} (run `zenpilot launch`)"),
+    pytest.mark.skipif(not _zen_running(), reason=f"no test Zen on 127.0.0.1:{PORT} (run scripts/live-test.sh)"),
 ]
 
 
@@ -741,6 +740,17 @@ async def test_combobox_options_and_select(site, config):
         assert "details:Job Posting: Other" in await page_log(s)
 
 
+async def test_select_on_a_react_select_combobox_reads_the_choice_beside_it(site, config):
+    # react-select (Greenhouse's forms) empties its input once an option is chosen and shows the choice beside it.
+    async with zenpilot(config) as s, fixture_tab(s, f"{site}/react-select.html"):
+        page = await s.ok("read_page")
+        assert re.search(r'r\d+ combobox "Country" collapsed', page)  # "Select..." is a placeholder, not a value
+        result = await s.ok("select", ref=ref(page, "combobox", "Country"), option="switz")
+        assert result.startswith("Selected 'Switzerland'")
+        assert "country:Switzerland" in await page_log(s)
+        assert 'combobox "Country" value="Switzerland" collapsed' in await s.ok("read_page")
+
+
 async def test_type_into_a_combobox_points_to_select(site, config):
     async with zenpilot(config) as s, fixture_tab(s, f"{site}/index.html"):
         page = await s.ok("read_page")
@@ -876,7 +886,7 @@ def test_doctor_sees_the_running_zen(config):
     # Without `claude`, which would start your registered zenpilot to check it, for up to 10s.
     env["PATH"] = os.pathsep.join(d for d in env["PATH"].split(os.pathsep) if not (Path(d) / "claude").exists())
     out = subprocess.run([exe, "doctor", "--json"], capture_output=True, text=True, env=env, timeout=60).stdout
-    checks = {c["name"]: c for c in json.loads(out)}
+    checks = {c["name"]: c for c in json.loads(out) if c["section"] != "Sidebar"}  # it has a Profile too
     assert checks["Remote control"]["status"] == "ok", checks["Remote control"]
     assert checks["Remote control"]["detail"].startswith(f"on port {PORT}. Tabs (* = active):\n")
     assert checks["Profile"] == {
@@ -902,6 +912,72 @@ UNDER_BADGE_JS = """(l, t, w, h) => {
   el.onclick = (e) => log("under-badge:" + e.isTrusted);
   document.body.append(el);
 }"""
+
+
+# A stand-in for extension/float.js's panel: a marked closed shadow host whose panel is in the top
+# layer, over a button the agent wants to click.
+FLOATING_PANEL_JS = """() => {
+  const under = document.createElement("button");
+  under.textContent = "Under the panel";
+  under.style.cssText = "position: fixed; left: 500px; top: 100px; width: 200px; height: 80px";
+  under.onclick = (e) => log("under-panel:" + e.isTrusted);
+  document.body.append(under);
+  const host = document.createElement("zenpilot-float");
+  host.dataset.zenpilotUi = "";
+  host.style.cssText = "all: initial; position: fixed; top: 0; left: 0; width: 0; height: 0";
+  const panel = document.createElement("div");
+  panel.popover = "manual";
+  panel.style.cssText = "position: fixed; inset: auto; left: 450px; top: 50px; width: 320px; height: 300px; "
+    + "margin: 0; border: 0; background: red";
+  host.attachShadow({ mode: "closed" }).append(panel);
+  document.documentElement.append(host);
+  panel.showPopover();
+}"""
+PANEL_SHOWN_JS = """() => getComputedStyle(document.querySelector("zenpilot-float")).visibility === "visible"
+  && document.elementFromPoint(600, 140)?.localName === 'zenpilot-float'"""
+
+
+async def test_the_floating_panel_gets_out_of_the_agents_way(site):
+    from zenpilot.browser import Browser
+
+    b = Browser()
+    try:
+        async with b.session(PORT):
+            tab = await b.tab(await b.new_tab())
+            ctx = tab["context"]
+            await b.navigate(tab, f"{site}/index.html")
+            await b.set_viewport(tab, 900, 700)
+            await b.run(ctx, FLOATING_PANEL_JS)
+            assert await b.run(ctx, PANEL_SHOWN_JS)
+            under = ref(await b.read_page(tab, lambda url: None), "button", "Under the panel")
+
+            # A click under it reaches the page, with no cover note, and the panel comes back.
+            assert "covered" not in await b.click(under)
+            assert "under-panel:true" in (await b.get_text(tab, lambda url: None, 20_000))[1]
+            assert await b.run(ctx, PANEL_SHOWN_JS)
+
+            # Screenshots leave it out, then it comes back.
+            seen = []
+            call = b.call
+
+            async def watch(method, params=None, *args, **kw):
+                if method == "browsingContext.captureScreenshot":
+                    seen.append(await b._sandboxed(ctx, PANEL_SHOWN_JS))
+                return await call(method, params, *args, **kw)
+
+            b.call = watch
+            try:
+                await b.screenshot(tab)
+            finally:
+                del b.call
+            assert seen == [False]
+            assert await b.run(ctx, PANEL_SHOWN_JS)
+
+            await b.scroll(tab, "down", 1)
+            assert await b.run(ctx, PANEL_SHOWN_JS)
+            await b.close_tab(tab)
+    finally:
+        await b.close()
 
 
 async def test_badge_buttons_and_states(site):
@@ -1016,7 +1092,9 @@ async def test_a_call_waiting_out_a_pause_changes_no_tab(site, monkeypatch, tmp_
         first = re.search(r"t\d+", await server.new_tab(url=f"{site}/index.html")).group(0)
         second = re.search(r"t\d+", await server.new_tab(url=f"{site}/index.html")).group(0)
         await server.switch_tab(tab_id=first)
-        await server.get_text(tab_id=first)  # reading still works, and puts the badge here
+        await server.get_text(tab_id=first)  # reading works, but puts no badge up
+        assert await badge((await b.tab(first))["context"]) is None
+        await server.scroll(tab_id=first)  # an action does
         b.paused = True
         tabs = await b.tabs()
         with pytest.raises(server.ToolError, match="paused"):

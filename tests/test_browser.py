@@ -21,6 +21,7 @@ from zenpilot.browser import (
     MENU_RESULT_JS,
     NETWORK_LIMIT,
     PREPARE_JS,
+    SELECTION_JS,
     TAB_STATE_JS,
     Browser,
     BrowserError,
@@ -53,7 +54,13 @@ class FakeBrowser(Browser):
         contexts = [c for c in self.contexts if c["context"] == params.get("root", c["context"])]
         return {"contexts": contexts}
 
-    stopped = False  # the walker ran out of time before the page's end
+    async def _hide_own_ui_at(self, context, x=None, y=None, screen=False):
+        return False  # no floating panel on these pages; test_integration has one
+
+    async def _show_own_ui(self, context):
+        pass
+
+    walk_cut = False  # the walker ran out of time before the page's end
 
     async def _walk(self, context, root=None, count_to=0, max_items=600, budget=300, search=False):
         items = self.pages.get(context, [])
@@ -61,7 +68,7 @@ class FakeBrowser(Browser):
             start = next((i for i, it in enumerate(items) if it.shared_id == root["sharedId"]), len(items))
             end = next((j for j in range(start + 1, len(items)) if items[j].depth <= items[start].depth), len(items))
             items = [replace(it, depth=it.depth - items[start].depth) for it in items[start:end]]
-        return [(it, None) for it in items], len(items), [], self.stopped
+        return [(it, None) for it in items], len(items), [], self.walk_cut
 
 
 async def ids(b):
@@ -140,6 +147,58 @@ class TabsBrowser(FakeBrowser):
         assert fn == TAB_STATE_JS
         on = context == self.user
         return [f"Tab {context}", "visible" if on else "hidden", on]
+
+
+class SelectionBrowser(FakeBrowser):
+    """Tabs answer SELECTION_JS from self.states (context -> [title, visibility, text]); w2 is the focused window."""
+
+    def __init__(self, contexts, states):
+        super().__init__(contexts)
+        self.states = states
+
+    async def call(self, method, params=None, timeout=30):
+        if method == "browser.getClientWindows":
+            return {"clientWindows": [{"clientWindow": "w1"}, {"clientWindow": "w2", "active": True}]}
+        return await super().call(method, params, timeout)
+
+    async def run(self, context, fn, *args, timeout=15, sandbox=None):
+        assert fn in (SELECTION_JS, TAB_STATE_JS) and sandbox == "zenpilot"
+        if context not in self.states:
+            raise BrowserTimeout("a tab that never answers")
+        return self.states[context]
+
+
+async def test_the_selection_comes_from_a_tab_the_user_can_see():
+    tabs = [
+        ctx("a", "https://old.example/"),
+        ctx("b", "https://shop.example/returns"),
+        ctx("c", "https://slow.example/"),
+    ]
+    b = SelectionBrowser(tabs, {"a": ["Old", "hidden", "kept from last week"], "b": ["Returns", "visible", "30 days"]})
+    assert await b.selection() == {"text": "30 days", "title": "Returns", "url": "https://shop.example/returns"}
+    b.states["b"] = ["Returns", "visible", ""]
+    assert await b.selection() is None  # a covered tab's selection is old news
+    # Two windows on screen, each with a selection: the focused one's.
+    b.contexts.append({"context": "d", "url": "https://docs.example/", "clientWindow": "w2"})
+    b.states |= {"b": ["Returns", "visible", "30 days"], "d": ["Docs", "visible", "the focused one"]}
+    assert (await b.selection())["text"] == "the focused one"
+
+
+async def test_the_tabs_in_view_are_the_focused_windows_visible_ones():
+    tabs = [
+        ctx("a", "https://old.example/"),
+        ctx("b", "https://shop.example/returns"),
+        ctx("c", "https://slow.example/"),
+    ]
+    b = SelectionBrowser(tabs, {"a": ["Old", "hidden", False], "b": ["Returns", "visible", False]})
+    assert await b.in_view() == [{"id": "t2", "title": "Returns", "url": "https://shop.example/returns"}]
+    # A split view in the focused window: both of its tabs, not the other window's.
+    b.contexts += [
+        {"context": "d", "url": "https://docs.example/", "clientWindow": "w2"},
+        {"context": "e", "url": "https://mail.example/", "clientWindow": "w2"},
+    ]
+    b.states |= {"d": ["Docs", "visible", False], "e": ["", "visible", False]}
+    assert [t["url"] for t in await b.in_view()] == ["https://docs.example/", "https://mail.example/"]
 
 
 async def test_calls_without_tab_id_stay_on_the_tab_zenpilot_used():
@@ -530,7 +589,7 @@ async def test_a_walk_that_ran_out_of_time_says_so():
     b = FakeBrowser([ctx("a", "https://shop.example.com/")])
     await ids(b)
     b.pages["a"] = [Item(0, f'button "Pay {i}"', "a", f"n{i}", f'button "Pay {i}"') for i in range(3)]
-    b.stopped, b.run = True, no_near
+    b.walk_cut, b.run = True, no_near
     tab = await b.tab("t1")
     # It counted only these 3 lines before its time ran out, so there are more.
     assert (await b.read_page(tab, lambda url: None)).endswith(
@@ -540,7 +599,7 @@ async def test_a_walk_that_ran_out_of_time_says_so():
         'r4 button "Pay 1"',
         "[only the first 3 lines of the page were searched. To look further, read one section with read_page(ref=…)]",
     ]
-    b.stopped = False
+    b.walk_cut = False
     assert "searched" not in await b.read_page(tab, lambda url: None, "pay 1")
 
 
@@ -1066,6 +1125,29 @@ async def test_a_click_the_badge_moved_out_of_the_way_for_isnt_noted_as_covered(
     for name, fn in {"_target": target, "_settle": settle, "_click": click, "_changes": changes}.items():
         monkeypatch.setattr(b, name, fn)
     assert ("covered by <zenpilot-badge>" in await b.click("r1")) is noted
+
+
+@pytest.mark.parametrize(("cleared", "noted"), [(True, False), (False, True)])
+async def test_a_click_the_floating_panel_moved_out_of_the_way_for_isnt_noted_as_covered(monkeypatch, cleared, noted):
+    b = BadgeBrowser()
+    ref = Ref("t1", "a", "n1", 'button "Accept"')
+
+    async def target(key, check):
+        return ref, ("BUTTON", "", "zenpilot-float"), ""
+
+    async def settle(ref, action):
+        await action()
+        return ""
+
+    async def click(ref, button=0, double=False):
+        b._cleared, b._cleared_own = False, cleared
+
+    async def changes(ref):
+        return ""
+
+    for name, fn in {"_target": target, "_settle": settle, "_click": click, "_changes": changes}.items():
+        monkeypatch.setattr(b, name, fn)
+    assert ("covered by <zenpilot-float>" in await b.click("r1")) is noted
 
 
 def test_arg_passes_lists_as_arrays():

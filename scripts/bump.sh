@@ -15,8 +15,8 @@ was=$(echo "$old" | sed 's/\./\\./g')
 uv version --no-sync "$new" > /dev/null  # pyproject.toml and uv.lock
 # mcpb/pyproject.toml's own version only: its zenpilot>=0.4.1 floor stays (see docs/dev/releasing.md).
 sed -i.bak "s/^version = \"$was\"/version = \"$new\"/" mcpb/pyproject.toml
-sed -i.bak "s/\"version\": \"$was\"/\"version\": \"$new\"/" mcpb/manifest.json server.json
-rm mcpb/pyproject.toml.bak mcpb/manifest.json.bak server.json.bak
+sed -i.bak "s/\"version\": \"$was\"/\"version\": \"$new\"/" mcpb/manifest.json server.json extension/manifest.json
+rm mcpb/pyproject.toml.bak mcpb/manifest.json.bak server.json.bak extension/manifest.json.bak
 
 uv run pytest -q tests/test_mcpb.py
 echo "$old -> $new. Run scripts/live-test.sh, then open a PR: merging it releases $new."
