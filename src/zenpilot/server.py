@@ -505,19 +505,12 @@ HISTORY = {
     "reload": ("Reloading the page", "Reloaded the page"),
 }
 
-# What the badge says a tool is doing, then has done. {el} is the element's name, {site} the URL's site.
+# What the badge says a tool is doing, then has done (calls in READING put no badge up).
+# {el} is the element's name, {site} the URL's site.
 ACTIONS = {
     "new_tab": ("Opening {site}", "Opened {site}"),
     "navigate": ("Opening {site}", "Opened {site}"),
-    "read_page": ("Reading the page", "Read the page"),
-    "find": ("Searching the page", "Searched the page"),
-    "get_text": ("Reading the page", "Read the page"),
-    "read_console": ("Reading the console", "Read the console"),
-    "read_network_requests": ("Reading network requests", "Read network requests"),
-    "network_request": ("Reading a network request", "Read a network request"),
-    "har_export": ("Saving network requests", "Saved network requests"),
     "network_route": ("Mocking a request", "Mocked a request"),
-    "screenshot": ("Looking at the page", "Looked at the page"),
     "scroll": ("Scrolling", "Scrolled"),
     "resize_window": ("Resizing the page", "Resized the page"),
     "click": ("Clicking {el}", "Clicked {el}"),
@@ -527,7 +520,6 @@ ACTIONS = {
     "hover": ("Hovering {el}", "Hovered {el}"),
     "drag": ("Dragging {el}", "Dragged {el}"),
     "press_key": ("Pressing keys", "Pressed keys"),  # never the keys: they may be typed text
-    "wait_for": ("Waiting for the page", "Waited for the page"),
     "upload": ("Attaching files", "Attached files"),
     "handle_dialog": ("Answering a dialog", "Answered a dialog"),
     "guide": ("Showing you {el}", "Showed you {el}"),
@@ -579,9 +571,27 @@ async def _hold(context: str | None = None) -> None:
         raise Blocked(STOPPED)
 
 
+# Calls that only read the page. They leave the badge and its glow alone: those say zenpilot is acting
+# in a tab, and reading changes nothing there.
+READING = {
+    "list_tabs",
+    "read_page",
+    "find",
+    "get_text",
+    "screenshot",
+    "wait_for",
+    "read_console",
+    "read_network_requests",
+    "network_request",
+    "har_export",
+}
+
+
 async def _mark(context: str) -> None:
-    """Show the badge on the tab this call works on, saying what it's doing, once a pause is over."""
+    """Show the badge on the tab this call acts on, saying what it's doing, once a pause is over."""
     global _doing
+    if _call.get()[0] in READING:
+        return
     _marked.set(context)
     await _hold(context)
     action = _action()

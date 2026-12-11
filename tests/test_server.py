@@ -968,7 +968,16 @@ async def test_screenshot_of_a_ref_checks_its_site_and_names_it(env):
     _, note = await server.screenshot(ref="r1", tab_id="t2")  # the ref's tab wins
     assert server.browser.shot == ("t1", "r1", 1024)
     assert note.startswith("Screenshot of r1 in https://ok.com/form.") and note.endswith("Scaled down.")
-    assert server.browser.actions[-1] == "Looked at the page"
+    assert not hasattr(server.browser, "actions")  # only reading: no badge, no glow
+
+
+async def test_reading_leaves_the_badge_to_calls_that_act(env):
+    server.browser.landing = "https://ok.com/form"
+    await server.read_page()
+    await server.get_text()
+    assert not hasattr(server.browser, "actions")
+    await server.click(ref="r1")
+    assert server.browser.actions[-1] == "Clicked \u201cApply\u201d"
 
 
 async def test_screenshot_of_a_ref_on_a_blocked_site_is_refused(env):

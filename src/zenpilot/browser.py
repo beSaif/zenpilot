@@ -2573,7 +2573,9 @@ class Browser:
             w, h, dpr = await self.run(context, BOX_JS, None)
         # A lower device pixel ratio renders fewer pixels for the same CSS layout, so the page doesn't reflow.
         scale = min(1.0, max_size / (max(w, h) * dpr))
-        await self._badge(top, "hidden")
+        badged = top == self._badge_tab  # reading doesn't put the badge up, so a screenshot doesn't either
+        if badged:
+            await self._badge(top, "hidden")
         await self._hide_own_ui_at(top)
         try:
             if scale < 1:
@@ -2587,7 +2589,8 @@ class Browser:
                 except (BrowserError, BiDiError):
                     pass
             await self._show_own_ui(top)
-            await self.mark(top)
+            if badged:
+                await self._show()
         if scale < 1:
             note += f" Scaled down to {max_size} pixels on its longer side; raise max_size if details are too small."
         return base64.b64decode(r["data"]), note.strip()

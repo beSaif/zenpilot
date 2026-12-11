@@ -112,8 +112,8 @@ clicks never reach such a site with your cookies. Claude is told where the page 
 can ask you to allow it. Your own browsing, between Claude's actions or while it's paused, is
 left alone.
 
-While Claude works in a tab, an orange glow goes around the page and a zenpilot badge in the
-bottom-left corner says what it's doing. Click its text to see the last few steps. Press
+While Claude acts in a tab (clicking, typing, opening pages), an orange glow goes around the page
+and a zenpilot badge in the bottom-left corner says what it's doing. Only reading a page shows neither. Click its text to see the last few steps. Press
 **Pause** and Claude's actions wait until you press **Resume**; it can still read pages
 meanwhile. Press **Stop** and Claude stops and asks you what to do. If it tries again anyway,
 a popup asks whether to let it continue.

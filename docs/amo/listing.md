@@ -38,7 +38,7 @@ Open the zenpilot sidebar, type what you want ("fill this application from my CV
 
 - It only acts on sites you allow.
 - Before it sends a form, posts data or carries what it read to another site, it shows you what will be sent and waits for your OK.
-- An orange glow marks every page it's using.
+- An orange glow marks every page it's acting on.
 - Chats are encrypted on your computer and deleted after 7 days, or not saved at all if you choose. Keys stay in your system keychain.
 - No accounts, no zenpilot server, no telemetry. What the agent reads goes straight from your computer to the provider you picked.
 

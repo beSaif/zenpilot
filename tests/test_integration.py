@@ -1092,7 +1092,9 @@ async def test_a_call_waiting_out_a_pause_changes_no_tab(site, monkeypatch, tmp_
         first = re.search(r"t\d+", await server.new_tab(url=f"{site}/index.html")).group(0)
         second = re.search(r"t\d+", await server.new_tab(url=f"{site}/index.html")).group(0)
         await server.switch_tab(tab_id=first)
-        await server.get_text(tab_id=first)  # reading still works, and puts the badge here
+        await server.get_text(tab_id=first)  # reading works, but puts no badge up
+        assert await badge((await b.tab(first))["context"]) is None
+        await server.scroll(tab_id=first)  # an action does
         b.paused = True
         tabs = await b.tabs()
         with pytest.raises(server.ToolError, match="paused"):
