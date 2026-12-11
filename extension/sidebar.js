@@ -32,6 +32,8 @@ function setTheme(t) {
   try { localStorage.setItem(THEME_KEY, t); } catch { /* a convenience only */ }
 }
 try { setTheme(localStorage.getItem(THEME_KEY) || "auto"); } catch { /* auto */ }
+// In the floating panel (float.js) the page draws the glass behind this page, so it stays see-through.
+if (new URLSearchParams(location.search).has("float")) document.documentElement.dataset.surface = "float";
 
 function h(tag, attrs = {}, ...kids) {
   const el = document.createElement(tag);
@@ -108,7 +110,9 @@ const store = {
 };
 
 // ---------- talking to the background script ----------
-const bg = browser.runtime.connect({ name: "sidebar" });
+// In the floating panel, the token float.js got from the background for this frame.
+const FLOAT_TOKEN = new URLSearchParams(location.search).get("float");
+const bg = browser.runtime.connect({ name: FLOAT_TOKEN ? `sidebar:${FLOAT_TOKEN}` : "sidebar" });
 const pending = new Map();
 const prefix = `sb-${Math.random().toString(36).slice(2, 8)}-`;
 let reqN = 0;
@@ -1222,6 +1226,14 @@ async function renderSettings() {
     }, label)));
   box.append(h("section", {}, h("label", {}, "Appearance"), seg,
     h("span", { class: "muted small" }, "Auto matches your system's light or dark mode.")));
+  // The floating panel needs all-sites access; turning it off gives that access back.
+  const allSites = { origins: ["<all_urls>"] };
+  const floatOn = await browser.permissions.contains(allSites).catch(() => false);
+  box.append(h("section", {}, h("label", {}, "Floating panel"),
+    h("div", { class: "toggle" }, h("span", {}, "Float zenpilot over every page"),
+      sw(floatOn, (v) => (v ? browser.permissions.request(allSites) : browser.permissions.remove(allSites).then(() => true)))),
+    h("span", { class: "muted small" }, "Zen asks to let zenpilot access all sites, to draw the panel. "
+      + "Some pages, like Zen's own and addons.mozilla.org, don't allow it: the sidebar still works there.")));
   box.append(h("section", {}, h("label", {}, "Show me"),
     h("div", { class: "toggle" }, h("span", {}, "Read steps aloud"), sw(ui.speak, (v) => {
       ui.speak = v;

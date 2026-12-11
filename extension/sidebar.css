@@ -29,6 +29,7 @@ body {
   margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.45 var(--sans);
   display: flex; flex-direction: column; overflow: hidden;
 }
+:root[data-surface="float"] body { background: transparent; }
 button { font: inherit; color: inherit; cursor: pointer; }
 svg { fill: currentColor; }
 a { color: inherit; text-decoration: underline; text-decoration-color: var(--faint); text-underline-offset: 2px; }

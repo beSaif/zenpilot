@@ -2,6 +2,10 @@
 and screenshot each screen.
 
 Run from the repo: uv run python extension/dev/shoot.py OUT_DIR [--profile zp-test-ext] [--port 9413] [--dark] [--keep]
+[--float]
+
+--float shoots the floating panel instead: float.js drawn over dev/float-fixture.html, served from
+127.0.0.1 (the prototype's web_accessible_resources match), at 1280x800.
 
 Uses its own throwaway profile and port, never the browser you use, and its own ZENPILOT_CONFIG and
 ZENPILOT_STATE. The sidebar page is opened in a tab at sidebar width, because BiDi can't reach the
@@ -10,10 +14,13 @@ sidebar panel itself; that needs MOZ_REMOTE_ALLOW_SYSTEM_ACCESS=1, set here for 
 
 import asyncio
 import base64
+import functools
+import http.server
 import json
 import os
 import sys
 import tempfile
+import threading
 import uuid
 from pathlib import Path
 
@@ -25,6 +32,7 @@ args = sys.argv[1:]
 OUT = Path(args[0]) if args and not args[0].startswith("--") else Path("ext-shots")
 NAME = args[args.index("--profile") + 1] if "--profile" in args else "zp-test-ext"
 PORT = int(args[args.index("--port") + 1]) if "--port" in args else 9413
+FLOAT = "--float" in args
 THEME = "0" if "--dark" in args else "1"  # layout.css.prefers-color-scheme.content-override: 0 dark, 1 light
 if not NAME.startswith("zp-test") or PORT == 9222:
     sys.exit("use a zp-test-* profile and a test port")
@@ -84,10 +92,17 @@ async def main() -> None:
         )
         url = f"moz-extension://{UUID}/sidebar.html"
 
-        async def js(expr: str):
+        frames: list[dict] = []  # the floating panel's iframe, once it exists
+
+        async def js(expr: str, target: dict | None = None):
             res = await b.send(
                 "script.evaluate",
-                {"expression": expr, "target": {"context": ctx}, "awaitPromise": True, "resultOwnership": "none"},
+                {
+                    "expression": expr,
+                    "target": target or {"context": ctx},
+                    "awaitPromise": True,
+                    "resultOwnership": "none",
+                },
             )
             if res.get("type") == "exception":
                 raise RuntimeError(f"{expr}: {res['exceptionDetails'].get('text')}")
@@ -98,24 +113,30 @@ async def main() -> None:
             await asyncio.sleep(0.8)
             await js(JS_HELPERS)
 
-        async def until(text: str, timeout: float = 30) -> None:
+        async def until(text: str, timeout: float = 30, target: dict | None = None) -> None:
             for _ in range(int(timeout * 5)):
-                if await js(f"window.__has({json.dumps(text)})"):
+                if await js(f"window.__has({json.dumps(text)})", target):
                     return
                 await asyncio.sleep(0.2)
             seen = await js(
-                "JSON.stringify({conn: ui.conn, view: ui.view, text: document.body.innerText.slice(0, 600)})"
+                "JSON.stringify({conn: ui.conn, view: ui.view, text: document.body.innerText.slice(0, 600)})", target
             )
             raise TimeoutError(f"never saw {text!r}; page: {seen}")
 
-        async def click(text: str, scope: str | None = None) -> None:
-            await js(f"window.__click({json.dumps(text)}, {json.dumps(scope)})")
+        async def click(text: str, scope: str | None = None, target: dict | None = None) -> None:
+            await js(f"window.__click({json.dumps(text)}, {json.dumps(scope)})", target)
             await asyncio.sleep(0.35)
 
         async def shot(name: str) -> None:
-            await asyncio.sleep(0.4)
+            await asyncio.sleep(0.4)  # the onboarding clicks rely on this pause, even unshot
+            if FLOAT and not name.startswith("float-"):
+                return
             # The test window doesn't advance animations, so a fresh reply would stay at the fade-in's opacity 0.
-            await js("document.getAnimations().forEach(a => isFinite(a.effect.getTiming().iterations) && a.finish())")
+            for target in [None, *frames]:
+                await js(
+                    "document.getAnimations().forEach(a => isFinite(a.effect.getTiming().iterations) && a.finish())",
+                    target,
+                )
             data = (await b.send("browsingContext.captureScreenshot", {"context": ctx}))["data"]
             path = OUT / f"{len(shots) + 1:02d}-{name}.png"
             path.write_bytes(base64.b64decode(data))
@@ -154,6 +175,50 @@ async def main() -> None:
         await click("Start", "main")
         await until("What should zenpilot do?")
         await shot("chat-empty")
+
+        if FLOAT:
+            handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(EXT / "dev"))
+            srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+            page = f"http://127.0.0.1:{srv.server_address[1]}/float-fixture.html"
+            # The panel frame needs a token minted for this tab; the content script would ask for it itself.
+            token = await js("browser.runtime.sendMessage({type: 'float.token'})")
+            await b.send("browsingContext.navigate", {"context": ctx, "url": page, "wait": "complete"})
+            # Only now: BiDi won't resize a tab that shows a moz-extension page.
+            await b.send(
+                "browsingContext.setViewport",
+                {"context": ctx, "viewport": {"width": 1280, "height": 800}, "devicePixelRatio": 2},
+            )
+            # float.js runs in a sandbox, as the content script will run in its own world.
+            sandbox = {"context": ctx, "sandbox": "zp-float"}
+            await js(f"globalThis.__zpBase = 'moz-extension://{UUID}/'; globalThis.__zpToken = '{token}'", sandbox)
+            await js((EXT / "float.js").read_text(), sandbox)
+            await shot("float-bubble")
+            await js("__zpFloat.open()", sandbox)
+            for _ in range(50):
+                kids = (await b.send("browsingContext.getTree", {"root": ctx}))["contexts"][0].get("children") or []
+                if kids:
+                    break
+                await asyncio.sleep(0.2)
+            panel = {"context": kids[0]["context"]}
+            await asyncio.sleep(1)
+            await js(JS_HELPERS, panel)
+            frames.append(panel)
+            await until("What should zenpilot do?", target=panel)
+            await shot("float-open")
+            # The background's hello predates the fake restart above; a real restart reloads everything.
+            await js("ui.hello.remote = true", panel)
+            await click("Apply for this job", target=panel)
+            await until("Use jobs.lever.co?", target=panel)
+            await shot("float-approval")
+            await click("Allow for this chat", target=panel)
+            await until("Attach sam-rivera-cv.pdf", target=panel)
+            await js("__zpFloat.move(330, 70)", sandbox)  # over the headline and the cards
+            await shot("float-moved-running")
+            await click("Stop", "footer", target=panel)
+            srv.shutdown()
+            print(f"\n{len(shots)} screenshots in {OUT}")
+            return
 
         # The scripted task: site approval, steps, a question, a send approval, done.
         await click("Apply for this job")
@@ -308,10 +373,13 @@ async def main() -> None:
         await click("Cancel", "footer")
         print(f"\n{len(shots)} screenshots in {OUT}")
     finally:
-        try:
-            await b.send("webExtension.uninstall", {"extension": ID})
-        except Exception:
-            pass
+        # --float --keep leaves the panel up to drag around: BiDi screenshots never draw backdrop-filter,
+        # so the glass can only be judged on screen. The temporary install goes when Zen quits.
+        if not (FLOAT and "--keep" in args):
+            try:
+                await b.send("webExtension.uninstall", {"extension": ID})
+            except Exception:
+                pass
         await b.close()
         if started and "--keep" not in args and (pid := zen.holder(profile)):
             await asyncio.sleep(1)

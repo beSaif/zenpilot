@@ -29,6 +29,7 @@ def test_amo_build_leaves_out_dev_files(tmp_path):
         "background.js",
         "sidebar.html",
         "sidebar.js",
+        "float.js",
         "wire.js",
         "vendor/markdown-it.umd.min.js",
     } <= set(names)
@@ -41,8 +42,13 @@ def test_manifest_matches_the_design():
     assert gecko["id"] == "sidebar@zenpilot.codesaif.dev"
     assert gecko["strict_min_version"] == "140.0"
     assert set(gecko["data_collection_permissions"]["required"]) <= DATA_TYPES
-    assert set(m["permissions"]) == {"nativeMessaging", "storage", "identity"}
+    assert set(m["permissions"]) == {"nativeMessaging", "storage", "identity", "scripting"}
+    # All-sites access only when the user turns on the floating panel; never at install.
     assert not m.get("host_permissions") and not m.get("content_scripts")
+    assert m["optional_host_permissions"] == ["<all_urls>"]
+    # Pages may frame only the chat and its logo, and the background still wants float.js's token.
+    assert [set(w["resources"]) for w in m["web_accessible_resources"]] == [{"sidebar.html", "logo.svg"}]
+    assert not any("use_dynamic_url" in w for w in m["web_accessible_resources"])  # Firefox won't load it
     assert m["sidebar_action"]["open_at_install"] is True
     for f in m["background"]["scripts"]:
         assert (ROOT / "extension" / f).is_file()

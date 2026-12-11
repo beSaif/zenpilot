@@ -118,7 +118,11 @@ after a Stop would never see it.
 
 ## 5. Extension
 
-- Firefox MV3, permissions `nativeMessaging` and `storage`; no content scripts or host permissions.
+- Firefox MV3, permissions `nativeMessaging` and `storage`. Host access is optional (2026-12-11, reversing
+  the earlier "no content scripts or host permissions"): a floating glass panel drawn into pages needs
+  `scripting` and `<all_urls>`, asked for at runtime from the sidebar, never at install. The docked
+  sidebar stays the surface everywhere the panel can't go (about: pages, AMO, the PDF viewer).
+  Prototype: `extension/float.js`.
 - Background script owns the native port. Sidebar: streamed chat, live steps, Stop / Pause / Resume
   / Take over, approval cards, live cost, settings (provider, model, "don't save chats").
 - Useful without the helper: what it does, a screencast, install guide.

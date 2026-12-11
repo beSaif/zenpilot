@@ -174,7 +174,13 @@ function armIdleClose() {
 
 // ---------- sidebars ----------
 browser.runtime.onConnect.addListener((p) => {
-  if (p.name !== "sidebar") return;
+  if (p.name !== "sidebar" && !p.name.startsWith("sidebar:")) return;
+  const from = p.sender || {};
+  if (from.tab && from.frameId !== 0) { // framed in a page: only float.js's own frame, with its token
+    const token = p.name.slice("sidebar:".length);
+    if (!token || floatTokens.get(token) !== from.tab.id) return p.disconnect();
+    floatTokens.delete(token);
+  }
   sidebars.set(p, { focusedAt: Date.now() });
   clearTimeout(idleTimer);
   clearAttention();
@@ -213,6 +219,36 @@ async function fromSidebar(p, m) {
     }
   }
 }
+
+// ---------- floating panel ----------
+// float.js draws the panel into every page once the user grants all-sites access (Settings >
+// Appearance), and loses it again when they take the access back.
+const FLOAT_SCRIPT = { id: "zp-float", matches: ["<all_urls>"], js: ["float.js"], runAt: "document_idle" };
+const ALL_SITES = { origins: ["<all_urls>"] };
+const floatTokens = new Map(); // one-time token -> tab id, for the panel frame float.js is about to make
+
+async function syncFloat(inject) {
+  const on = await browser.permissions.contains(ALL_SITES);
+  const have = (await browser.scripting.getRegisteredContentScripts({ ids: [FLOAT_SCRIPT.id] })).length > 0;
+  if (on && !have) await browser.scripting.registerContentScripts([FLOAT_SCRIPT]);
+  if (!on && have) await browser.scripting.unregisterContentScripts({ ids: [FLOAT_SCRIPT.id] });
+  if (on && inject) { // pages already open get it now, not at their next load
+    for (const t of await browser.tabs.query({})) {
+      browser.scripting.executeScript({ target: { tabId: t.id }, files: ["float.js"] }).catch(() => {});
+    }
+  }
+}
+syncFloat(false).catch(() => {});
+browser.permissions.onAdded.addListener(() => syncFloat(true).catch(() => {}));
+browser.permissions.onRemoved.addListener(() => syncFloat(false).catch(() => {}));
+
+browser.runtime.onMessage.addListener((m, sender) => {
+  if (!m || m.type !== "float.token" || !sender.tab || sender.frameId !== 0) return undefined;
+  const token = crypto.randomUUID();
+  floatTokens.set(token, sender.tab.id);
+  if (floatTokens.size > 100) floatTokens.delete(floatTokens.keys().next().value);
+  return Promise.resolve(token);
+});
 
 // ---------- toolbar button ----------
 // The keyboard shortcut is the manifest's _execute_sidebar_action command; Firefox handles it.

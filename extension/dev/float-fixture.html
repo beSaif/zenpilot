@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Northwind Outfitters – Winter gear</title>
+<!-- A busy page for the floating panel's glass: colour, photos-ish art and dense text under it.
+     No color-scheme on purpose (most sites declare none); ?scheme=dark adds one. -->
+<script>if (new URLSearchParams(location.search).get("scheme")) document.write(`<meta name="color-scheme" content="${new URLSearchParams(location.search).get("scheme")}">`);</script>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 16px/1.55 Georgia, "Times New Roman", serif; color: #1d1d1f; background: #faf7f2; }
+  nav { display: flex; align-items: center; gap: 28px; padding: 18px 48px; font: 600 14px/1 -apple-system, system-ui, sans-serif; background: #fff; border-bottom: 1px solid #eee; }
+  nav b { font-size: 20px; letter-spacing: -.02em; margin-right: auto; }
+  nav span { color: #555; }
+  .hero { position: relative; height: 470px; overflow: hidden; color: #fff;
+    background:
+      radial-gradient(circle at 78% 22%, #ffd36b 0 7%, #ff9a3c 14%, transparent 30%),
+      radial-gradient(ellipse at 20% 110%, #0f3d3e 0 30%, transparent 55%),
+      linear-gradient(170deg, #ff7a59 0%, #c2366b 38%, #4b2a8a 70%, #142850 100%); }
+  .hero::before, .hero::after { content: ""; position: absolute; bottom: -2px; }
+  .hero::before { left: -10%; width: 80%; height: 260px; background: #1d3557; clip-path: polygon(0 100%, 30% 25%, 45% 55%, 62% 5%, 100% 100%); }
+  .hero::after { right: -5%; width: 75%; height: 200px; background: #0b1d33; clip-path: polygon(0 100%, 35% 20%, 55% 60%, 78% 10%, 100% 100%); }
+  .hero div { position: relative; z-index: 1; padding: 88px 48px; max-width: 760px; }
+  .hero h1 { font-size: 64px; line-height: 1.02; margin: 0 0 18px; letter-spacing: -.02em; }
+  .hero p { font-size: 20px; margin: 0 0 26px; opacity: .92; }
+  .hero a { display: inline-block; background: #fff; color: #c2366b; padding: 13px 24px; border-radius: 999px; font: 700 15px/1 -apple-system, system-ui, sans-serif; text-decoration: none; }
+  .grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 22px; padding: 40px 48px; }
+  .card { background: #fff; border-radius: 14px; overflow: hidden; box-shadow: 0 2px 8px rgba(0,0,0,.06); font-family: -apple-system, system-ui, sans-serif; }
+  .card i { display: block; height: 170px; }
+  .card div { padding: 14px 16px 18px; }
+  .card b { display: block; font-size: 15px; } .card span { color: #777; font-size: 14px; }
+  article { columns: 2; column-gap: 48px; padding: 8px 48px 64px; font-size: 17px; }
+  article h2 { column-span: all; font-size: 30px; margin: 0 0 12px; }
+</style>
+</head>
+<body>
+<nav><b>Northwind</b><span>Women</span><span>Men</span><span>Kids</span><span>Packs</span><span>Sale</span><span>Cart (2)</span></nav>
+<section class="hero"><div>
+  <h1>Built for the long, cold climb.</h1>
+  <p>Insulated shells, merino base layers and packs tested on the Cairngorm plateau all winter.</p>
+  <a href="#">Shop winter gear</a>
+</div></section>
+<section class="grid">
+  <div class="card"><i style="background: linear-gradient(135deg,#ffb347,#ff5e62)"></i><div><b>Ridgeline Down Parka</b><span>£289 · 4 colours</span></div></div>
+  <div class="card"><i style="background: linear-gradient(135deg,#36d1dc,#5b86e5)"></i><div><b>Cirrus Hardshell</b><span>£215 · 3 colours</span></div></div>
+  <div class="card"><i style="background: linear-gradient(135deg,#56ab2f,#a8e063)"></i><div><b>Merino 200 Crew</b><span>£68 · 6 colours</span></div></div>
+  <div class="card"><i style="background: linear-gradient(135deg,#8e2de2,#4a00e0)"></i><div><b>Corrie 38L Pack</b><span>£140 · 2 colours</span></div></div>
+</section>
+<article>
+  <h2>How we test a winter shell</h2>
+  <p>Every jacket in the range spends at least forty days on the hill before it reaches the shop. Our testers carry it through sleet on the Lairig Ghru, wear it under a pack for twelve-hour days, and leave it balled up in a wet rucksack overnight to see how the seams and the membrane recover. We measure breathability on the climb, not in the lab, because a shell that is dry in a chamber can still soak you from the inside on a steep pull.</p>
+  <p>Hoods get the most attention. A good hood turns with your head, stays out of your eyes under a helmet and cinches down without a fight when your fingers are numb. Pockets have to clear a hip belt and a harness. Zips must run with gloves on. Anything that fails these checks goes back to the factory, however good it looks on the hanger.</p>
+  <p>Returns are free for 60 days, even after a trip, because the only real test is your own. Tell us what failed and we will pass it straight to the design team, who read every note.</p>
+</article>
+</body>
+</html>

@@ -54,6 +54,12 @@ class FakeBrowser(Browser):
         contexts = [c for c in self.contexts if c["context"] == params.get("root", c["context"])]
         return {"contexts": contexts}
 
+    async def _hide_own_ui_at(self, context, x=None, y=None, screen=False):
+        return False  # no floating panel on these pages; test_integration has one
+
+    async def _show_own_ui(self, context):
+        pass
+
     walk_cut = False  # the walker ran out of time before the page's end
 
     async def _walk(self, context, root=None, count_to=0, max_items=600, budget=300, search=False):
@@ -1119,6 +1125,29 @@ async def test_a_click_the_badge_moved_out_of_the_way_for_isnt_noted_as_covered(
     for name, fn in {"_target": target, "_settle": settle, "_click": click, "_changes": changes}.items():
         monkeypatch.setattr(b, name, fn)
     assert ("covered by <zenpilot-badge>" in await b.click("r1")) is noted
+
+
+@pytest.mark.parametrize(("cleared", "noted"), [(True, False), (False, True)])
+async def test_a_click_the_floating_panel_moved_out_of_the_way_for_isnt_noted_as_covered(monkeypatch, cleared, noted):
+    b = BadgeBrowser()
+    ref = Ref("t1", "a", "n1", 'button "Accept"')
+
+    async def target(key, check):
+        return ref, ("BUTTON", "", "zenpilot-float"), ""
+
+    async def settle(ref, action):
+        await action()
+        return ""
+
+    async def click(ref, button=0, double=False):
+        b._cleared, b._cleared_own = False, cleared
+
+    async def changes(ref):
+        return ""
+
+    for name, fn in {"_target": target, "_settle": settle, "_click": click, "_changes": changes}.items():
+        monkeypatch.setattr(b, name, fn)
+    assert ("covered by <zenpilot-float>" in await b.click("r1")) is noted
 
 
 def test_arg_passes_lists_as_arrays():

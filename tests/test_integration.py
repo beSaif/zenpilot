@@ -914,6 +914,72 @@ UNDER_BADGE_JS = """(l, t, w, h) => {
 }"""
 
 
+# A stand-in for extension/float.js's panel: a marked closed shadow host whose panel is in the top
+# layer, over a button the agent wants to click.
+FLOATING_PANEL_JS = """() => {
+  const under = document.createElement("button");
+  under.textContent = "Under the panel";
+  under.style.cssText = "position: fixed; left: 500px; top: 100px; width: 200px; height: 80px";
+  under.onclick = (e) => log("under-panel:" + e.isTrusted);
+  document.body.append(under);
+  const host = document.createElement("zenpilot-float");
+  host.dataset.zenpilotUi = "";
+  host.style.cssText = "all: initial; position: fixed; top: 0; left: 0; width: 0; height: 0";
+  const panel = document.createElement("div");
+  panel.popover = "manual";
+  panel.style.cssText = "position: fixed; inset: auto; left: 450px; top: 50px; width: 320px; height: 300px; "
+    + "margin: 0; border: 0; background: red";
+  host.attachShadow({ mode: "closed" }).append(panel);
+  document.documentElement.append(host);
+  panel.showPopover();
+}"""
+PANEL_SHOWN_JS = """() => getComputedStyle(document.querySelector("zenpilot-float")).visibility === "visible"
+  && document.elementFromPoint(600, 140)?.localName === 'zenpilot-float'"""
+
+
+async def test_the_floating_panel_gets_out_of_the_agents_way(site):
+    from zenpilot.browser import Browser
+
+    b = Browser()
+    try:
+        async with b.session(PORT):
+            tab = await b.tab(await b.new_tab())
+            ctx = tab["context"]
+            await b.navigate(tab, f"{site}/index.html")
+            await b.set_viewport(tab, 900, 700)
+            await b.run(ctx, FLOATING_PANEL_JS)
+            assert await b.run(ctx, PANEL_SHOWN_JS)
+            under = ref(await b.read_page(tab, lambda url: None), "button", "Under the panel")
+
+            # A click under it reaches the page, with no cover note, and the panel comes back.
+            assert "covered" not in await b.click(under)
+            assert "under-panel:true" in (await b.get_text(tab, lambda url: None, 20_000))[1]
+            assert await b.run(ctx, PANEL_SHOWN_JS)
+
+            # Screenshots leave it out, then it comes back.
+            seen = []
+            call = b.call
+
+            async def watch(method, params=None, *args, **kw):
+                if method == "browsingContext.captureScreenshot":
+                    seen.append(await b._sandboxed(ctx, PANEL_SHOWN_JS))
+                return await call(method, params, *args, **kw)
+
+            b.call = watch
+            try:
+                await b.screenshot(tab)
+            finally:
+                del b.call
+            assert seen == [False]
+            assert await b.run(ctx, PANEL_SHOWN_JS)
+
+            await b.scroll(tab, "down", 1)
+            assert await b.run(ctx, PANEL_SHOWN_JS)
+            await b.close_tab(tab)
+    finally:
+        await b.close()
+
+
 async def test_badge_buttons_and_states(site):
     from zenpilot.browser import Browser
 

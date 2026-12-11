@@ -19,7 +19,8 @@
       }
     }
   },
-  "permissions": ["nativeMessaging", "storage", "identity"],
+  "permissions": ["nativeMessaging", "storage", "identity", "scripting"],
+  "optional_host_permissions": ["<all_urls>"],
   "optional_permissions": ["notifications"],
   "icons": { "48": "logo.svg", "96": "logo.svg" },
   "background": { "scripts": ["wire.js", "dev/fake-engine.js", "background.js"] },
@@ -30,6 +31,9 @@
       "description": "Open or close the zenpilot sidebar"
     }
   },
+  "web_accessible_resources": [
+    { "resources": ["sidebar.html", "logo.svg"], "matches": ["<all_urls>"] }
+  ],
   "sidebar_action": {
     "default_panel": "sidebar.html",
     "default_title": "zenpilot",

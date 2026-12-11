@@ -342,6 +342,33 @@ CLEAR_BADGE_JS = """(x, y, screen) => {
   return true;
 }"""
 
+# The floating panel (extension/float.js) is a closed shadow host marked data-zenpilot-ui. It is
+# hidden where an action would land, or everywhere for a screenshot, and shown again after. Hidden,
+# never exempted from the click: a page element that fakes the marker only hides itself.
+# screen: the point is on the screen, not in the viewport; no point hides all.
+OWN_UI = "zenpilot-float"
+HIDE_OWN_UI_JS = """(x, y, screen) => {
+  const hide = (el) => { el.style.setProperty("visibility", "hidden", "important"); el.dataset.zenpilotHidden = ""; };
+  if (x === null) {
+    const all = document.querySelectorAll("[data-zenpilot-ui]");
+    all.forEach(hide);
+    return all.length > 0;
+  }
+  if (screen) { x -= mozInnerScreenX; y -= mozInnerScreenY; }
+  let n = 0;
+  for (let el = document.elementFromPoint(x, y); el?.matches("[data-zenpilot-ui]") && n < 5; n++) {
+    hide(el);
+    el = document.elementFromPoint(x, y);
+  }
+  return n > 0;
+}"""
+SHOW_OWN_UI_JS = """() => {
+  for (const el of document.querySelectorAll("[data-zenpilot-hidden]")) {
+    el.style.removeProperty("visibility");
+    delete el.dataset.zenpilotHidden;
+  }
+}"""
+
 # Show me mode: guide.js points a cursor at a control, highlights it and says what to do, then tells
 # zenpilot over this channel what the user did. It runs in the sandbox, so the page can't fake it.
 GUIDE_CHANNEL = "zenpilot-guide"
@@ -949,6 +976,7 @@ class Browser:
         self._acted = 0.0  # when the last input action ended
         self._busy_input = False  # an input action is running
         self._cleared = False  # the badge was hidden for the last click, which it covered
+        self._cleared_own = False  # the floating panel was hidden for the last click or hover, which it covered
         self._input: tuple[bool, list | None, bool] = (False, None, True)  # keys?, click point, in the top frame?
         self._tasks: set[asyncio.Task] = set()  # badge renders started by events
         # Show me mode: the step the page shows now ({id, fut, context, wrong}), and what the user did
@@ -2546,6 +2574,7 @@ class Browser:
         # A lower device pixel ratio renders fewer pixels for the same CSS layout, so the page doesn't reflow.
         scale = min(1.0, max_size / (max(w, h) * dpr))
         await self._badge(top, "hidden")
+        await self._hide_own_ui_at(top)
         try:
             if scale < 1:
                 await self.call("browsingContext.setViewport", {"context": top, "devicePixelRatio": dpr * scale})
@@ -2557,6 +2586,7 @@ class Browser:
                     await self.call("browsingContext.setViewport", {"context": top, "devicePixelRatio": None})
                 except (BrowserError, BiDiError):
                     pass
+            await self._show_own_ui(top)
             await self.mark(top)
         if scale < 1:
             note += f" Scaled down to {max_size} pixels on its longer side; raise max_size if details are too small."
@@ -2706,6 +2736,7 @@ class Browser:
         press = [{"type": "pointerDown", "button": button}, {"type": "pointerUp", "button": button}]
         point = await self._click_point(ref)
         self._cleared = cleared = await self._clear_badge(ref, point)
+        self._cleared_own = own = await self._hide_own_ui(ref, point)
         try:
             await self._actions(
                 ref,
@@ -2723,6 +2754,8 @@ class Browser:
         finally:
             if cleared:
                 await self._show()
+            if own:
+                await self._show_own_ui(self.top_context(ref))
 
     async def _sandboxed(self, context: str, fn: str, *args):
         """Call a JS function in zenpilot's sandbox, where the page's scripts can't change what it sees."""
@@ -2768,6 +2801,29 @@ class Browser:
             return bool(await self._sandboxed(top, CLEAR_BADGE_JS, x, y, screen))
         except (BrowserError, BiDiError):
             return False
+
+    async def _hide_own_ui(self, ref: Ref, point: list | None = None) -> bool:
+        """Hide the floating panel where the action at point lands, or everywhere with no point.
+
+        True if anything was hidden; _show_own_ui puts it back.
+        """
+        top = self.top_context(ref)
+        if not point:
+            return await self._hide_own_ui_at(top)
+        x, y, screen = (point[0], point[1], False) if ref.context == top else (point[2], point[3], True)
+        return x is not None and y is not None and await self._hide_own_ui_at(top, x, y, screen)
+
+    async def _hide_own_ui_at(
+        self, context: str, x: float | None = None, y: float | None = None, screen: bool = False
+    ) -> bool:
+        try:
+            return bool(await self._sandboxed(context, HIDE_OWN_UI_JS, x, y, screen))
+        except (BrowserError, BiDiError):
+            return False
+
+    async def _show_own_ui(self, context: str) -> None:
+        with suppress(BrowserError, BiDiError):  # the page may have navigated away, taking the panel with it
+            await self._sandboxed(context, SHOW_OWN_UI_JS)
 
     async def _keys(self, ref: Ref, keys: list[str | tuple[str, ...]]) -> None:
         """Press keys in order; a tuple is a chord, e.g. (SHIFT, ENTER)."""
@@ -2951,7 +3007,8 @@ class Browser:
             if right and not self._tab_dialogs(self.top_context(ref)):  # a dialog blocks scripts
                 with suppress(BrowserError, BiDiError):  # the page may have navigated away
                     own_menu = await self.run(ref.context, MENU_RESULT_JS, sandbox="zenpilot")
-        if cover and not (cover == "zenpilot-badge" and self._cleared):  # the badge got out of the way
+        # The badge or the floating panel got out of the way.
+        if cover and not (cover == "zenpilot-badge" and self._cleared) and not (cover == OWN_UI and self._cleared_own):
             result += f" Note: its center was covered by <{cover}>, which received the click."
         if own_menu is False:
             result += " The page has no menu of its own there, so Zen's menu was kept closed."
@@ -2998,7 +3055,12 @@ class Browser:
             # The page uses HTML drag and drop, which Zen doesn't finish for a mouse drag.
             method = await self._drag_events(src, el, {"sharedId": dst.shared_id})
 
-        nav = await self._settle(src, act)
+        own = await self._hide_own_ui(src)  # the drag's path may cross it anywhere
+        try:
+            nav = await self._settle(src, act)
+        finally:
+            if own:
+                await self._show_own_ui(top)
         result = {
             "mouse": f"Dragged {from_key}{note} to {to_key}{to_note} with the mouse.",
             "dropped": f"Dragged {from_key}{note} to {to_key}{to_note} with HTML drag and drop events from "
@@ -3081,22 +3143,27 @@ class Browser:
     async def hover(self, key: str) -> str:
         ref, (_, _, cover), note = await self._target(key, self._prepare)
         origin = {"type": "element", "element": {"sharedId": ref.shared_id}}
-        await self._actions(
-            ref,
-            [
-                {
-                    "type": "pointer",
-                    "id": "mouse",
-                    "parameters": {"pointerType": "mouse"},
-                    "actions": [{"type": "pointerMove", "x": 0, "y": 0, "origin": origin}],
-                }
-            ],
-        )
-        await asyncio.sleep(0.3)  # menus and tooltips take a moment to open
-        result = f"Hovered {key}{note}."
-        if cover:
-            result += f" Note: its center was covered by <{cover}>, which got the pointer."
-        return result + await self._changes(ref)
+        own = await self._hide_own_ui(ref, await self._click_point(ref))
+        try:
+            await self._actions(
+                ref,
+                [
+                    {
+                        "type": "pointer",
+                        "id": "mouse",
+                        "parameters": {"pointerType": "mouse"},
+                        "actions": [{"type": "pointerMove", "x": 0, "y": 0, "origin": origin}],
+                    }
+                ],
+            )
+            await asyncio.sleep(0.3)  # menus and tooltips take a moment to open
+            result = f"Hovered {key}{note}."
+            if cover and not (cover == OWN_UI and own):
+                result += f" Note: its center was covered by <{cover}>, which got the pointer."
+            return result + await self._changes(ref)
+        finally:  # back over the pointer, the panel may close what the hover opened
+            if own:
+                await self._show_own_ui(self.top_context(ref))
 
     async def press(self, tab: dict, spec: str, changes: bool = True) -> str:
         """Press keys in the tab's focused element. Reports a navigation, or what changed on the page."""
@@ -3425,9 +3492,14 @@ class Browser:
             if key is not None:
                 scroller = await self.run(ref.context, SCROLLER_JS, {"sharedId": ref.shared_id}, dx, dy)
             done = f"Scrolled {direction}{f' in {key}{note}' if scroller else ''}"
-            nav = await self._settle(
-                ref, lambda: self._wheel(ref.context, scroller, dx * amount, dy * amount), moves=False
-            )
+            own = await self._hide_own_ui(ref)  # the wheel turns at the viewport's center, maybe over it
+            try:
+                nav = await self._settle(
+                    ref, lambda: self._wheel(ref.context, scroller, dx * amount, dy * amount), moves=False
+                )
+            finally:
+                if own:
+                    await self._show_own_ui(self.top_context(ref))
         if nav:
             return f"{done}. {nav}."
         if direction is None:
