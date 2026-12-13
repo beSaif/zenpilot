@@ -2,11 +2,13 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<!-- Inline styles only with the nonce, as on claude.ai: the panel must not rely on a <style> of its own. -->
+<meta http-equiv="Content-Security-Policy" content="style-src 'nonce-fixture'">
 <title>Northwind Outfitters – Winter gear</title>
 <!-- A busy page for the floating panel's glass: colour, photos-ish art and dense text under it.
      No color-scheme on purpose (most sites declare none); ?scheme=dark adds one. -->
 <script>if (new URLSearchParams(location.search).get("scheme")) document.write(`<meta name="color-scheme" content="${new URLSearchParams(location.search).get("scheme")}">`);</script>
-<style>
+<style nonce="fixture">
   * { box-sizing: border-box; }
   body { margin: 0; font: 16px/1.55 Georgia, "Times New Roman", serif; color: #1d1d1f; background: #faf7f2; }
   nav { display: flex; align-items: center; gap: 28px; padding: 18px 48px; font: 600 14px/1 -apple-system, system-ui, sans-serif; background: #fff; border-bottom: 1px solid #eee; }
@@ -31,6 +33,10 @@
   .card b { display: block; font-size: 15px; } .card span { color: #777; font-size: 14px; }
   article { columns: 2; column-gap: 48px; padding: 8px 48px 64px; font-size: 17px; }
   article h2 { column-span: all; font-size: 30px; margin: 0 0 12px; }
+  .card i.c1 { background: linear-gradient(135deg,#ffb347,#ff5e62); }
+  .card i.c2 { background: linear-gradient(135deg,#36d1dc,#5b86e5); }
+  .card i.c3 { background: linear-gradient(135deg,#56ab2f,#a8e063); }
+  .card i.c4 { background: linear-gradient(135deg,#8e2de2,#4a00e0); }
 </style>
 </head>
 <body>
@@ -41,10 +47,10 @@
   <a href="#">Shop winter gear</a>
 </div></section>
 <section class="grid">
-  <div class="card"><i style="background: linear-gradient(135deg,#ffb347,#ff5e62)"></i><div><b>Ridgeline Down Parka</b><span>£289 · 4 colours</span></div></div>
-  <div class="card"><i style="background: linear-gradient(135deg,#36d1dc,#5b86e5)"></i><div><b>Cirrus Hardshell</b><span>£215 · 3 colours</span></div></div>
-  <div class="card"><i style="background: linear-gradient(135deg,#56ab2f,#a8e063)"></i><div><b>Merino 200 Crew</b><span>£68 · 6 colours</span></div></div>
-  <div class="card"><i style="background: linear-gradient(135deg,#8e2de2,#4a00e0)"></i><div><b>Corrie 38L Pack</b><span>£140 · 2 colours</span></div></div>
+  <div class="card"><i class="c1"></i><div><b>Ridgeline Down Parka</b><span>£289 · 4 colours</span></div></div>
+  <div class="card"><i class="c2"></i><div><b>Cirrus Hardshell</b><span>£215 · 3 colours</span></div></div>
+  <div class="card"><i class="c3"></i><div><b>Merino 200 Crew</b><span>£68 · 6 colours</span></div></div>
+  <div class="card"><i class="c4"></i><div><b>Corrie 38L Pack</b><span>£140 · 2 colours</span></div></div>
 </section>
 <article>
   <h2>How we test a winter shell</h2>

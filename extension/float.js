@@ -13,8 +13,10 @@
   host.dataset.zenpilotUi = ""; // the engine hides marked hosts before it reads, clicks or shoots
   host.style.cssText = "all: initial; position: fixed; top: 0; left: 0; width: 0; height: 0; z-index: 2147483647;";
   const root = host.attachShadow({ mode: "closed" });
-  root.innerHTML = `
-<style>
+  // A constructed sheet, not a <style>: pages whose CSP allows no inline styles (claude.ai, Google's)
+  // drop that, and the panel falls back to the browser's plain popover box.
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync(`
   :host { all: initial; }
   /* Promoted to the top layer as a manual popover; reset the UA popover box. */
   .layer { all: unset; display: block; position: fixed; inset: 0; pointer-events: none; overflow: visible; }
@@ -69,7 +71,9 @@
     .glass::before { display: none; }
   }
   @media (prefers-reduced-motion: reduce) { .bubble { transition: none; } }
-</style>
+`);
+  root.adoptedStyleSheets = [sheet];
+  root.innerHTML = `
 <div class="layer" popover="manual">
   <div class="panel glass" role="dialog" aria-label="zenpilot" hidden>
     <div class="bar"><span class="pill"></span>
