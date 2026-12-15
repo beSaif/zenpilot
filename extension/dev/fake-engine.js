@@ -4,7 +4,7 @@
 //
 // It acts like a native port (postMessage, onMessage, onDisconnect) and scripts one realistic task:
 // a site approval, streamed text, steps, a question, a send approval, cost, then turn.end.
-// Type "busy" in a task to get the "Claude Code is using Zen" flow. A chat.send with mode "guide"
+// Type "busy" in a task to get the "Claude Code is using Zen" flow, "stuck" for the restart of a stuck Zen. A chat.send with mode "guide"
 // (Show me) plays a 4-step lesson instead; guide.replay and guide.export work on its chat.
 //
 // Playback for demo videos: set storage key "play" (a URL of a JSON file, or the object itself) and
@@ -77,7 +77,7 @@ class FakeEngine {
         if (msg.key) this.settings.provider = msg.provider;
         return ok();
       case "zen.restart":
-        return setTimeout(() => { this.remote = true; ok(); }, 1200 * this.speed);
+        return setTimeout(() => { this.remote = true; this.freed = this.stuck; ok(); }, 1200 * this.speed);
       case "feedback":
         return setTimeout(() => this.emit({ type: "ok", re, path: `~/.local/state/zenpilot/reports/flagged_${msg.chat}.md` }), 300 * this.speed);
       case "helper.update":
@@ -169,6 +169,7 @@ class FakeEngine {
       this.state();
       return this.emit({ type: "error", re, code: "held", message: "Claude Code is using Zen right now." });
     }
+    if (/\bstuck\b/i.test(msg.text) && !this.freed) return (this.stuck = true) && this.emit({ type: "error", re, code: "stuck", message: "Zen needs a restart before zenpilot can use it." });
     const chat = msg.chat || `c${Date.now().toString(36)}`;
     const title = msg.text.length > 48 ? msg.text.slice(0, 47) + "…" : msg.text;
     this.emit({ type: "chat.started", re, chat, title });

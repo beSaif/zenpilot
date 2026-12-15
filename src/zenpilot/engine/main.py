@@ -18,9 +18,10 @@ import time
 from contextlib import suppress
 
 from .. import enginesock, handover, report, server
+from ..browser import orphaned
 from ..gate import urls
 from ..safety import domain_of, load_config
-from ..zen import ZenError, launch, port_open
+from ..zen import ZenError, launch, port_open, quit_keys
 from . import config, lesson
 from .asker import Sidebar
 from .loop import Chat, Limits, run_turn
@@ -275,7 +276,8 @@ class Engine:
             if not profile:  # never guess: a guess opens some other window
                 return error("internal", "Couldn't tell which Zen profile the sidebar is in. Run `zenpilot launch`.")
             try:
-                await asyncio.to_thread(lambda: launch(profile, port, lambda q: True, front=True))
+                stuck = not server.browser.connected and await orphaned(port)
+                await asyncio.to_thread(lambda: launch(profile, port, lambda q: True, front=True, restart=stuck))
                 ok()
             except ZenError as e:
                 error("internal", str(e))
@@ -322,6 +324,13 @@ class Engine:
             with suppress(TimeoutError):
                 await asyncio.wait_for(asyncio.shield(self.task), 5)
         if self.running:
+            client.send({"type": "error", "re": ident, "code": "busy", "message": "A task is running."})
+            return
+        if not server.browser.connected and await orphaned(self.zen()[1]):  # the sidebar offers to restart Zen
+            message = f"Zen needs a restart before zenpilot can use it. Quit it ({quit_keys()}), open it and try again."
+            client.send({"type": "error", "re": ident, "code": "stuck", "message": message})
+            return
+        if self.running:  # another sidebar's message started one meanwhile
             client.send({"type": "error", "re": ident, "code": "busy", "message": "A task is running."})
             return
         chat = self.chats.get(chat_id) if chat_id else None

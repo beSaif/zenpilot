@@ -181,6 +181,13 @@ def test_launch_reopens_an_open_profile_only_when_confirmed(zen_dir, fake_launch
     assert questions[0].startswith("Restart Zen so Claude can use it?\n\nZen is open on profile \u201czenpilot\u201d")
 
 
+def test_launch_restarts_a_stuck_zen_though_its_port_is_open(fake_launch, monkeypatch):
+    monkeypatch.setattr(zen, "port_open", lambda port: ("quit", 123) not in fake_launch or len(fake_launch) > 1)
+    assert zen.launch("zenpilot", 9222, lambda q: True) is False and fake_launch == []
+    assert zen.launch("zenpilot", 9222, lambda q: True, restart=True) is True
+    assert fake_launch == [("quit", 123), ("open", "zenpilot")]
+
+
 needs_proc = pytest.mark.skipif(sys.platform != "linux", reason="needs /proc")
 
 

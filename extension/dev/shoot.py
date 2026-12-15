@@ -319,6 +319,18 @@ async def main() -> None:
         await click("Stop", "footer")
         await until("Stopped. Tell zenpilot")
 
+        # "stuck" makes it report a Zen only a restart frees: the sidebar offers it, then sends the message once.
+        await js("document.getElementById('newBtn').click()")
+        await js("""(() => { const ta = document.querySelector('textarea'); ta.value = 'Explain this stuck graph';
+                   ta.dispatchEvent(new Event('input')); document.querySelector('.send').click(); })()""")
+        await until("Your tabs and this message come back")
+        await shot("stuck-restart")
+        await until("Use jobs.lever.co?")  # after the countdown: "Restart without asking" is on since onboarding
+        assert await js("document.body.innerText.split('Explain this stuck graph').length") == 2, "sent twice"
+        await shot("stuck-restarted")
+        await click("Stop", "footer")
+        await until("Stopped. Tell zenpilot")
+
         # Show me: the composer's mode switch, a lesson with "Your turn", its actions, then a replay.
         await js("document.getElementById('newBtn').click()")
         await click("Show me", "footer")

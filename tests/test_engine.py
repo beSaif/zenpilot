@@ -48,7 +48,7 @@ def chat_settings_reset(monkeypatch):
 def tools(monkeypatch):
     """server.call_tool and tool_schemas faked; calls are recorded, answers come from tools.answers."""
     calls, answers = [], {}
-    browser = SimpleNamespace(stopped=False, sync_control=lambda: None)
+    browser = SimpleNamespace(stopped=False, connected=False, sync_control=lambda: None)
 
     async def call_tool(name, **kwargs):
         calls.append((name, kwargs))
@@ -453,12 +453,17 @@ class Sock:
                 return msg
 
 
+async def _not_orphaned(port):
+    return False
+
+
 @pytest.fixture
 async def engine(monkeypatch):
     tmp_path = Path(tempfile.mkdtemp(prefix="zp"))  # pytest's own is too long for a unix socket on macOS
     monkeypatch.setattr(enginesock, "socket_path", lambda: tmp_path / "e.sock")
     enginesock.secure_dir(enginesock.engine_dir())
     enginesock.token_path().write_text("secret")
+    monkeypatch.setattr(main, "orphaned", _not_orphaned)  # never ask the Zen on this machine
     eng = main.Engine()
     srv = await asyncio.start_unix_server(eng.serve, path=str(tmp_path / "e.sock"))
 
@@ -637,6 +642,23 @@ async def test_a_task_while_another_app_holds_zen_says_who_so_the_sidebar_offers
     err = await s.recv("error")
     assert (err["re"], err["code"], err["holder"]["kind"]) == ("8", "held", "Claude Code")
     assert err["message"].startswith("Claude Code is using Zen") and engine.running is None
+
+
+async def test_a_task_on_a_stuck_zen_offers_a_restart_which_quits_it_though_its_port_is_open(engine, monkeypatch):
+    async def stuck(port):
+        return True
+
+    launched = []
+    monkeypatch.setattr(main, "orphaned", stuck)
+    monkeypatch.setattr(main, "launch", lambda *args, **kwargs: launched.append(kwargs))
+    monkeypatch.setattr(engine, "zen", lambda: ("zp-test-p1", 9411))
+    s = await engine.connect()
+    s.send(type="chat.send", id="8", chat=None, text="Explain this page")
+    err = await s.recv("error")
+    assert (err["re"], err["code"]) == ("8", "stuck") and engine.running is None
+    s.send(type="zen.restart", id="9")
+    assert (await s.recv("ok"))["re"] == "9"
+    assert launched == [{"front": True, "restart": True}]
 
 
 async def test_the_chat_waits_out_an_idle_mcp_holder_in_the_queue(monkeypatch):

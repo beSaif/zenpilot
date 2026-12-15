@@ -43,7 +43,7 @@ against this file. Change it only together with all sides.
 | `chats.get` | `id`, `chat` | reply `chat` |
 | `chats.delete` | `id`, `chat` (id or `"*"`) | reply `ok` |
 | `helper.update` | `id` | reply `ok` or `error` |
-| `zen.restart` | `id` | restart Zen with remote control (offered before a task) |
+| `zen.restart` | `id` | restart Zen with remote control, or to free it when it's `stuck` (offered before a task) |
 | `feedback` | `id`, `chat`, `note` | "Didn't work": save a report on the chat; reply `ok` with `path` |
 | `guide.replay` | `id`, `chat`, `practice?` (bool) | show the chat's latest lesson again without a model (`practice`: the user does it from memory, hints on request); replies like `chat.send` |
 | `guide.export` | `id`, `chat` | save the latest lesson as a Markdown how-to with a screenshot per step; reply `ok` with `path` |
@@ -53,7 +53,7 @@ against this file. Change it only together with all sides.
 | type | fields |
 |---|---|
 | `ok` | `re` |
-| `error` | `re?`, `code`, `message`, `holder?` (`{kind, pid}`, with `held`) (codes: `no_engine`, `version`, `no_key`, `busy`, `held`, `provider`, `cap`, `internal`) |
+| `error` | `re?`, `code`, `message`, `holder?` (`{kind, pid}`, with `held`) (codes: `no_engine`, `version`, `no_key`, `busy`, `held`, `stuck` (Zen holds an orphaned session: offer `zen.restart`), `provider`, `cap`, `internal`) |
 | `chat.started` | `re`, `chat`, `title` |
 | `text.delta` | `chat`, `text` (append to the assistant's current message) |
 | `step` | `chat`, `step` (id), `tool`, `label` (one line, e.g. `Click "Apply"`), `status` (`running`/`done`/`failed`), `detail?`, `guide?` (for a Show me step, `{n, total, action, text, why, say}`; `running` means it waits for the user) |

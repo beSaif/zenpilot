@@ -19,7 +19,7 @@ from urllib.parse import unquote, urlsplit
 import websockets
 
 from . import handover
-from .bidi import BiDi, BiDiError
+from .bidi import BiDi, BiDiError, ready, settle
 from .gate import Gate, card
 from .safety import Blocked, allow_hint, domain_of, load_state, save_state, untrusted
 from .tree import (
@@ -36,7 +36,7 @@ from .tree import (
     text_matches,
     unwrap,
 )
-from .zen import check_listener, frontmost
+from .zen import check_listener, frontmost, in_use, quit_keys
 
 # BiDi errors that mean "this node or frame no longer exists".
 STALE_ERRORS = {"no such node", "no such element", "stale element reference", "detached shadow root", "no such frame"}
@@ -97,6 +97,10 @@ OLD_PEER = (
     "is using it, or a previous one was killed without ending its session; in that case Zen must be restarted. "
     "If it's an older zenpilot, it lets go after 2 minutes without a call: update zenpilot for Claude Code "
     "(or Claude Desktop) to hand over faster."
+)
+ORPHANED = (
+    "Zen needs a restart before zenpilot can use it: it still holds an automation session that nothing is "
+    f"connected to any more. Waiting won't help. Ask the user to quit Zen ({quit_keys()}) and retry."
 )
 # While zenpilot acts in a tab (navigate, back/forward/reload, a click, a key, a step), the navigation
 # guard holds that tab's top-level navigations until the allowlist is checked, so an action, or a
@@ -945,6 +949,15 @@ def _download_name(name: str | None, url: str = "") -> str:
     return "\u201c" + (name if len(name) <= DOWNLOAD_CHARS else name[: DOWNLOAD_CHARS - 1] + "\u2026") + "\u201d"
 
 
+async def orphaned(port: int) -> bool:
+    """Whether Zen holds a session that nobody is connected to, which only restarting Zen clears."""
+    for _ in range(3):  # a session may be starting or ending right now
+        if handover.holder(port) or await ready(port) or await asyncio.to_thread(in_use, port):
+            return False
+        await asyncio.sleep(0.2)
+    return True
+
+
 class Browser:
     def __init__(self):
         self._bidi: BiDi | None = None
@@ -1095,6 +1108,8 @@ class Browser:
                         await bidi.send("session.subscribe", {"events": [event]})
             except BaseException:
                 await bidi.close()  # don't leave an orphaned session behind
+                with suppress(OSError):
+                    handover.unclaim(port)
                 raise
             bidi.on("script.message", self._on_message)
             bidi.on("log.entryAdded", self._on_log)
@@ -1131,6 +1146,8 @@ class Browser:
                     except BiDiError as e:
                         if e.error != "session not created":
                             raise
+                        if await orphaned(port):
+                            raise BrowserError(ORPHANED) from None
                 held = handover.holder(port)
                 if (held and held["pid"] == os.getpid()) or time.monotonic() >= deadline:
                     raise BrowserError(_held_by(held) if held and held["pid"] != os.getpid() else OLD_PEER)
@@ -1213,14 +1230,15 @@ class Browser:
             with suppress(OSError):
                 handover.unclaim(self._port)
         if self._bidi:
-            if self._bidi.connected:
-                if self._badge_tab:
-                    await self._badge(self._badge_tab, "off")
-                try:
-                    await self.tabs(probe=False)  # save the tabs' latest URLs, to match them by next time
-                except (BrowserError, BiDiError):
-                    pass
-            await self._bidi.close()
+            try:
+                if self._bidi.connected:
+                    if self._badge_tab:
+                        await self._badge(self._badge_tab, "off")
+                    with suppress(BrowserError, BiDiError, ConnectionError, TimeoutError):
+                        await self.tabs(probe=False)  # save the tabs' latest URLs, to match them by next time
+            finally:
+                await self._bidi.close()
+        await settle()
         self._console.clear()  # the next session only sees messages logged from now on
         self._network.clear()
         self._pages.clear()

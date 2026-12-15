@@ -57,6 +57,17 @@ Tab ids survive a handover: `close()` saves the tabs to `tabs-{port}.json` and t
 session reads them. Console and network logs, routes and downloads don't survive. That is
 accepted, because Zen is handed over only between tasks.
 
+## Orphaned sessions
+
+Zen keeps a session whose socket closes before Zen answered `session.new` or `session.end`. Nobody can
+rejoin it, and Zen refuses every other session until it restarts. So `bidi.py` never closes a socket in
+between: a connect cancelled by a timeout, or a slow `session.end`, is finished in a background task, and
+`settle()` waits for those before the process exits.
+
+If it happens anyway (a process killed with SIGKILL), `orphaned(port)` tells: Zen isn't ready for a
+session, there is no holder record, and nothing is connected to its port. A call then fails at once,
+asking for a restart, and the sidebar offers one before the task starts (`error` code `stuck`).
+
 ## Take over
 
 `Browser.take_over(port)` writes `taken_over_by` and waits at the head of the queue. The holder

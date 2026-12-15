@@ -427,6 +427,19 @@ def _mac_browser_holding(port: int) -> int | None:
     return None
 
 
+def in_use(port: int, proc: Path = Path("/proc")) -> bool:
+    """Whether some client is connected to the Zen on port. True if that can't be told."""
+    try:
+        if MAC:
+            cmd = ["lsof", "-nP", "-a", "-u", str(os.getuid()), f"-iTCP:{port}", "-sTCP:ESTABLISHED", "-Fn"]
+            out = subprocess.run(cmd, capture_output=True, text=True, timeout=10).stdout
+            return f":{port}->" in out  # Zen's end of a connection
+        rows = [r.split() for r in (proc / "net" / "tcp").read_text().splitlines()[1:]]
+        return any(r[3] == "01" and int(r[1].rsplit(":", 1)[1], 16) == port for r in rows)  # 01: ESTABLISHED
+    except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+        return True
+
+
 def check_listener(port: int, proc: Path = Path("/proc")) -> int | None:
     """Raise ZenError unless what listens on 127.0.0.1:port is a Zen (or Firefox) run by this user.
 
@@ -518,14 +531,16 @@ def launch(
     timeout: float = 20,
     prefs: list[tuple[str, str]] | None = None,
     front: bool = False,
+    restart: bool = False,
 ) -> bool:
     """Start Zen on profile `name` with remote debugging.
 
     If the profile is already open without it, Zen is quit and reopened when
     confirm_relaunch(question) agrees. Returns False if something already listens on the port.
     front: on macOS, bring Zen to the front instead of starting it behind the app in use.
+    restart: quit and reopen it even if it listens on the port (its session is orphaned).
     """
-    if port_open(port):
+    if port_open(port) and not restart:
         return False
     path = resolve(name)
     # Before Zen reads user.js, or remote debugging weakens it.
@@ -543,6 +558,8 @@ def launch(
                 f"Ask them to quit Zen ({quit_keys()}) and retry, or to run `zenpilot launch`."
             )
         quit_zen(pid, path)
+    if restart and port_open(port):
+        raise ZenError(f"Port {port} belongs to a Zen on another profile. Quit that one ({quit_keys()}) and retry.")
     cmd = command()
     if not cmd:
         raise ZenError(not_installed())

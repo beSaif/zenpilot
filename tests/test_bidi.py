@@ -133,6 +133,44 @@ async def test_connection_loss_fails_pending_and_listeners(connect):
         await client.send("after.close")
 
 
+async def test_a_cancelled_connect_still_ends_the_session_zen_starts(monkeypatch):
+    sock = FakeSocket(lambda cmd: None)  # Zen is slow to answer session.new
+
+    async def fake_connect(url, **kwargs):
+        return sock
+
+    monkeypatch.setattr(bidi_mod.websockets, "connect", fake_connect)
+    client = BiDi("ws://127.0.0.1:9222/session")
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(client.connect(), 0.05)
+    assert not client.connected and not sock.closed  # closing now would orphan the session
+    sock.respond = lambda cmd: {"type": "success", "id": cmd["id"], "result": {}}
+    sock.push({"type": "success", "id": sock.sent[0]["id"], "result": {}})
+    await bidi_mod.settle()
+    assert [c["method"] for c in sock.sent] == ["session.new", "session.end"] and sock.closed
+
+
+async def test_the_socket_stays_open_until_zen_answers_session_end(connect):
+    client, sock = await connect()
+    sock.respond = lambda cmd: None
+    closing = asyncio.create_task(client.close())
+    await asyncio.sleep(0.05)
+    closing.cancel()  # the caller gave up waiting
+    await asyncio.sleep(0.05)
+    assert sock.sent[-1]["method"] == "session.end" and not client.connected and not sock.closed
+    sock.push({"type": "success", "id": sock.sent[-1]["id"], "result": {}})
+    await bidi_mod.settle()
+    assert sock.closed
+
+
+async def test_a_handler_that_fails_keeps_the_connection(connect, capsys):
+    client, sock = await connect()
+    client.on("log.entryAdded", lambda p: p["missing"])
+    sock.push({"type": "event", "method": "log.entryAdded", "params": {}})
+    assert await client.send("still.works") == {}
+    assert "KeyError" in capsys.readouterr().err
+
+
 async def test_close_ends_session(connect):
     client, sock = await connect()
     await client.close()

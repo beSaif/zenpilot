@@ -810,8 +810,14 @@ async function sendTask(text, retried = false, selection = null, page = null) {
   }
   ui.sendMode = ui.mode;
   const r = await request({ type: "chat.send", chat: ui.chat.id, text, ...(ui.mode === "guide" ? { mode: "guide" } : {}), ...(selection ? { selection } : {}), ...(page ? { page } : {}) });
+  const again = ui.restarted;
+  ui.restarted = false;
   if (r.type !== "error") return;
   ui.chat.running = false;
+  if (r.code === "stuck" && !again) { // only a restart frees Zen; the message is already on screen
+    startRestart(text, page, ui.chat.items.findLast((i) => i.kind === "user"));
+    return;
+  }
   if (r.code === "held" && !retried) add({ kind: "banner", holder: (ui.state && ui.state.holder && ui.state.holder.kind) || "Another app", text, selection, page, answer: undefined });
   else if (r.code === "no_key") add({ kind: "error", code: r.code, text: "Add an API key first, so zenpilot can reach the AI.", fix: ["Add a key", () => screens.provider()] });
   else add({ kind: "error", code: r.code, text: r.message });
@@ -866,6 +872,7 @@ async function resumeAfterRestart() {
     composer.send.disabled = false;
     return;
   }
+  ui.restarted = true;
   sendTask(r.text, false, null, r.page);
 }
 
@@ -999,12 +1006,13 @@ async function replay(chat, practice) {
 
 function answered(text) { return h("div", { class: "resolved" }, text); }
 
-// Zen has no remote control yet, and only turns it on at launch. The message shows as sent, and the
+// Zen has no remote control yet, and only turns it on at launch; or it's stuck on a session nobody can
+// end, which only a restart clears. The message shows as sent, and the
 // composer becomes one row: a 5-second countdown with Cancel ("Restart Zen without asking" on), or
 // Restart and Cancel. Only the number changes each second; nothing is rebuilt.
 const RESTART_SECONDS = 5;
-function startRestart(text, page = null) {
-  const item = add({ kind: "user", text, page });
+function startRestart(text, page = null, shown = null) {
+  const item = shown || add({ kind: "user", text, page });
   const auto = !!(ui.settings && ui.settings.restart_without_asking);
   ui.restart = { text, page, item, left: auto ? RESTART_SECONDS : null, timer: null, going: false };
   if (auto) {
@@ -1015,7 +1023,7 @@ function startRestart(text, page = null) {
       else if (r.label) r.label.textContent = `Restarting Zen in ${r.left}`;
     }, 1000);
   }
-  renderFooter();
+  refreshChrome();
 }
 
 async function restartNow() {
@@ -1027,6 +1035,7 @@ async function restartNow() {
   if (!(await restartZen(r.text, r.page))) { cancelRestart(); return; }
   ui.restart = null; // still here: Zen restarted without reloading this page
   ui.resending = r.text; // the message is already on screen
+  ui.restarted = true; // one restart per message: a Zen still stuck after it gets an error, not another
   sendTask(r.text, false, null, r.page);
 }
 

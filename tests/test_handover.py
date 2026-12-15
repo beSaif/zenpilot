@@ -212,6 +212,23 @@ async def test_an_older_zenpilot_without_records_gets_the_update_hint(zen, monke
     assert str(e.value) == OLD_PEER and "Update zenpilot for Claude Code" in OLD_PEER.replace("update", "Update")
 
 
+async def test_an_orphaned_session_is_told_at_once(zen, monkeypatch):
+    async def not_ready(port):
+        return False
+
+    monkeypatch.setattr(FakeBiDi, "busy", staticmethod(lambda: True))
+    monkeypatch.setattr(browser_module, "ready", not_ready)
+    monkeypatch.setattr(browser_module, "in_use", lambda port: False)
+    with pytest.raises(BrowserError, match="needs a restart"):
+        await zen().connect(9411, wait=45)
+    assert handover.waiting(9411) == []
+    monkeypatch.setattr(browser_module, "in_use", lambda port: True)  # an older zenpilot, without records
+    assert not await browser_module.orphaned(9411)
+    monkeypatch.setattr(browser_module, "in_use", lambda port: False)
+    other_holds()
+    assert not await browser_module.orphaned(9411)
+
+
 async def test_the_holder_lets_go_for_a_waiting_process_only_once_idle(zen, monkeypatch):
     monkeypatch.setattr(handover, "RELEASE_IDLE_SECONDS", 0.3)
     b = zen()
