@@ -59,6 +59,29 @@ def test_firefox_and_zen_builds_are_trusted(linux, comm):
     check_listener(PORT, proc)
 
 
+@pytest.mark.parametrize(
+    "name",
+    ["zen", "zen-bin", "firefox", "firefox-bin", ".zen-wrapped", ".zen-bin-wrapped", ".firefox-wrapped"]
+    + [".zen-bin-wrappe", ".firefox-wrappe", ".firefox-bin-wr"],  # Nix wrappers as /proc's comm cuts them
+)
+def test_is_browser_accepts_zen_firefox_and_their_nix_wrappers(name):
+    assert zen._is_browser(name + "\n")
+
+
+@pytest.mark.parametrize(
+    "name", ["zenith", "notzen", "python", ".zenith-wrapped", ".zen-wrapped-evil", ".zen-wrap", ".python-wrapped"]
+)
+def test_is_browser_refuses_other_names(name):
+    assert not zen._is_browser(name)
+
+
+def test_zen_wrapped_by_nix_is_trusted(linux):
+    proc, listen, process = linux
+    process(200, ".zen-wrapped", 42)
+    listen(42)
+    check_listener(PORT, proc)
+
+
 def test_another_program_on_the_port_is_refused(linux):
     proc, listen, process = linux
     process(200, "zen-bin", 7)  # Zen runs, but without the port
