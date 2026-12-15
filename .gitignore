@@ -6,3 +6,6 @@ dist/
 .DS_Store
 mcpb/uv.lock
 .wrangler/
+bench-chat/
+packaging/macos/out/
+node_modules/

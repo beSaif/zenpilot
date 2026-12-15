@@ -135,6 +135,22 @@ def profile_path(name: str) -> Path | None:
     return _profiles().get(name)
 
 
+def default_profile() -> str | None:
+    """The profile Zen opens without -P: the install's default, else the one marked Default=1."""
+    ini = configparser.ConfigParser(interpolation=None)
+    try:
+        ini.read([ZEN_DIR / "profiles.ini", ZEN_DIR / "installs.ini"])
+    except configparser.Error:
+        return None
+    names = {path.resolve(): name for name, path in _profiles().items()}
+    for section in ini.sections():
+        if section.startswith("Install") and (rel := ini[section].get("Default")):
+            if name := names.get((ZEN_DIR / rel).resolve()):
+                return name
+    marked = (ini[s].get("Name") for s in ini.sections() if s.startswith("Profile") and ini[s].get("Default") == "1")
+    return next(marked, None)
+
+
 def describe(name: str) -> str:
     """A hint for telling profiles apart, since most are named like 'Default (release)'."""
     path = profile_path(name)
@@ -411,6 +427,19 @@ def _mac_browser_holding(port: int) -> int | None:
     return None
 
 
+def in_use(port: int, proc: Path = Path("/proc")) -> bool:
+    """Whether some client is connected to the Zen on port. True if that can't be told."""
+    try:
+        if MAC:
+            cmd = ["lsof", "-nP", "-a", "-u", str(os.getuid()), f"-iTCP:{port}", "-sTCP:ESTABLISHED", "-Fn"]
+            out = subprocess.run(cmd, capture_output=True, text=True, timeout=10).stdout
+            return f":{port}->" in out  # Zen's end of a connection
+        rows = [r.split() for r in (proc / "net" / "tcp").read_text().splitlines()[1:]]
+        return any(r[3] == "01" and int(r[1].rsplit(":", 1)[1], 16) == port for r in rows)  # 01: ESTABLISHED
+    except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+        return True
+
+
 def check_listener(port: int, proc: Path = Path("/proc")) -> int | None:
     """Raise ZenError unless what listens on 127.0.0.1:port is a Zen (or Firefox) run by this user.
 
@@ -479,11 +508,12 @@ def quit_zen(pid: int, profile: Path, timeout: float = 30) -> None:
         time.sleep(0.25)
 
 
-def _start(cmd: list[str], name: str, port: int) -> None:
+def _start(cmd: list[str], name: str, port: int, front: bool = False) -> None:
     args = ["-P", name, "--remote-debugging-port", str(port)]
     if MAC:
-        # -g: behind the app the user is in, as Claude may start Zen mid-task.
-        subprocess.run(["open", "-gna", str(ZEN_APP), "--args", *args], check=True)
+        # -g: behind the app the user is in, as Claude may start Zen mid-task. A restart the user asked for
+        # from the sidebar comes back in front, where they were.
+        subprocess.run(["open", "-na" if front else "-gna", str(ZEN_APP), "--args", *args], check=True)
     else:  # detached, so Zen outlives the MCP server
         subprocess.Popen(
             [*cmd, *args],
@@ -500,13 +530,17 @@ def launch(
     confirm_relaunch: Callable[[str], bool] | None = None,
     timeout: float = 20,
     prefs: list[tuple[str, str]] | None = None,
+    front: bool = False,
+    restart: bool = False,
 ) -> bool:
     """Start Zen on profile `name` with remote debugging.
 
     If the profile is already open without it, Zen is quit and reopened when
     confirm_relaunch(question) agrees. Returns False if something already listens on the port.
+    front: on macOS, bring Zen to the front instead of starting it behind the app in use.
+    restart: quit and reopen it even if it listens on the port (its session is orphaned).
     """
-    if port_open(port):
+    if port_open(port) and not restart:
         return False
     path = resolve(name)
     # Before Zen reads user.js, or remote debugging weakens it.
@@ -524,10 +558,12 @@ def launch(
                 f"Ask them to quit Zen ({quit_keys()}) and retry, or to run `zenpilot launch`."
             )
         quit_zen(pid, path)
+    if restart and port_open(port):
+        raise ZenError(f"Port {port} belongs to a Zen on another profile. Quit that one ({quit_keys()}) and retry.")
     cmd = command()
     if not cmd:
         raise ZenError(not_installed())
-    _start(cmd, name, port)
+    _start(cmd, name, port, front)
     deadline = time.monotonic() + timeout
     while not port_open(port):
         if time.monotonic() > deadline:

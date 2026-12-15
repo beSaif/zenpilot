@@ -1,0 +1,418 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Q3 Sales Review · Northwind Insights</title>
+<style>
+  :root { --bg: #f4f5f7; --panel: #fff; --line: #e3e5e9; --ink: #1d2330; --muted: #6a7282; --soft: #f0f2f5;
+    --brand: #2f6f6a; --brand-soft: #e3f0ee; --focus: #3b82f6; --radius: 8px;
+    font: 13px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; color: var(--ink); }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); }
+  button, select, input { font: inherit; color: inherit; }
+  button { cursor: pointer; }
+  :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+
+  /* top bar */
+  .top { display: flex; align-items: center; gap: 14px; height: 48px; padding: 0 16px; background: #1f2a37; color: #fff; }
+  .mark { display: flex; align-items: center; gap: 9px; font-weight: 650; letter-spacing: .01em; }
+  .mark svg { width: 22px; height: 22px; }
+  .crumb { color: rgba(255,255,255,.6); }
+  .crumb b { color: #fff; font-weight: 550; }
+  .top .grow { flex: 1; }
+  .search { width: 260px; height: 30px; padding: 0 10px; border: 0; border-radius: 6px; background: rgba(255,255,255,.1); color: #fff; }
+  .search::placeholder { color: rgba(255,255,255,.55); }
+  .top .btn-dark { height: 30px; padding: 0 12px; border: 1px solid rgba(255,255,255,.25); border-radius: 6px; background: none; color: #fff; }
+  .avatar { width: 28px; height: 28px; border-radius: 50%; background: #8bb8b3; color: #14302d; display: grid; place-items: center; font-weight: 700; font-size: 11px; }
+
+  /* ribbon */
+  .ribbon { background: var(--panel); border-bottom: 1px solid var(--line); }
+  .tabs { display: flex; gap: 2px; padding: 0 12px; border-bottom: 1px solid var(--line); }
+  .tabs [role=tab] { height: 34px; padding: 0 14px; border: 0; border-bottom: 2px solid transparent; background: none; color: var(--muted); font-weight: 550; }
+  .tabs [role=tab][aria-selected=true] { color: var(--brand); border-bottom-color: var(--brand); }
+  .tabs [role=tab]:hover { color: var(--ink); }
+  .tools { display: flex; align-items: stretch; gap: 4px; min-height: 78px; padding: 8px 12px; }
+  .group { display: flex; flex-direction: column; padding: 0 10px; border-right: 1px solid var(--line); }
+  .group:last-child { border-right: 0; }
+  .group > div { display: flex; gap: 2px; flex: 1; }
+  .group > span { text-align: center; color: var(--muted); font-size: 11px; margin-top: 2px; }
+  .tool { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; min-width: 64px; padding: 4px 8px; border: 0; border-radius: 6px; background: none; font-size: 12px; }
+  .tool:hover { background: var(--soft); }
+  .tool svg { width: 22px; height: 22px; color: var(--brand); }
+
+  /* workspace */
+  .work { display: grid; grid-template-columns: 1fr 230px 230px; height: 660px; }
+  .canvas-wrap { display: flex; flex-direction: column; min-width: 0; padding: 16px; gap: 12px; }
+  .formula { display: flex; align-items: center; gap: 8px; padding: 6px 8px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); }
+  .formula[hidden] { display: none; }
+  .formula label { color: var(--muted); font-weight: 600; font-size: 12px; }
+  .formula input { flex: 1; height: 30px; padding: 0 10px; border: 1px solid var(--line); border-radius: 6px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; }
+  .formula input:focus { border-color: var(--brand); outline: none; box-shadow: 0 0 0 3px var(--brand-soft); }
+  .formula .hint { color: var(--muted); font-size: 11px; }
+  .page { flex: 1; display: grid; grid-template-columns: repeat(3, 1fr); grid-template-rows: auto 1fr; gap: 12px; padding: 16px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: 0 1px 2px rgba(16,24,40,.04); min-height: 0; }
+  .kpi { padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--radius); }
+  .kpi span { color: var(--muted); font-size: 12px; }
+  .kpi strong { display: block; font-size: 22px; font-weight: 650; margin-top: 2px; }
+  .kpi em { font-style: normal; font-size: 12px; color: #1d7a4f; }
+  .chart { grid-column: 1 / -1; display: flex; flex-direction: column; min-height: 0; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--radius); }
+  .chart h2 { margin: 0 0 8px; font-size: 13px; font-weight: 650; }
+  .chart svg { flex: 1; width: 100%; min-height: 0; }
+  .pages { display: flex; gap: 4px; }
+  .pages button { height: 28px; padding: 0 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--muted); }
+  .pages button[aria-current] { color: var(--ink); border-color: var(--brand); background: var(--brand-soft); }
+
+  /* panes */
+  .pane { border-left: 1px solid var(--line); background: var(--panel); overflow: auto; }
+  .pane h2 { position: sticky; top: 0; margin: 0; padding: 12px 14px 8px; background: var(--panel); font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
+  .pane section { padding: 4px 14px 14px; border-bottom: 1px solid var(--line); }
+  .pane section:last-child { border-bottom: 0; }
+  .field-label { display: block; margin: 8px 0 4px; font-size: 12px; font-weight: 600; }
+  .pane select { width: 100%; height: 30px; padding: 0 8px; border: 1px solid var(--line); border-radius: 6px; background: #fff; }
+  .checks { display: grid; gap: 4px; margin: 0; padding: 0; border: 0; }
+  .checks legend { padding: 0; margin: 8px 0 4px; font-size: 12px; font-weight: 600; }
+  .checks label { display: flex; align-items: center; gap: 6px; }
+  .combo { position: relative; }
+  .combo [role=combobox] { display: flex; align-items: center; justify-content: space-between; width: 100%; height: 30px; padding: 0 8px; border: 1px solid var(--line); border-radius: 6px; background: #fff; text-align: left; }
+  .combo [role=combobox] svg { width: 12px; height: 12px; color: var(--muted); }
+  .combo [role=combobox][aria-expanded=true] { border-color: var(--brand); box-shadow: 0 0 0 3px var(--brand-soft); }
+  .combo [role=listbox] { position: absolute; left: 0; right: 0; top: calc(100% + 4px); z-index: 4; margin: 0; padding: 4px; list-style: none; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: 0 8px 24px rgba(16,24,40,.14); }
+  .combo [role=listbox][hidden] { display: none; }
+  .combo [role=option] { padding: 6px 8px; border-radius: 5px; cursor: pointer; }
+  .combo [role=option]:hover { background: var(--soft); }
+  .combo [role=option][aria-selected=true] { color: var(--brand); font-weight: 600; }
+  .vis-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; margin-top: 8px; }
+  .vis-grid button { height: 34px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); display: grid; place-items: center; }
+  .vis-grid button[aria-pressed=true] { border-color: var(--brand); background: var(--brand-soft); }
+  .vis-grid svg { width: 18px; height: 18px; color: var(--brand); }
+  .tree { list-style: none; margin: 0; padding: 0; }
+  .tree > li > details > summary { padding: 5px 0; font-weight: 600; cursor: pointer; }
+  .tree ul { list-style: none; margin: 0 0 4px; padding: 0 0 0 16px; }
+  .tree ul li { display: flex; align-items: center; gap: 6px; padding: 4px 6px; border-radius: 5px; cursor: default; }
+  .tree ul li:hover { background: var(--soft); }
+  .tree ul li .sigma { width: 14px; color: var(--muted); font-size: 11px; text-align: center; }
+  .tree ul li.new { animation: flash 1.4s ease-out; }
+  @keyframes flash { from { background: #fdf1c7; } }
+
+  /* menu, toast */
+  .menu-wrap { position: relative; }
+  [role=menu] { position: absolute; right: 0; top: calc(100% + 4px); z-index: 5; min-width: 170px; padding: 4px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: 0 8px 24px rgba(16,24,40,.14); color: var(--ink); }
+  [role=menu][hidden] { display: none; }
+  [role=menuitem] { display: block; width: 100%; padding: 7px 10px; border: 0; border-radius: 5px; background: none; text-align: left; }
+  [role=menuitem]:hover, [role=menuitem]:focus { background: var(--soft); }
+  .toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); padding: 10px 16px; border-radius: 8px; background: #1f2a37; color: #fff; box-shadow: 0 8px 24px rgba(16,24,40,.25); }
+  .toast[hidden] { display: none; }
+
+  /* lower page */
+  .settings { max-width: 760px; margin: 48px auto 0; padding: 0 16px; }
+  .settings h2 { font-size: 18px; margin: 0 0 4px; }
+  .settings p { color: var(--muted); margin: 0 0 16px; }
+  .card { padding: 16px 18px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); }
+  .card + .card { margin-top: 12px; }
+  .card h3 { margin: 0 0 10px; font-size: 14px; }
+  .opt { display: flex; align-items: center; gap: 8px; padding: 6px 0; }
+  .notes { height: 520px; }
+  footer { padding: 32px 16px 48px; text-align: center; color: var(--muted); font-size: 12px; }
+</style>
+</head>
+<body>
+<header class="top">
+  <div class="mark"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="12" width="5" height="10" rx="1.5" fill="#8bb8b3"/><rect x="9.5" y="7" width="5" height="15" rx="1.5" fill="#c9e2df"/><rect x="17" y="2" width="5" height="20" rx="1.5" fill="#fff"/></svg>Northwind Insights</div>
+  <div class="crumb">Workspace / <b>Q3 Sales Review</b></div>
+  <div class="grow"></div>
+  <input class="search" type="search" placeholder="Search reports" aria-label="Search reports">
+  <div class="menu-wrap">
+    <button class="btn-dark" id="exportBtn" aria-haspopup="menu" aria-expanded="false" aria-controls="exportMenu">Export ▾</button>
+    <div role="menu" id="exportMenu" aria-label="Export" hidden>
+      <button role="menuitem" data-toast="Exported Q3 Sales Review to PDF">Export to PDF</button>
+      <button role="menuitem" data-toast="Exported 1,248 rows to CSV">Export to CSV</button>
+    </div>
+  </div>
+  <button class="btn-dark">Share</button>
+  <div class="avatar" role="img" aria-label="Signed in as Jordan Lee">JL</div>
+</header>
+
+<div class="ribbon">
+  <div class="tabs" role="tablist" aria-label="Ribbon">
+    <button role="tab" id="tab-home" aria-selected="true" aria-controls="tools">Home</button>
+    <button role="tab" id="tab-insert" aria-selected="false" aria-controls="tools">Insert</button>
+    <button role="tab" id="tab-modeling" aria-selected="false" aria-controls="tools">Modeling</button>
+    <button role="tab" id="tab-view" aria-selected="false" aria-controls="tools">View</button>
+  </div>
+  <div class="tools" id="tools" role="tabpanel" aria-labelledby="tab-home"></div>
+</div>
+
+<main class="work">
+  <div class="canvas-wrap">
+    <div class="formula" id="formulaBar" hidden>
+      <label for="formula">Formula</label>
+      <input id="formula" autocomplete="off" spellcheck="false" placeholder="Measure = SUM(Table[Column])">
+      <span class="hint">Enter to commit</span>
+    </div>
+    <div class="page" aria-label="Report page: Overview" role="region">
+      <div class="kpi"><span>Revenue</span><strong id="kpiRevenue">$4.82M</strong><em>▲ 12.4% vs Q2</em></div>
+      <div class="kpi"><span>Orders</span><strong id="kpiOrders">18,394</strong><em>▲ 6.1% vs Q2</em></div>
+      <div class="kpi"><span>Avg. order</span><strong id="kpiAvg">$262</strong><em>▲ 5.9% vs Q2</em></div>
+      <figure class="chart" style="margin:0">
+        <h2 id="chartTitle">Revenue by region</h2>
+        <svg id="chart" viewBox="0 0 640 260" role="img" aria-labelledby="chartTitle"></svg>
+      </figure>
+    </div>
+    <nav class="pages" aria-label="Report pages">
+      <button aria-current="page">Overview</button><button>Regions</button><button>Products</button><button aria-label="Add page">+</button>
+    </nav>
+  </div>
+
+  <aside class="pane" aria-label="Filters and visualizations">
+    <h2>Filters</h2>
+    <section>
+      <label class="field-label" for="regionFilter">Region</label>
+      <select id="regionFilter">
+        <option>All regions</option><option>North</option><option>South</option><option>East</option><option>West</option>
+      </select>
+      <fieldset class="checks">
+        <legend>Year</legend>
+        <label><input type="checkbox" name="year" value="2024" checked> 2024</label>
+        <label><input type="checkbox" name="year" value="2025" checked> 2025</label>
+        <label><input type="checkbox" name="year" value="2026" checked> 2026</label>
+      </fieldset>
+      <span class="field-label" id="fyLabel">Fiscal year</span>
+      <div class="combo">
+        <button type="button" id="fiscalYear" role="combobox" aria-labelledby="fyLabel" aria-haspopup="listbox"
+          aria-expanded="false" aria-controls="fyList"><span>2026</span><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5l3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.5"/></svg></button>
+        <ul role="listbox" id="fyList" aria-labelledby="fyLabel" hidden>
+          <li role="option">2022</li><li role="option">2023</li><li role="option">2024</li><li role="option">2025</li><li role="option" aria-selected="true">2026</li>
+        </ul>
+      </div>
+    </section>
+    <h2>Visualizations</h2>
+    <section>
+      <label class="field-label" for="chartType">Chart type</label>
+      <select id="chartType">
+        <option>Bar</option><option>Line</option><option>Pie</option><option>Table</option>
+      </select>
+      <div class="vis-grid" role="group" aria-label="Quick chart types">
+        <button aria-label="Bar chart" aria-pressed="true" data-type="Bar"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 17V9M8 17V4M13 17v-6M18 17V7" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg></button>
+        <button aria-label="Line chart" aria-pressed="false" data-type="Line"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2 15l5-6 4 3 7-8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+        <button aria-label="Pie chart" aria-pressed="false" data-type="Pie"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M10 10V2.5A7.5 7.5 0 0 1 17.5 10z" fill="currentColor"/></svg></button>
+        <button aria-label="Table" aria-pressed="false" data-type="Table"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 4h14v12H3zM3 8h14M3 12h14M8 4v12" fill="none" stroke="currentColor" stroke-width="1.6"/></svg></button>
+      </div>
+    </section>
+  </aside>
+
+  <aside class="pane" aria-label="Data">
+    <h2>Data</h2>
+    <section>
+      <ul class="tree" role="tree" aria-label="Tables and fields">
+        <li><details open><summary>Sales</summary>
+          <ul id="salesFields" role="group">
+            <li role="treeitem" tabindex="-1"><span class="sigma">Σ</span>Amount</li>
+            <li role="treeitem" tabindex="-1"><span class="sigma">📅</span>Date</li>
+            <li role="treeitem" tabindex="-1"><span class="sigma">A</span>Region</li>
+            <li role="treeitem" tabindex="-1"><span class="sigma">A</span>Product</li>
+          </ul></details></li>
+        <li><details open><summary>Customers</summary>
+          <ul role="group">
+            <li role="treeitem" tabindex="-1"><span class="sigma">A</span>Name</li>
+            <li role="treeitem" tabindex="-1"><span class="sigma">A</span>Segment</li>
+            <li role="treeitem" tabindex="-1"><span class="sigma">A</span>Country</li>
+          </ul></details></li>
+        <li><details><summary>Calendar</summary>
+          <ul role="group">
+            <li role="treeitem" tabindex="-1"><span class="sigma">📅</span>Year</li>
+            <li role="treeitem" tabindex="-1"><span class="sigma">📅</span>Quarter</li>
+          </ul></details></li>
+      </ul>
+    </section>
+  </aside>
+</main>
+
+<section class="settings" aria-labelledby="settingsTitle">
+  <h2 id="settingsTitle">Report settings</h2>
+  <p>How this report looks and refreshes for everyone in the workspace.</p>
+  <div class="card">
+    <h3>Canvas</h3>
+    <label class="opt"><input type="checkbox" id="gridlines"> Show gridlines</label>
+    <label class="opt"><input type="checkbox" checked> Snap visuals to grid</label>
+  </div>
+  <div class="card">
+    <h3>Refresh</h3>
+    <label class="opt"><input type="checkbox" checked> Refresh data when the report opens</label>
+    <label class="field-label" for="refreshEvery">Scheduled refresh</label>
+    <select id="refreshEvery" style="height:30px;border:1px solid var(--line);border-radius:6px;padding:0 8px"><option>Daily</option><option>Hourly</option><option>Never</option></select>
+  </div>
+  <div class="notes" aria-hidden="true"></div>
+</section>
+<footer>Northwind Insights · sample data for testing</footer>
+
+<div class="toast" id="toast" role="status" hidden></div>
+
+<script>
+const icon = (d) => `<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
+const I = {
+  data: icon('<ellipse cx="12" cy="6" rx="7" ry="3"/><path d="M5 6v12c0 1.7 3.1 3 7 3s7-1.3 7-3V6M5 12c0 1.7 3.1 3 7 3s7-1.3 7-3"/>'),
+  refresh: icon('<path d="M20 11a8 8 0 0 0-14.6-4.5L4 8M4 4v4h4M4 13a8 8 0 0 0 14.6 4.5L20 16M20 20v-4h-4"/>'),
+  publish: icon('<path d="M12 16V4M7 9l5-5 5 5M5 20h14"/>'),
+  measure: icon('<path d="M18 5H7l6 7-6 7h11"/>'),
+  column: icon('<rect x="4" y="4" width="16" height="16" rx="2"/><path d="M12 4v16M12 12h8"/>'),
+  table: icon('<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 10h18M9 10v9"/>'),
+  chart: icon('<path d="M4 20V10M10 20V4M16 20v-7M21 20H3"/>'),
+  text: icon('<path d="M5 6V4h14v2M12 4v16M9 20h6"/>'),
+  image: icon('<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 8"/>'),
+  button: icon('<rect x="3" y="7" width="18" height="10" rx="5"/><path d="M8 12h8"/>'),
+  rel: icon('<circle cx="6" cy="6" r="3"/><circle cx="18" cy="18" r="3"/><path d="M8.5 8.5l7 7"/>'),
+  theme: icon('<circle cx="12" cy="12" r="8"/><path d="M12 4v16" /><path d="M12 4a8 8 0 0 1 0 16z" fill="currentColor"/>'),
+  grid: icon('<path d="M4 4h16v16H4zM4 10h16M4 16h16M10 4v16M16 4v16"/>'),
+  pane: icon('<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/>'),
+};
+const RIBBON = {
+  Home: [["Data", [["Get data", "data"], ["Refresh", "refresh"]]], ["Calculations", [["New measure", "measure"], ["New column", "column"]]], ["Share", [["Publish", "publish"]]]],
+  Insert: [["Visuals", [["New visual", "chart"], ["Table", "table"]]], ["Elements", [["Text box", "text"], ["Image", "image"], ["Button", "button"]]]],
+  Modeling: [["Relationships", [["Manage relationships", "rel"]]], ["Calculations", [["New measure", "measure"], ["New column", "column"], ["New table", "table"]]]],
+  View: [["Themes", [["Theme", "theme"]]], ["Show", [["Gridlines", "grid"], ["Panes", "pane"]]]],
+};
+const tools = document.getElementById("tools");
+const toastEl = document.getElementById("toast");
+let toastTimer;
+function toast(msg) {
+  toastEl.textContent = msg;
+  toastEl.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => (toastEl.hidden = true), 2600);
+}
+function showTab(name) {
+  for (const t of document.querySelectorAll("[role=tab]")) t.setAttribute("aria-selected", String(t.textContent === name));
+  tools.setAttribute("aria-labelledby", "tab-" + name.toLowerCase());
+  tools.innerHTML = RIBBON[name].map(([group, items]) =>
+    `<div class="group" role="group" aria-label="${group}"><div>${items.map(([label, ic]) =>
+      `<button class="tool" type="button">${I[ic]}<span>${label}</span></button>`).join("")}</div><span aria-hidden="true">${group}</span></div>`).join("");
+}
+document.querySelector(".tabs").addEventListener("click", (e) => {
+  const t = e.target.closest("[role=tab]");
+  if (t) showTab(t.textContent);
+});
+tools.addEventListener("click", (e) => {
+  const b = e.target.closest(".tool");
+  if (!b) return;
+  const label = b.textContent.trim();
+  if (label === "New measure") {
+    document.getElementById("formulaBar").hidden = false;
+    document.getElementById("formula").focus();
+  } else if (label === "Refresh") toast("Data refreshed just now");
+  else if (label === "Publish") toast("Published to Workspace");
+  else if (label === "Gridlines") document.getElementById("gridlines").click();
+  else toast(label + " opened");
+});
+showTab("Home");
+
+// formula bar
+const formula = document.getElementById("formula");
+formula.addEventListener("keydown", (e) => {
+  if (e.key !== "Enter") return;
+  const m = formula.value.match(/^\s*([^=]+?)\s*=\s*(.+)$/);
+  if (!m) { toast("A measure looks like Name = SUM(Table[Column])"); return; }
+  const li = document.createElement("li");
+  li.setAttribute("role", "treeitem");
+  li.tabIndex = -1;
+  li.className = "new";
+  li.innerHTML = '<span class="sigma">ƒ</span>';
+  li.append(m[1]);
+  document.getElementById("salesFields").append(li);
+  formula.value = "";
+  document.getElementById("formulaBar").hidden = true;
+  toast(`Measure “${m[1]}” added to Sales`);
+});
+
+// chart
+const DATA = {North: 1.42, South: 0.96, East: 1.31, West: 1.13};
+const COLORS = ["#2f6f6a", "#5b9c95", "#93c2bb", "#c7e0dc"];
+let grid = false;
+function draw() {
+  const type = document.getElementById("chartType").value;
+  const region = document.getElementById("regionFilter").value;
+  const entries = Object.entries(DATA).filter(([r]) => region === "All regions" || r === region);
+  const svg = document.getElementById("chart");
+  const W = 640, H = 260, L = 48, B = 228, T = 16, max = 1.6;
+  const y = (v) => B - ((B - T) * v) / max;
+  let out = "";
+  const lines = [0, .4, .8, 1.2, 1.6].map((v) => `<line x1="${L}" x2="${W - 8}" y1="${y(v)}" y2="${y(v)}" stroke="${grid ? "#d6dae0" : "#eef0f3"}" ${grid ? "" : 'stroke-dasharray="0"'}/><text x="${L - 8}" y="${y(v) + 4}" text-anchor="end" font-size="11" fill="#6a7282">$${v.toFixed(1)}M</text>`).join("");
+  if (type === "Bar" || type === "Line") {
+    out += lines;
+    const step = (W - L - 8) / entries.length;
+    if (type === "Bar") entries.forEach(([r, v], i) => {
+      const x = L + i * step + step * .22, w = step * .56;
+      out += `<rect x="${x}" y="${y(v)}" width="${w}" height="${B - y(v)}" rx="4" fill="${COLORS[0]}"/><text x="${x + w / 2}" y="${B + 18}" text-anchor="middle" font-size="12" fill="#1d2330">${r}</text><text x="${x + w / 2}" y="${y(v) - 6}" text-anchor="middle" font-size="11" fill="#6a7282">$${v.toFixed(2)}M</text>`;
+    });
+    else {
+      const pts = entries.map(([, v], i) => [L + i * step + step / 2, y(v)]);
+      out += `<polyline points="${pts.join(" ")}" fill="none" stroke="${COLORS[0]}" stroke-width="3" stroke-linejoin="round"/>`;
+      entries.forEach(([r], i) => (out += `<circle cx="${pts[i][0]}" cy="${pts[i][1]}" r="5" fill="#fff" stroke="${COLORS[0]}" stroke-width="2.5"/><text x="${pts[i][0]}" y="${B + 18}" text-anchor="middle" font-size="12">${r}</text>`));
+    }
+  } else if (type === "Pie") {
+    const total = entries.reduce((a, [, v]) => a + v, 0);
+    let a0 = -Math.PI / 2;
+    entries.forEach(([r, v], i) => {
+      const a1 = a0 + (2 * Math.PI * v) / total, cx = 220, cy = 130, R = 105;
+      const big = a1 - a0 > Math.PI ? 1 : 0;
+      const p = (a) => `${cx + R * Math.cos(a)},${cy + R * Math.sin(a)}`;
+      out += entries.length === 1 ? `<circle cx="${cx}" cy="${cy}" r="${R}" fill="${COLORS[0]}"/>` : `<path d="M${cx},${cy} L${p(a0)} A${R},${R} 0 ${big} 1 ${p(a1)} Z" fill="${COLORS[i]}" stroke="#fff" stroke-width="2"/>`;
+      out += `<rect x="380" y="${60 + i * 30}" width="12" height="12" rx="3" fill="${COLORS[i]}"/><text x="400" y="${71 + i * 30}" font-size="12">${r} · $${v.toFixed(2)}M</text>`;
+      a0 = a1;
+    });
+  } else {
+    out += `<text x="16" y="28" font-size="12" font-weight="600">Region</text><text x="400" y="28" font-size="12" font-weight="600" text-anchor="end">Revenue</text><line x1="16" x2="400" y1="38" y2="38" stroke="#e3e5e9"/>`;
+    entries.forEach(([r, v], i) => (out += `<text x="16" y="${62 + i * 28}" font-size="12">${r}</text><text x="400" y="${62 + i * 28}" font-size="12" text-anchor="end">$${v.toFixed(2)}M</text><line x1="16" x2="400" y1="${72 + i * 28}" y2="${72 + i * 28}" stroke="#f0f2f5"/>`));
+  }
+  svg.innerHTML = out;
+  for (const b of document.querySelectorAll(".vis-grid button")) b.setAttribute("aria-pressed", String(b.dataset.type === type));
+}
+document.getElementById("chartType").addEventListener("change", draw);
+document.getElementById("regionFilter").addEventListener("change", draw);
+document.querySelector(".vis-grid").addEventListener("click", (e) => {
+  const b = e.target.closest("button");
+  if (!b) return;
+  document.getElementById("chartType").value = b.dataset.type;
+  draw();
+});
+document.getElementById("gridlines").addEventListener("change", (e) => { grid = e.target.checked; draw(); });
+draw();
+
+// fiscal year dropdown (not a native select)
+const fy = document.getElementById("fiscalYear"), fyList = document.getElementById("fyList");
+const fyOpen = (open) => { fyList.hidden = !open; fy.setAttribute("aria-expanded", String(open)); };
+fy.addEventListener("click", () => fyOpen(fyList.hidden));
+fyList.addEventListener("click", (e) => {
+  const o = e.target.closest("[role=option]");
+  if (!o) return;
+  for (const x of fyList.children) x.setAttribute("aria-selected", String(x === o));
+  fy.querySelector("span").textContent = o.textContent;
+  fyOpen(false);
+  toast("Showing fiscal year " + o.textContent);
+});
+document.addEventListener("click", (e) => { if (!e.target.closest(".combo")) fyOpen(false); });
+
+// export menu
+const exportBtn = document.getElementById("exportBtn"), menu = document.getElementById("exportMenu");
+exportBtn.addEventListener("click", () => {
+  menu.hidden = !menu.hidden;
+  exportBtn.setAttribute("aria-expanded", String(!menu.hidden));
+});
+menu.addEventListener("click", (e) => {
+  const item = e.target.closest("[role=menuitem]");
+  if (!item) return;
+  menu.hidden = true;
+  exportBtn.setAttribute("aria-expanded", "false");
+  toast(item.dataset.toast);
+});
+document.addEventListener("click", (e) => {
+  if (!menu.hidden && !e.target.closest(".menu-wrap")) { menu.hidden = true; exportBtn.setAttribute("aria-expanded", "false"); }
+});
+
+// Cmd/Ctrl+S saves, as real apps do, instead of the browser's Save Page.
+document.addEventListener("keydown", (e) => {
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") { e.preventDefault(); toast("Report saved"); }
+});
+</script>
+</body>
+</html>

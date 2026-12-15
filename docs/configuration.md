@@ -20,6 +20,16 @@ allow_request_mocking = false            # true: Claude may make a page's reques
 dangerously_allow_all_sites = false      # skips the allowlist. Please don't.
 ```
 
+The sidebar chat works in the Zen window it's open in: the same profile, on the port above when
+that's the profile Claude Code and Claude Desktop use, else on 9223. A `[chat]` table at the end of
+the file points it at another profile and port instead; zenpilot's own tests use this:
+
+```toml
+[chat]
+profile = "zp-test-work"
+port = 9224
+```
+
 On/off settings take `true` or `false`, without quotes. `"true"` or `1` won't work.
 `zenpilot doctor` points out settings it doesn't know, which are often typos.
 

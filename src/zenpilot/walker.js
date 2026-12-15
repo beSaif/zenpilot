@@ -183,6 +183,25 @@
     return role(el) + (n ? " " + q(n) : "");
   };
 
+  // What a combobox input shows beside it once chosen, while its own value is empty (react-select, as on
+  // Greenhouse): the text of the field around it, up to 3 levels and while it holds no other control,
+  // leaving out a placeholder. browser.py's BESIDE_JS is the same.
+  const beside = (el) => {
+    let field = null;
+    for (let p = el.parentElement, i = 0; p && i < 3; p = p.parentElement, i++) {
+      if (p.querySelectorAll("input:not([type=hidden]), select, textarea, button, [role=combobox]").length > 1) break;
+      field = p;
+    }
+    const hint = el.getRootNode().getElementById?.(el.getAttribute("aria-describedby") || "");
+    const parts = [], walker = field && document.createTreeWalker(field, NodeFilter.SHOW_TEXT);
+    for (let t; walker && (t = walker.nextNode()); ) {
+      const p = t.parentElement;
+      if (!p.closest('[class*="placeholder" i]') && !hint?.contains(t) && p.checkVisibility()) parts.push(t.data);
+    }
+    const text = parts.join(" ").replace(/\s+/g, " ").trim();
+    return text.length <= 100 ? text : "";
+  };
+
   const describe = (el, standIn) => {
     const r = role(el);
     let line = r;
@@ -196,6 +215,9 @@
     } else if ((el.isContentEditable || (r === "combobox" && !("value" in el))) && el.innerText.trim() &&
         n !== clip(el.innerText, 80)) {
       line += " value=" + q(clip(el.innerText, 60));
+    } else if (r === "combobox" && el.tagName === "INPUT") {
+      const shown = beside(el);
+      if (shown && shown !== n) line += " value=" + q(clip(shown, 60));
     }
     const ariaChecked = el.getAttribute("aria-checked");
     if (el.indeterminate || ariaChecked === "mixed") line += " mixed";
