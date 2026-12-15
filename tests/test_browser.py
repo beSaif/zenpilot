@@ -1048,6 +1048,28 @@ async def test_needs_you_is_a_no_op_without_a_badge_or_connection(monkeypatch):
     assert b.shown == []
 
 
+async def test_reading_takes_down_the_badge_an_earlier_action_left():
+    b = BadgeBrowser()
+    await b.unmark()
+    assert b.shown == []  # none to take down
+    await b.mark("c1", "Clicked")
+    await b.unmark()
+    assert b.shown[-1][1] == "on"  # a read between two actions: no blinking
+    b._marked_at -= browser_module.WAITING_SECONDS
+    b._busy = 2  # another call is acting
+    await b.unmark()
+    assert b.badge_tab == "c1"
+    b._busy, b.paused = 1, True  # Paused keeps its Resume button
+    await b.unmark()
+    assert b.badge_tab == "c1"
+    b.paused = False
+    await b.unmark()
+    assert b.shown[-1] == ("c1", "off", None) and b.badge_tab is None
+    await b.mark("c1", "Clicked")
+    await b.unmark(done=True)  # the chat's turn ended
+    assert b.shown[-1][1] == "off" and b.badge_tab is None
+
+
 async def test_the_badge_says_claude_is_idle_between_calls():
     b = BadgeBrowser()
     await b.mark("c1", "Read the page")

@@ -18,7 +18,7 @@ import socket
 import subprocess
 import threading
 import time
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 
 import pytest
@@ -1067,6 +1067,41 @@ async def test_badge_buttons_and_states(site):
         await b.set_viewport(tab, None, None)
         await b.close_tab(tab)
     finally:
+        await b.close()
+
+
+async def test_the_glow_goes_once_claude_stops_acting(site, monkeypatch, tmp_path):
+    """A read long after the last action used to find that action's badge and glow still on the page."""
+    from zenpilot import browser, safety, server
+    from zenpilot.safety import Config
+
+    cfg = Config(["localhost"], False, False, PORT, tmp_path / "audit.jsonl", auto_launch=False, prompts=False)
+    cfg.report_dir = tmp_path / "reports"
+    monkeypatch.setattr(safety, "STATE_DIR", tmp_path / "state")
+    monkeypatch.setattr(server, "load_config", lambda: cfg)
+    monkeypatch.setattr(browser, "WAITING_SECONDS", 1)
+    b = browser.Browser()
+    monkeypatch.setattr(server, "browser", b)
+    tab_id = None
+
+    async def state():
+        ctx = (await b.tab(tab_id))["context"]
+        return await b._sandboxed(ctx, "() => globalThis.zenpilotBadge?.state ?? null")
+
+    try:
+        tab_id = re.search(r"t\d+", await server.new_tab(url=f"{site}/index.html")).group(0)
+        await server.get_text(tab_id=tab_id)
+        assert await state() == "on"  # a read right after an action: it doesn't blink
+        await asyncio.sleep(1.5)
+        assert await state() == "waiting"  # Idle, without the glow
+        await server.get_text(tab_id=tab_id)
+        assert await state() is None
+        await server.scroll(tab_id=tab_id)
+        assert await state() == "on"
+    finally:
+        if tab_id:
+            with suppress(Exception):
+                await server.close_tab(tab_id=tab_id)
         await b.close()
 
 

@@ -111,7 +111,7 @@ _NO_OPENER_INFO = object()  # contextCreated without originalOpener: an older Ze
 # can't be told to go: the session has ended by then. Without it, the badge just vanished, and
 # the user, left with no Pause button, thought zenpilot was gone.
 RELEASED_SECONDS = 10
-WAITING_SECONDS = 8  # with no tool call for this long, the badge says Claude is idle
+WAITING_SECONDS = 8  # with no tool call for this long, the badge says Claude is idle, without the glow
 STEPS = 5  # recent actions the badge lists when its text is clicked
 READ_RETRIES = 3  # extra read_page attempts, 0.5s apart, while the page is near-empty
 UNCHANGED = "\nThe page outline didn't change (yet)."
@@ -216,13 +216,14 @@ BADGE_JS = """(state, send, text, steps, linger) => {
       /* Solid, between a dark and a light line, so it shows on white, dark and orange pages alike. */
       .ring { box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .55), inset 0 0 0 4px rgb(var(--accent)),
           inset 0 0 0 5px rgba(255, 255, 255, .8); }
-      [data-state=waiting] ~ .glow, [data-state=paused] ~ .glow { animation: none; opacity: .4; }
+      [data-state=paused] ~ .glow { animation: none; opacity: .4; }
       [data-state=needs], [data-state=needs] ~ * { --accent: 245, 165, 36; --word: #fcd34d; }
       [data-state=needs] { box-shadow: 0 0 0 2px rgb(var(--accent)), 0 4px 16px rgba(0, 0, 0, .35); }
       [data-state=paused], [data-state=pausing], [data-state=stopping] { --word: #e4e4e7; }
       [data-state=stopped], [data-state=released] { --word: #d4d4d8; }
       [data-state=stopped] svg, [data-state=released] svg { filter: grayscale(1); opacity: .7; }
-      [data-state=stopped] ~ .glow, [data-state=stopped] ~ .ring,
+      [data-state=waiting] ~ .glow, [data-state=waiting] ~ .ring,
+        [data-state=stopped] ~ .glow, [data-state=stopped] ~ .ring,
         [data-state=released] ~ .glow, [data-state=released] ~ .ring { display: none; }
       [data-state=released] { padding-right: 12px; animation: leave .3s ease-in var(--linger) forwards; }
       @keyframes breathe { 50% { opacity: .7; } }
@@ -970,6 +971,7 @@ class Browser:
         self._new_step = False  # the next action words start a step, rather than finish the current one
         self._needs: str | None = None  # the badge asks the user to answer an OS popup
         self._waiting = False  # no tool call for WAITING_SECONDS
+        self._marked_at = 0.0  # when the badge was last put on a tab, by a call that acts
         self._dismissed = False  # the user hid the Stopped badge
         self._settling = False  # the badge says Stopping or Pausing until the call ends
         self._holding = 0  # calls waiting for Resume, which aren't steps being done
@@ -1636,8 +1638,20 @@ class Browser:
             self._new_step = False
         if self._badge_tab not in (None, context):
             await self._badge(self._badge_tab, "off")
-        self._badge_tab = context
+        self._badge_tab, self._marked_at = context, time.monotonic()
         await self._badge(context, *self._look())
+
+    async def unmark(self, done: bool = False) -> None:
+        """Take the badge off when Claude only reads, or is done: it stands for acting in the tab.
+
+        Reads between two actions leave it, or it would blink. So does anything it has to tell the user.
+        """
+        if not (self._badge_tab and self.connected) or self._look()[0] not in ("on", "waiting"):
+            return
+        if not done and (self._busy > 1 or time.monotonic() - self._marked_at < WAITING_SECONDS):
+            return
+        context, self._badge_tab = self._badge_tab, None
+        await self._badge(context, "off")
 
     async def show_needs(self, text: str | None) -> None:
         """Ask the user, on the badge, to answer an OS popup; None goes back to the state before."""

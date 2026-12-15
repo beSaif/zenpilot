@@ -89,6 +89,9 @@ class FakeBrowser:
         self.marked = self.badge_tab = context
         self.actions = [*getattr(self, "actions", []), action]
 
+    async def unmark(self, done=False):
+        self.unmarked = getattr(self, "unmarked", 0) + 1
+
     async def show_needs(self, text):
         self.needs = [*getattr(self, "needs", []), text]
 
@@ -976,8 +979,10 @@ async def test_reading_leaves_the_badge_to_calls_that_act(env):
     await server.read_page()
     await server.get_text()
     assert not hasattr(server.browser, "actions")
+    assert server.browser.unmarked == 2  # what an earlier action left goes
     await server.click(ref="r1")
     assert server.browser.actions[-1] == "Clicked \u201cApply\u201d"
+    assert server.browser.unmarked == 2
 
 
 async def test_screenshot_of_a_ref_on_a_blocked_site_is_refused(env):

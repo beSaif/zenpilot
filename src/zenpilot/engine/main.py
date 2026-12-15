@@ -485,6 +485,8 @@ async def finish_task() -> None:
         await server.browser.gate_tabs()
     with suppress(Exception):
         await server.browser.guide_off()  # a step the task left on the page
+    with suppress(Exception):
+        await server.browser.unmark(done=True)
     server.finish_task()
     server.browser.end_take_over()
 

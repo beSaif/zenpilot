@@ -571,8 +571,8 @@ async def _hold(context: str | None = None) -> None:
         raise Blocked(STOPPED)
 
 
-# Calls that only read the page. They leave the badge and its glow alone: those say zenpilot is acting
-# in a tab, and reading changes nothing there.
+# Calls that only read the page. They don't put up the badge and its glow, and take down what an earlier
+# action left: those say zenpilot is acting in a tab, and reading changes nothing there.
 READING = {
     "list_tabs",
     "read_page",
@@ -779,6 +779,8 @@ def tool(mutates: bool = False, redact: tuple[str, ...] = ()):
                     async with _launching:
                         await anyio.to_thread.run_sync(_start_zen, cfg)
                 async with browser.session(cfg.port):
+                    if fn.__name__ in READING:
+                        await browser.unmark()  # left from an earlier action
                     if _scope is not None:
                         await _widen_scope()
                         _narrow(cfg)

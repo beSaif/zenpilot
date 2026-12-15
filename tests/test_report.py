@@ -67,6 +67,9 @@ class FakeBrowser:
     async def gate_tabs(self):
         pass
 
+    async def unmark(self):
+        pass
+
     def last_url(self):
         return ""
 
