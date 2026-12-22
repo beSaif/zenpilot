@@ -1,6 +1,7 @@
 """Finding, preparing and launching Zen profiles (macOS and Linux)."""
 
 import configparser
+import fcntl
 import os
 import plistlib
 import re
@@ -8,6 +9,7 @@ import shlex
 import shutil
 import signal
 import socket
+import struct
 import subprocess
 import sys
 import time
@@ -442,17 +444,23 @@ def check_listener(port: int, proc: Path = Path("/proc")) -> int | None:
         ) from None
 
 
+def _lock_owner(lock: Path) -> int | None:
+    """Pid of the process holding a Linux file lock, as seen from here even if it runs in a sandbox."""
+    flock = "hhqqi0q"  # struct flock: type, whence, start, length, pid
+    query = struct.pack(flock, fcntl.F_WRLCK, os.SEEK_SET, 0, 0, 0)
+    try:
+        with lock.open("rb") as f:
+            kind, _, _, _, pid = struct.unpack(flock, fcntl.fcntl(f, fcntl.F_GETLK, query))
+    except OSError:
+        return None
+    return None if kind == fcntl.F_UNLCK else pid
+
+
 def holder(profile: Path) -> int | None:
     """Pid of the Zen that has the profile open, if any."""
-    if not MAC:
-        # Firefox leaves a symlink "lock" -> "127.0.0.1:+<pid>" in the profile while it runs.
-        try:
-            target = os.readlink(profile / "lock")
-        except OSError:
-            return None
-        found = re.search(r":\+(\d+)$", target)
-        return int(found[1]) if found and Path(f"/proc/{found[1]}").exists() else None
     lock = profile / ".parentlock"
+    if not MAC:
+        return _lock_owner(lock)
     if not lock.exists():
         return None
     out = subprocess.run(["lsof", "-t", str(lock)], capture_output=True, text=True).stdout.split()

@@ -3,8 +3,10 @@
 import argparse
 import json
 import os
+import signal
 import subprocess
 import sys
+from contextlib import contextmanager
 
 import pytest
 
@@ -184,15 +186,54 @@ def test_launch_reopens_an_open_profile_only_when_confirmed(zen_dir, fake_launch
 needs_proc = pytest.mark.skipif(sys.platform != "linux", reason="needs /proc")
 
 
+HOLD_LOCK = """
+import fcntl, sys
+lock = open(sys.argv[1], "w")
+fcntl.lockf(lock, fcntl.LOCK_EX)
+print("locked", flush=True)
+sys.stdin.read()
+"""
+
+
+@contextmanager
+def fake_zen(lock):
+    """A process named like Flatpak's Zen that holds the profile's lock."""
+    cmd = ["/app/zen/zen", "-c", HOLD_LOCK, str(lock)]
+    env = {**os.environ, "PYTHONHOME": sys.base_prefix}
+    pipes = {"stdin": subprocess.PIPE, "stdout": subprocess.PIPE, "text": True}
+    with subprocess.Popen(cmd, executable=sys.executable, env=env, **pipes) as browser:
+        try:
+            assert browser.stdout.readline() == "locked\n"
+            yield browser
+        finally:
+            browser.kill()
+
+
 @needs_proc
-def test_holder_reads_the_linux_lock_symlink(tmp_path, monkeypatch):
+def test_holder_is_the_process_locking_the_profile(tmp_path, monkeypatch):
     monkeypatch.setattr(zen, "MAC", False)
     assert zen.holder(tmp_path) is None
-    (tmp_path / "lock").symlink_to(f"127.0.0.1:+{os.getpid()}")
-    assert zen.holder(tmp_path) == os.getpid()
-    (tmp_path / "lock").unlink()
-    (tmp_path / "lock").symlink_to("127.0.0.1:+4194303")  # a stale lock left by a crash
+    lock = tmp_path / ".parentlock"
+    with fake_zen(lock) as browser:
+        assert zen.holder(tmp_path) == browser.pid
+    assert lock.exists() and zen.holder(tmp_path) is None
+
+
+@needs_proc
+def test_holder_ignores_a_stale_symlink_naming_a_live_pid(tmp_path, monkeypatch):
+    monkeypatch.setattr(zen, "MAC", False)
+    (tmp_path / ".parentlock").touch()
+    (tmp_path / "lock").symlink_to(f"127.0.1.1:+{os.getpid()}")  # a Flatpak pid can match any process here
     assert zen.holder(tmp_path) is None
+
+
+@needs_proc
+def test_quit_zen_stops_the_process_locking_the_profile(tmp_path, monkeypatch):
+    monkeypatch.setattr(zen, "MAC", False)
+    with fake_zen(tmp_path / ".parentlock") as browser:
+        zen.quit_zen(zen.holder(tmp_path), tmp_path, timeout=5)
+        assert zen.holder(tmp_path) is None
+        assert browser.wait(timeout=5) == -signal.SIGTERM
 
 
 @needs_proc
