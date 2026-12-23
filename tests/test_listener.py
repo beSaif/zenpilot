@@ -33,10 +33,11 @@ def linux(tmp_path, monkeypatch):
         )
         (proc / "net" / table).write_text("\n".join(rows) + "\n")
 
-    def process(pid, comm, *inodes):
+    def process(pid, comm, *inodes, args=()):
         fd = proc / str(pid) / "fd"
         fd.mkdir(parents=True)
         (proc / str(pid) / "comm").write_text(comm + "\n")
+        (proc / str(pid) / "cmdline").write_text("\0".join([comm, *args, ""]))
         for n, inode in enumerate(inodes):
             (fd / str(n)).write_text(f"socket:[{inode}]")
 
@@ -87,6 +88,87 @@ def test_another_users_process_on_the_port_is_refused(linux):
 def test_a_socket_whose_owner_cant_be_seen_is_refused(linux):
     proc, listen, process = linux
     listen(42)  # no process of ours has it
+    with pytest.raises(ZenError, match="isn't Zen"):
+        check_listener(PORT, proc)
+
+
+@pytest.fixture
+def hide_files(monkeypatch):
+    """Refuse to read the open files of some processes, as the kernel does when zenpilot runs in a sandbox."""
+    readlink = zen.os.readlink
+
+    def hide(*pids):
+        def refuse(path):
+            if path.parent.parent.name in map(str, pids):
+                raise PermissionError(13, "Permission denied")
+            return readlink(path)
+
+        monkeypatch.setattr(zen.os, "readlink", refuse)
+
+    return hide
+
+
+@pytest.mark.parametrize("args", [("--remote-debugging-port", "9222"), ("--remote-debugging-port=9222",)])
+def test_zen_with_hidden_files_is_trusted_if_started_for_the_port(linux, hide_files, args):
+    proc, listen, process = linux
+    process(200, "zen", 42, args=("-P", "work", *args))
+    listen(42)
+    hide_files(200)
+    check_listener(PORT, proc)
+
+
+@pytest.mark.parametrize(
+    "comm, args",
+    [
+        ("zen", ()),
+        ("zen", ("--remote-debugging-port", "9223")),
+        ("zen", ("--remote-debugging-port", "92220")),
+        ("python3", ("--remote-debugging-port", "9222")),
+    ],
+)
+def test_other_processes_with_hidden_files_are_refused(linux, hide_files, comm, args):
+    proc, listen, process = linux
+    process(200, comm, 42, args=args)
+    listen(42)
+    hide_files(200)
+    with pytest.raises(ZenError, match="isn't Zen"):
+        check_listener(PORT, proc)
+
+
+def test_zen_with_hidden_files_is_refused_if_another_program_has_the_port(linux, hide_files):
+    proc, listen, process = linux
+    process(200, "zen", 7, args=("--remote-debugging-port", "9222"))
+    process(300, "python3", 42)
+    listen(42)
+    hide_files(200)
+    with pytest.raises(ZenError, match="isn't Zen"):
+        check_listener(PORT, proc)
+
+
+def test_a_file_closed_during_the_check_doesnt_hide_who_has_the_port(linux, hide_files, monkeypatch):
+    proc, listen, process = linux
+    process(200, "zen", 7, args=("--remote-debugging-port", "9222"))
+    process(300, "python3", 8, 42)
+    listen(42)
+    hide_files(200)
+    closed, still_open = (proc / "300" / "fd" / name for name in ("0", "1"))
+    readlink, iterdir = zen.os.readlink, zen.Path.iterdir
+
+    def closing(path):
+        if path == closed:
+            raise FileNotFoundError(2, "No such file or directory")
+        return readlink(path)
+
+    monkeypatch.setattr(zen.os, "readlink", closing)
+    monkeypatch.setattr(zen.Path, "iterdir", lambda p: iter([closed, still_open]) if p == closed.parent else iterdir(p))
+    with pytest.raises(ZenError, match="isn't Zen"):
+        check_listener(PORT, proc)
+
+
+def test_zen_with_readable_files_must_have_the_port(linux):
+    proc, listen, process = linux
+    process(200, "zen", 7, args=("--remote-debugging-port", "9222"))
+    listen(42)
     with pytest.raises(ZenError, match="isn't Zen"):
         check_listener(PORT, proc)
 
