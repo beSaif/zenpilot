@@ -384,20 +384,52 @@ def _linux_listeners(port: int, proc: Path) -> dict[int, int]:
     return found
 
 
-def _linux_browser_holding(inodes: set[int], proc: Path) -> int | None:
-    """Pid of a Zen or Firefox of this user with one of the sockets open."""
+def _has_socket(process: Path, sockets: set[str]) -> bool | None:
+    """Whether a process has one of the sockets open. None if a sandbox around zenpilot hides its files."""
+    try:
+        for fd in (process / "fd").iterdir():
+            try:
+                if os.readlink(fd) in sockets:
+                    return True
+            except FileNotFoundError:  # closed since it was listed
+                continue
+    except PermissionError:
+        return None
+    return False
+
+
+def _asked_for_port(process: Path, port: int) -> bool:
+    """Whether a process was started with remote debugging on port."""
+    args = (process / "cmdline").read_text(errors="replace").split("\0")
+    flag = "--remote-debugging-port"
+    return f"{flag}={port}" in args or (flag, str(port)) in zip(args, args[1:], strict=False)
+
+
+def _linux_browser_holding(inodes: set[int], port: int, proc: Path) -> int | None:
+    """Pid of a Zen or Firefox of this user with one of the sockets open.
+
+    If its open files are hidden, a browser started for this port counts, unless another program visibly has it.
+    """
     sockets = {f"socket:[{i}]" for i in inodes}
+    likely = None
+    other_has_it = False
     for p in proc.iterdir():
         if not p.name.isdigit():
             continue
         try:
-            if p.stat().st_uid != os.getuid() or not _is_browser((p / "comm").read_text()):
+            if p.stat().st_uid != os.getuid():
                 continue
-            if any(os.readlink(fd) in sockets for fd in (p / "fd").iterdir()):
+            browser = _is_browser((p / "comm").read_text())
+            has_socket = _has_socket(p, sockets)
+            if has_socket and browser:
                 return int(p.name)
+            if has_socket:
+                other_has_it = True
+            elif has_socket is None and browser and _asked_for_port(p, port):
+                likely = int(p.name)
         except OSError:  # gone, or not ours to look into
             continue
-    return None
+    return None if other_has_it else likely
 
 
 def _mac_browser_holding(port: int) -> int | None:
@@ -433,7 +465,7 @@ def check_listener(port: int, proc: Path = Path("/proc")) -> int | None:
             listeners = _linux_listeners(port, proc)
             if any(uid != os.getuid() for uid in listeners.values()):
                 raise ZenError(f"Port {port} is held by another user's process. {hint}")
-            if not listeners or _linux_browser_holding(set(listeners), proc) is None:
+            if not listeners or _linux_browser_holding(set(listeners), port, proc) is None:
                 raise ZenError(f"Port {port} is held by a process that isn't Zen. {hint}")
         # Other systems: zenpilot doesn't run Zen there, so there's nothing to check against.
         return None
