@@ -25,10 +25,21 @@ async def test_bundle_matches_package():
     assert bundle["dependencies"] == ["zenpilot>=0.4.1"]
     server = json.loads((ROOT / "server.json").read_text())
     assert server["version"] == server["packages"][0]["version"] == version
-    plugin = json.loads((ROOT / "plugin/.claude-plugin/plugin.json").read_text())
-    assert plugin["version"] == version
     # Every registered tool, also those the config hides from the client's list.
     assert [t["name"] for t in manifest["tools"]] == [t.name for t in await mcp.all_tools()]
+
+
+def test_plugin_runs_the_zenpilot_it_locks():
+    """The directory takes only pinned code, and Claude Code updates a plugin when its version changes."""
+    plugin = json.loads((ROOT / "plugin/.claude-plugin/plugin.json").read_text())
+    project = tomllib.loads((ROOT / "plugin/pyproject.toml").read_text())["project"]
+    lock = tomllib.loads((ROOT / "plugin/uv.lock").read_text())
+    locked = next(p["version"] for p in lock["package"] if p["name"] == "zenpilot")
+    assert plugin["version"] == project["version"] == locked
+    assert project["dependencies"] == [f"zenpilot=={locked}"]
+    server = plugin["mcpServers"]["zenpilot"]
+    assert server["command"] == "uv" and "--frozen" in server["args"]
+    assert "network" not in plugin  # the directory refuses it from organizations that aren't Verified
 
 
 def test_desktop_settings_reach_the_server():

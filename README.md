@@ -62,8 +62,9 @@ Or, with uv installed, add it as a plugin from inside Claude Code:
 The first time Claude uses it, popups ask which profile and sites it may use. Use the plugin or
 `zenpilot setup`, not both, or Claude Code gets two zenpilots.
 
-However you install it, zenpilot updates itself to the newest release each time Claude starts it. To stay
-on one version with uv, install it pinned: `uv tool install zenpilot==0.10.0`.
+Installed with uv or as the Claude Desktop extension, zenpilot updates itself to the newest release
+each time Claude starts it. To stay on one version with uv, install it pinned: `uv tool install zenpilot==0.10.0`.
+The plugin runs the version it was released with, and Claude Code updates it with the plugin.
 
 zenpilot only talks to Zen's remote control once it has checked that the port is held by your
 own Zen (or Firefox): a program that grabbed the port first would otherwise receive every page
