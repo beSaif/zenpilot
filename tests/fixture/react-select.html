@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>React-select fixture</title>
+<style>
+  body { font: 14px sans-serif; margin: 2em; }
+  .control { display: flex; border: 1px solid #ccc; border-radius: 4px; width: 320px; min-height: 36px; cursor: default; }
+  .value { display: grid; flex: 1; padding: 2px 8px; align-items: center; }
+  .value > * { grid-area: 1 / 1 / 2 / 3; }
+  .placeholder { color: #888; }
+  .input-container { grid-area: 1 / 1 / 2 / 3; display: inline-grid; }
+  .input-container input { font: inherit; border: 0; outline: 0; background: 0; padding: 0; margin: 0; width: 100%; grid-area: 1 / 2; }
+  .indicators { display: flex; align-items: center; padding: 0 8px; color: #888; }
+  .menu { position: absolute; width: 320px; background: #fff; border: 1px solid #ccc; margin-top: 2px; }
+  .option { padding: 8px 12px; }
+  .option.focused { background: #deebff; }
+</style>
+</head>
+<body>
+<h1>Apply</h1>
+<form id="f" onsubmit="event.preventDefault()">
+  <label id="country-label" for="country">Country</label>
+  <div class="container" id="country-select"></div>
+  <input type="hidden" name="country" id="country-value">
+  <p><button type="submit">Submit</button></p>
+</form>
+<pre id="log"></pre>
+<script>
+// The parts of react-select v5's markup and behaviour that matter here (Greenhouse job forms use it):
+// the menu opens on mousedown on the control, typing filters it, an option commits on click, and once
+// chosen the input's own value is empty again: the choice shows in a sibling div, and a hidden input has it.
+const OPTIONS = ["Canada", "Germany", "India", "Switzerland", "United Kingdom", "United States"];
+const root = document.getElementById("country-select");
+const id = "react-select-3";
+let open = false, chosen = null, typed = "", focused = 0;
+
+root.innerHTML = `
+  <div class="control">
+    <div class="value">
+      <div class="placeholder" id="${id}-placeholder">Select...</div>
+      <div class="input-container"><input id="country" role="combobox" aria-autocomplete="list"
+        aria-expanded="false" aria-haspopup="true" aria-labelledby="country-label" aria-required="true"
+        aria-describedby="${id}-placeholder" autocomplete="off" autocapitalize="none" spellcheck="false" tabindex="0"
+        type="text" value=""></div>
+    </div>
+    <div class="indicators"><svg width="20" height="20" aria-hidden="true"><path d="M5 8l5 5 5-5"/></svg></div>
+  </div>`;
+const control = root.querySelector(".control"), input = root.querySelector("input");
+const value = root.querySelector(".value");
+
+const shown = () => OPTIONS.filter((o) => o.toLowerCase().includes(typed.toLowerCase()));
+
+function render() {
+  root.querySelector(".menu")?.remove();
+  value.querySelector(".single-value")?.remove();
+  const placeholder = value.querySelector(".placeholder");
+  placeholder.hidden = !!(chosen || typed);
+  if (chosen && !typed) {
+    const div = document.createElement("div");
+    div.className = "single-value";
+    div.textContent = chosen;
+    value.insertBefore(div, value.firstChild);
+  }
+  input.setAttribute("aria-expanded", String(open));
+  if (chosen) input.removeAttribute("aria-describedby");
+  if (!open) {
+    input.removeAttribute("aria-controls");
+    return;
+  }
+  input.setAttribute("aria-controls", `${id}-listbox`);
+  const menu = document.createElement("div");
+  menu.className = "menu";
+  const list = document.createElement("div");
+  list.setAttribute("role", "listbox");
+  list.id = `${id}-listbox`;
+  shown().forEach((name, i) => {
+    const o = document.createElement("div");
+    o.className = "option" + (i === focused ? " focused" : "");
+    o.id = `${id}-option-${i}`;
+    o.setAttribute("role", "option");
+    o.setAttribute("aria-selected", String(name === chosen));
+    o.textContent = name;
+    o.addEventListener("mousedown", (e) => e.preventDefault());  // keeps focus in the input
+    o.addEventListener("mousemove", () => { if (focused !== i) { focused = i; render(); } });
+    o.addEventListener("click", () => pick(name));
+    list.append(o);
+  });
+  menu.append(list);
+  root.append(menu);
+}
+
+function pick(name) {
+  chosen = name; typed = ""; open = false;
+  input.value = "";
+  document.getElementById("country-value").value = name;
+  document.getElementById("log").textContent += `country:${name}\n`;
+  render();
+}
+
+control.addEventListener("mousedown", (e) => {
+  if (e.button !== 0) return;
+  if (e.target !== input) e.preventDefault();
+  input.focus();
+  open = !open || e.target === input;
+  focused = 0;
+  render();
+});
+input.addEventListener("input", () => { typed = input.value; open = true; focused = 0; render(); });
+input.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && open) { e.preventDefault(); const s = shown(); if (s[focused]) pick(s[focused]); }
+  else if (e.key === "ArrowDown") { open = true; focused = Math.min(focused + 1, shown().length - 1); render(); }
+  else if (e.key === "Escape") { open = false; render(); }
+});
+input.addEventListener("blur", () => { open = false; typed = ""; input.value = ""; render(); });
+render();
+</script>
+</body>
+</html>

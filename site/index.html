@@ -108,6 +108,7 @@
   .badge { text-align: center; margin-bottom: 32px; }
   .badge img { width: 400px; max-width: 100%; height: auto; border-radius: 14px; box-shadow: 0 8px 24px -12px rgba(31, 29, 26, .35); }
   .badge p { color: var(--muted); margin: 12px auto 0; max-width: 520px; }
+  .intro { text-align: center; color: var(--muted); max-width: 540px; margin: -24px auto 32px; }
   .note { text-align: center; color: var(--muted); font-size: 14px; max-width: 640px; margin: 24px auto 0; }
 
   .faq details { max-width: 720px; margin: 0 auto; border-bottom: 1px solid var(--line); }
@@ -153,6 +154,7 @@
     <nav aria-label="Main">
       <a href="#how" class="hide-sm">How it works</a>
       <a href="#control" class="hide-sm">Safety</a>
+      <a href="#sidebar" class="hide-sm">Sidebar</a>
       <a href="#faq" class="hide-sm">FAQ</a>
       <a href="https://github.com/beSaif/zenpilot" class="btn ghost sm">GitHub</a>
       <a href="#install" class="btn primary sm">Install</a>
@@ -223,7 +225,7 @@
     <h2>You stay in control</h2>
     <div class="badge">
       <img src="badge.png" width="540" height="88" alt="The zenpilot badge on a page: Working, Typing in “Last Name”, with Pause and Stop buttons">
-      <p>An orange glow marks every page Claude uses. Press Pause or Stop and it waits.</p>
+      <p>An orange glow marks every page Claude acts on. Press Pause or Stop and it waits.</p>
     </div>
     <div class="grid two">
       <div><h3>Only sites you allow</h3><p>For 12 hours or for good. Change it with <code>zenpilot allow</code>.</p></div>
@@ -241,6 +243,17 @@
       <div><h3>Act</h3><ul><li>Click and type</li><li>Fill in forms</li><li>Upload files you allow</li><li>Keys, drag and drop</li></ul></div>
       <div><h3>Debug</h3><ul><li>Console errors</li><li>Network requests, HAR</li><li>Mock a request (off by default)</li><li>Phone and tablet sizes</li></ul></div>
     </div>
+  </section>
+
+  <section id="sidebar" class="wrap">
+    <h2>Your AI copilot for Zen</h2>
+    <p class="intro">Beta. A chat in Zen's sidebar, no terminal. Use Claude, OpenAI, OpenRouter or a local model.</p>
+    <ol class="grid three steps">
+      <li><h3>Add it to Zen</h3><p>Get zenpilot from <a href="https://addons.mozilla.org/firefox/addon/zenpilot/">Firefox Add-ons</a>.</p></li>
+      <li><h3>Install the helper</h3><p>Open the free <a href="https://github.com/beSaif/zenpilot/releases/latest"><code>.pkg</code></a>. No admin password. Linux has a script.</p></li>
+      <li><h3>Ask</h3><p>Pick a provider, paste a key, type a task.</p></li>
+    </ol>
+    <p class="note">macOS and Linux. Your provider charges for use, so set a cap per task. Read the <a href="privacy">privacy policy</a>.</p>
   </section>
 
   <section id="install" class="wrap">
@@ -262,7 +275,7 @@
   <section id="faq" class="wrap faq">
     <h2>FAQ</h2>
     <details><summary>How is this different from Claude in Chrome?</summary>
-      <p>Same idea, in Zen. No extension: zenpilot talks to Zen directly, and both Claude Desktop and Claude Code can use it.</p></details>
+      <p>Same idea, in Zen. Claude Desktop and Claude Code need no extension: zenpilot talks to Zen directly. The sidebar is optional.</p></details>
     <details><summary>Does anything leave my computer?</summary>
       <p>Only what Claude reads, as part of your chat. The log and reports stay local.</p></details>
     <details><summary>Can Claude see my passwords or cookies?</summary>
@@ -290,6 +303,7 @@
     <a href="https://github.com/beSaif/zenpilot">GitHub</a>
     <a href="https://pypi.org/project/zenpilot/">PyPI</a>
     <a href="https://github.com/beSaif/zenpilot#readme">Docs</a>
+    <a href="privacy">Privacy</a>
   </nav>
   </div>
 </footer>

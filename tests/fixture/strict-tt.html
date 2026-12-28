@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Before you continue</title>
+<style>
+  body { margin: 0; display: grid; place-items: center; min-height: 100vh; background: #f4f5f7;
+    font: 14px/1.5 -apple-system, BlinkMacSystemFont, system-ui, sans-serif; color: #1d2330; }
+  .card { width: 440px; padding: 28px; background: #fff; border: 1px solid #e3e5e9; border-radius: 12px; }
+  h1 { margin: 0 0 8px; font-size: 20px; }
+  p { margin: 0 0 20px; color: #6a7282; }
+  .row { display: flex; gap: 8px; justify-content: flex-end; }
+  button { height: 36px; padding: 0 16px; border-radius: 8px; border: 1px solid #c9ced6; background: #fff; font: inherit; cursor: pointer; }
+  button.primary { background: #2f6f6a; border-color: #2f6f6a; color: #fff; }
+</style>
+</head>
+<body>
+<!-- Served with "Content-Security-Policy: require-trusted-types-for 'script'" by extension/dev/guide-play.py. -->
+<main class="card">
+  <h1>Before you continue</h1>
+  <p>This test page requires Trusted Types, so scripts can't write HTML strings into it.</p>
+  <div class="row"><button id="reject">Reject all</button><button id="accept" class="primary">Accept all</button></div>
+  <p id="out" role="status"></p>
+</main>
+<script>
+for (const b of document.querySelectorAll("button")) b.addEventListener("click", () => (document.getElementById("out").textContent = b.textContent + " chosen"));
+</script>
+</body>
+</html>

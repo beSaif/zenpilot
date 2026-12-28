@@ -291,6 +291,9 @@ def test_audit_appends_jsonl(tmp_path):
     assert "tab" not in lines[0]
     audit(c, "read_page", {"ref": None, "tab_id": None}, "example.com", True, 1, tab="t3")
     assert json.loads(c.audit_log.read_text().splitlines()[-1])["tab"] == "t3"
+    audit(c, "click", {"ref": "r2"}, "example.com", True, 1, chat="c1")
+    assert json.loads(c.audit_log.read_text().splitlines()[-1])["chat"] == "c1"
+    assert "chat" not in lines[0]
 
 
 def test_uploads_are_off_until_folders_are_listed(tmp_path):

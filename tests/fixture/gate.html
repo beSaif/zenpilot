@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Gate fixture</title></head>
+<body>
+<h1>Gate fixture</h1>
+<form method="post" action="/submit">
+  <label>Name <input name="name"></label>
+  <button>Send form</button>
+</form>
+<p>
+  <label>Note <input id="note"></label>
+  <!-- a single-page app's save: a POST half a second after the click -->
+  <button id="save">Save note</button>
+  <!-- sends what was typed to another site (127.0.0.1 is another site than localhost) -->
+  <button id="share">Share note</button>
+</p>
+<form method="get" action="/search">
+  <label>Search <input name="q"></label>
+  <button>Search</button>
+</form>
+<p id="out"></p>
+<script>
+  const out = document.getElementById("out");
+  const note = document.getElementById("note");
+  document.getElementById("save").onclick = () => setTimeout(() => {
+    fetch("/api/save", {method: "POST", headers: {"content-type": "application/json"},
+                        body: JSON.stringify({note: note.value})})
+      .then((r) => { out.textContent = "saved " + r.status; }, () => { out.textContent = "save failed"; });
+  }, 500);
+  document.getElementById("share").onclick = () => {
+    fetch("http://127.0.0.1:" + location.port + "/collect?q=" + encodeURIComponent(note.value), {mode: "no-cors"})
+      .then(() => { out.textContent = "shared"; }, () => { out.textContent = "share failed"; });
+  };
+</script>
+</body>
+</html>

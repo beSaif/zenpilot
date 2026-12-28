@@ -62,6 +62,16 @@ def test_issue_url():
 class FakeBrowser:
     connected = True
     stopped = False
+    gate = None  # the effect gate is off
+
+    async def gate_tabs(self):
+        pass
+
+    async def unmark(self):
+        pass
+
+    def last_url(self):
+        return ""
 
     def __init__(self, tab=None, error=None):
         self._tab, self._error = tab, error

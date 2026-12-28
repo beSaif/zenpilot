@@ -6,10 +6,12 @@ all (drag and drop, a widget that ignores clicks) through report_limitation, sin
 what it was trying to do. The file is rewritten on each new finding, so it survives a crash.
 """
 
+import json
 import os
 import platform
 import re
 import statistics
+from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import datetime
 from importlib.metadata import PackageNotFoundError, version
@@ -168,3 +170,58 @@ def issue_url(text: str) -> tuple[str, bool]:
         return url, True
     body = "The report was too long for the link and is on your clipboard: paste it here.\n"
     return f"{ISSUES_URL}?{urlencode({'title': title, 'body': body}, quote_via=quote)}", False
+
+
+STEP_MARK = {"done": "✓", "failed": "✕", "running": "–", "stopped": "–"}
+
+
+def flagged(record: dict, note: str, audit_log: Path, about: str = "") -> str:
+    """A report on a chat the user said didn't work: their note, the chat with its steps, and the chat's
+    browser calls from the audit log. It stays on this machine, so it keeps what was said in the chat."""
+    lines = [
+        f"# Didn't work: {record.get('title') or 'a chat'}",
+        "",
+        " · ".join(
+            filter(
+                None, [f"zenpilot {_version()}", about, f"{datetime.now():%Y-%m-%d %H:%M}", f"chat {record['chat']}"]
+            )
+        ),
+    ]
+    lines += ["", "## What went wrong", "", note.strip() or "(no note)", "", "## The chat"]
+    for m in record.get("messages", []):
+        who = "You" if m.get("role") == "user" else "zenpilot"
+        if m.get("text"):
+            lines += ["", f"**{who}:** {m['text'].strip()}"]
+        if m.get("steps"):
+            lines.append("")
+            for s in m["steps"]:
+                detail = f": {s['detail']}" if s.get("detail") and s.get("status") == "failed" else ""
+                lines.append(f"- {STEP_MARK.get(s.get('status'), '·')} {s.get('label') or s.get('tool')}{detail}")
+    calls = []
+    try:
+        for line in audit_log.read_text().splitlines():
+            if record["chat"] in line:  # cheap test first; the log can be long
+                with suppress(ValueError):
+                    if (c := json.loads(line)).get("chat") == record["chat"]:
+                        calls.append(c)
+    except OSError:
+        pass
+    lines += ["", "## Browser calls", ""]
+    if calls:
+        lines += ["| Time | Tool | Params | Site | Result | ms |", "|---|---|---|---|---|---|"]
+        for c in calls:
+            when = datetime.fromisoformat(c["ts"]).astimezone().strftime("%H:%M:%S")
+            result = "ok" if c.get("ok") else "✕ " + c.get("error", "")
+            params = json.dumps(c.get("params", {}), ensure_ascii=False)
+            cells = [when, c["tool"], _cell(params[:300]), c.get("domain") or "", _cell(result), str(c.get("ms"))]
+            lines.append("| " + " | ".join(cells) + " |")
+    else:
+        lines.append("None logged for this chat.")
+    return "\n".join(lines) + "\n"
+
+
+def save_flagged(directory: Path, chat: str, text: str) -> Path:
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / f"{datetime.now():%Y-%m-%d_%H%M%S}_flagged_{chat}.md"
+    path.write_text(text)
+    return path

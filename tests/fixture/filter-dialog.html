@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Mail filters</title>
+<style>
+  body { margin: 0; min-height: 100vh; background: #eef1f6; font: 14px/1.5 -apple-system, BlinkMacSystemFont, system-ui, sans-serif; color: #1d2330; }
+  .dialog { position: absolute; left: 260px; top: 90px; width: 620px; padding: 20px 24px; background: #fff;
+    border-radius: 12px; box-shadow: 0 8px 30px rgba(0, 0, 0, .18); }
+  .dialog p { margin: 0 0 12px; }
+  .row { position: relative; display: flex; align-items: center; gap: 14px; height: 40px; }
+  .box { width: 18px; height: 18px; border: 2px solid #5f6368; border-radius: 3px; cursor: pointer; }
+  .box.on { background: #1a73e8; border-color: #1a73e8; }
+  /* The real checkbox, out of sight; the look-alike box drives it. */
+  .row input { position: absolute; left: -10000px; top: 0; }
+  .foot { display: flex; justify-content: flex-end; margin-top: 16px; }
+  button { height: 36px; padding: 0 18px; border-radius: 18px; border: 0; background: #1a73e8; color: #fff; font: inherit; }
+</style>
+</head>
+<body>
+<!-- Like Gmail's filter options: the accessible checkbox is off-screen, the visible box has no role. -->
+<div class="dialog" aria-label="Advanced search options">
+  <p>When a message is an exact match for your search criteria:</p>
+  <div class="row"><input type="checkbox" aria-label="Star it"><div class="box"></div><span>Star it</span></div>
+  <div class="row"><input type="checkbox" aria-label="Apply the label:"><div class="box"></div><span>Apply the label:</span></div>
+  <div class="row"><input type="checkbox" aria-label="Delete it"><div class="box"></div><span>Delete it</span></div>
+  <div class="foot"><button id="create">Create filter</button></div>
+</div>
+<script>
+for (const row of document.querySelectorAll(".row")) {
+  const input = row.querySelector("input"), box = row.querySelector(".box");
+  box.addEventListener("click", () => { input.checked = !input.checked; box.classList.toggle("on", input.checked); });
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,11 @@
+#!/bin/sh
+# The "Add to the Dock" choice: "Zen with zenpilot" in the Dock, so Zen starts with remote control.
+set -u
+URL="file://$HOME/Applications/Zen%20with%20zenpilot.app/"
+URL=$(printf '%s' "$URL" | sed 's/ /%20/g')
+if ! /usr/bin/defaults read com.apple.dock persistent-apps 2>/dev/null | grep -q "Zen%20with%20zenpilot.app"; then
+  /usr/bin/defaults write com.apple.dock persistent-apps -array-add \
+    "<dict><key>tile-data</key><dict><key>file-data</key><dict><key>_CFURLString</key><string>$URL</string><key>_CFURLStringType</key><integer>15</integer></dict></dict></dict>"
+  /usr/bin/killall Dock 2>/dev/null
+fi
+exit 0
