@@ -1,0 +1,35 @@
+{
+  "name": "zenpilot",
+  "description": "Let Claude use your Zen browser, on the sites you allow.",
+  "version": "0.11.0",
+  "author": {
+    "name": "beSaif",
+    "url": "https://github.com/beSaif"
+  },
+  "homepage": "https://zenpilot.codesaif.dev",
+  "repository": "https://github.com/beSaif/zenpilot",
+  "license": "MIT",
+  "keywords": [
+    "browser",
+    "zen",
+    "firefox",
+    "automation",
+    "mcp"
+  ],
+  "icon": ".claude-plugin/icon.png",
+  "network": {
+    "hosts": [
+      "pypi.org",
+      "files.pythonhosted.org",
+      "127.0.0.1"
+    ]
+  },
+  "mcpServers": {
+    "zenpilot": {
+      "command": "uvx",
+      "args": [
+        "zenpilot@latest"
+      ]
+    }
+  }
+}

@@ -52,7 +52,17 @@ zenpilot setup
 Setup asks which Zen profile and sites Claude may use, connects zenpilot to Claude Code (and
 Claude Desktop, if you have it; restart it afterwards) and opens Zen.
 
-Either way, zenpilot updates itself to the newest release each time Claude starts it. To stay
+Or, with uv installed, add it as a plugin from inside Claude Code:
+
+```
+/plugin marketplace add beSaif/zenpilot
+/plugin install zenpilot@zenpilot
+```
+
+The first time Claude uses it, popups ask which profile and sites it may use. Use the plugin or
+`zenpilot setup`, not both, or Claude Code gets two zenpilots.
+
+However you install it, zenpilot updates itself to the newest release each time Claude starts it. To stay
 on one version with uv, install it pinned: `uv tool install zenpilot==0.10.0`.
 
 zenpilot only talks to Zen's remote control once it has checked that the port is held by your
