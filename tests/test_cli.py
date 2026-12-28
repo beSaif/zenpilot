@@ -809,6 +809,7 @@ def machine(tmp_path, monkeypatch):
 
     class Tools(set):
         claude = None  # the command `claude mcp get` reports, or None: not registered
+        plugins = []  # what `claude plugin list --json` reports
         not_found = 'No MCP server named "zenpilot". Run `claude mcp add` to add one.'
         calls = []
 
@@ -831,6 +832,8 @@ def machine(tmp_path, monkeypatch):
             return subprocess.CompletedProcess(cmd, 0, out + "  Args: \n", "")
         if cmd[1:3] == ["mcp", "remove"]:
             return subprocess.CompletedProcess(cmd, 0, "Removed MCP server zenpilot", "")
+        if cmd[1:3] == ["plugin", "list"] and tools.plugins:
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(tools.plugins), "")
         return subprocess.CompletedProcess(cmd, 1, "", tools.not_found)
 
     monkeypatch.setattr(cli.subprocess, "run", run)
@@ -1026,6 +1029,40 @@ def test_doctor_reads_the_file_when_claude_fails(machine, monkeypatch):
     failed = subprocess.CompletedProcess([], 1, "", "Not logged in")
     monkeypatch.setattr(cli.subprocess, "run", lambda cmd, **kw: failed)
     assert doctor()[1]["Claude Code"]["detail"] == "/opt/zp (user scope)"
+
+
+PLUGIN = {
+    "id": "zenpilot@zenpilot",
+    "scope": "user",
+    "enabled": True,
+    "mcpServers": {"zenpilot": {"command": "uvx", "args": ["zenpilot@latest"]}},
+}
+
+
+def test_doctor_sees_the_claude_code_plugin(machine):
+    machine.add("claude")
+    machine.plugins = [PLUGIN, {"id": "other@zenpilot", "enabled": True}]
+    code, checks = doctor()
+    assert code == 0
+    assert checks["Claude Code plugin zenpilot@zenpilot"]["detail"] == "uvx zenpilot@latest (user scope)"
+    assert "Claude Code" not in checks  # no "isn't registered" warning: the plugin runs it
+    assert "Claude Code plugin other@zenpilot" not in checks
+
+
+def test_doctor_flags_the_plugin_beside_a_registration(machine):
+    machine.add("claude")
+    machine.claude = "/home/me/.local/bin/zenpilot"
+    machine.plugins = [PLUGIN]
+    code, checks = doctor()
+    assert code == 1
+    assert checks["Claude Code"]["detail"] == "it has more than one zenpilot"
+    assert checks["Claude Code"]["fix"] == (
+        "Run `claude mcp remove --scope user zenpilot`, or `claude plugin uninstall zenpilot@zenpilot`."
+    )
+    machine.plugins = [{**PLUGIN, "enabled": False}]
+    code, checks = doctor()
+    assert code == 0 and checks["Claude Code plugin zenpilot@zenpilot"]["status"] == "na"
+    assert checks["Claude Code"]["status"] == "ok"
 
 
 def test_claude_code_config_follows_claude_config_dir(monkeypatch, tmp_path):

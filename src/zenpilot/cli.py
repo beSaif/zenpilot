@@ -271,6 +271,19 @@ def _claude_code() -> tuple[bool, str | None, str]:
     return True, None, ""
 
 
+def _claude_code_plugins() -> list[dict]:
+    """The zenpilot plugins Claude Code has installed, from any marketplace, as `claude plugin list` gives them."""
+    claude = shutil.which("claude")
+    if not claude:
+        return []
+    try:
+        r = subprocess.run([claude, "plugin", "list", "--json"], capture_output=True, text=True, timeout=10)
+        plugins = json.loads(r.stdout) if r.returncode == 0 else []
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return []
+    return [p for p in plugins if isinstance(p, dict) and str(p.get("id", "")).startswith(f"{NAME}@")]
+
+
 async def _tab_lines(port: int) -> list[str]:
     from .browser import Browser
 
@@ -413,14 +426,30 @@ def _checks() -> list[Check]:
     if custom := _custom_settings():
         add("Claude", "Note", "na", f"{custom}, but these registrations are the whole computer's, not only theirs")
     installed, cmd, scope = _claude_code()
+    plugins = _claude_code_plugins()
+    for p in plugins:
+        server = p.get("mcpServers", {}).get(NAME, {})
+        run = " ".join([server.get("command", ""), *server.get("args", [])]).strip() or NAME
+        add(
+            "Claude",
+            f"Claude Code plugin {p['id']}",
+            *(("ok", f"{run} ({p.get('scope', 'user')} scope)") if p.get("enabled") else ("na", "disabled")),
+        )
+    on = [p["id"] for p in plugins if p.get("enabled")]
     if cmd:
         add("Claude", "Claude Code", "ok", f"{cmd} ({scope} scope)")
+    elif on:
+        pass  # the plugin is how Claude Code runs zenpilot
     elif installed:
         # setup skips Claude Code without `claude` on PATH
         fix = setup if shutil.which("claude") else "Put `claude` on your PATH, then run `zenpilot setup`."
         add("Claude", "Claude Code", "warning", "zenpilot isn't registered", fix)
     else:
         add("Claude", "Claude Code", "na", "not installed")
+    if bool(cmd) + len(on) > 1:
+        keep = f"`claude plugin uninstall {on[-1]}`"
+        fix = f"Run `claude mcp remove --scope {scope} {NAME}`, or {keep}." if cmd else f"Run {keep}."
+        add("Claude", "Claude Code", "problem", "it has more than one zenpilot", fix)
     desktop = _registered(DESKTOP_CONFIG)
     extensions = _desktop_extensions(DESKTOP_CONFIG.parent)
     if desktop:
