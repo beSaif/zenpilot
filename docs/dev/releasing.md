@@ -2,7 +2,7 @@
 
 A push to `main` releases when its version has no tag yet. So to release, bump the version in a PR and merge it; a merge that doesn't change the version releases nothing.
 
-1. Run `scripts/bump.sh X.Y.Z`. It sets the version in `pyproject.toml`, `uv.lock`, `mcpb/pyproject.toml`, `mcpb/manifest.json` and both fields in `server.json`, then runs `tests/test_mcpb.py`, which fails if they disagree.
+1. Run `scripts/bump.sh X.Y.Z`. It sets the version in `pyproject.toml`, `uv.lock`, `mcpb/pyproject.toml`, `mcpb/manifest.json`, `plugin/.claude-plugin/plugin.json` and both fields in `server.json`, then runs `tests/test_mcpb.py`, which fails if they disagree.
 2. It leaves the `zenpilot>=0.4.1` floor in `mcpb/pyproject.toml` alone. An exact pin breaks installs while uv's 10-minute cached index lags a release.
 3. Run `uv run pytest -m "not integration"` and `scripts/live-test.sh`.
 4. Merge it to `main`. Don't push a tag yourself: `release.yml` creates `vX.Y.Z` with the GitHub release.

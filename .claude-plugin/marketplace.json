@@ -1,0 +1,23 @@
+{
+  "name": "zenpilot",
+  "description": "zenpilot: let Claude use your Zen browser.",
+  "owner": {
+    "name": "beSaif",
+    "url": "https://github.com/beSaif"
+  },
+  "plugins": [
+    {
+      "name": "zenpilot",
+      "description": "Let Claude use your Zen browser, on the sites you allow.",
+      "category": "productivity",
+      "tags": [
+        "browser",
+        "zen",
+        "firefox",
+        "automation",
+        "mcp"
+      ],
+      "source": "./plugin"
+    }
+  ]
+}
