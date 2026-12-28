@@ -361,10 +361,17 @@ def port_open(port: int) -> bool:
 # URL, page, screenshot and typed password. The port must be held by a Zen or Firefox of this user.
 TRUST_PORT = "ZENPILOT_TRUST_PORT"  # "1" skips the check, for setups it can't see into
 _BROWSER_NAME = re.compile(r"(zen|firefox)(?![a-z])")
+# Nix runs a wrapped program as ".<name>-wrapped", and Linux cuts /proc/<pid>/comm to 15 characters.
+_NIX_WRAPPED = {
+    form
+    for name in ("zen", "zen-bin", "firefox", "firefox-bin")
+    for form in (f".{name}-wrapped", f".{name}-wrapped"[:15])
+}
 
 
 def _is_browser(command: str) -> bool:
-    return bool(_BROWSER_NAME.match(os.path.basename(command.strip()).lower()))
+    name = os.path.basename(command.strip()).lower()
+    return bool(_BROWSER_NAME.match(name)) or name in _NIX_WRAPPED
 
 
 def _linux_listeners(port: int, proc: Path) -> dict[int, int]:
