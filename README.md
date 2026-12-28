@@ -52,11 +52,10 @@ zenpilot setup
 Setup asks which Zen profile and sites Claude may use, connects zenpilot to Claude Code (and
 Claude Desktop, if you have it; restart it afterwards) and opens Zen.
 
-Or, with uv installed, add it as a plugin from inside Claude Code:
+Or, with uv installed, install it as a Claude Code plugin (Claude Code 2.1.292 or later):
 
-```
-/plugin marketplace add beSaif/zenpilot
-/plugin install zenpilot@zenpilot
+```sh
+claude plugin install zenpilot --marketplace beSaif/zenpilot
 ```
 
 The first time Claude uses it, popups ask which profile and sites it may use. Use the plugin or
