@@ -17,19 +17,20 @@
     "mcp"
   ],
   "icon": ".claude-plugin/icon.png",
-  "network": {
-    "hosts": [
-      "pypi.org",
-      "files.pythonhosted.org",
-      "127.0.0.1"
-    ]
-  },
   "mcpServers": {
     "zenpilot": {
-      "command": "uvx",
+      "command": "uv",
       "args": [
-        "zenpilot@latest"
-      ]
+        "run",
+        "--project",
+        "${CLAUDE_PLUGIN_ROOT}",
+        "--frozen",
+        "--quiet",
+        "zenpilot"
+      ],
+      "env": {
+        "UV_PROJECT_ENVIRONMENT": "${CLAUDE_PLUGIN_DATA}/venv"
+      }
     }
   }
 }
