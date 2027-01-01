@@ -485,7 +485,7 @@ def _lock_owner(lock: Path) -> int | None:
             kind, _, _, _, pid = struct.unpack(flock, fcntl.fcntl(f, fcntl.F_GETLK, query))
     except OSError:
         return None
-    return None if kind == fcntl.F_UNLCK else pid
+    return pid if kind != fcntl.F_UNLCK and pid > 0 else None
 
 
 def holder(profile: Path) -> int | None:

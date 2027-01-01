@@ -1,9 +1,11 @@
 """Profile handling, config editing and client registration, without touching the real Zen or Claude."""
 
 import argparse
+import fcntl
 import json
 import os
 import signal
+import struct
 import subprocess
 import sys
 from contextlib import contextmanager
@@ -224,6 +226,15 @@ def test_holder_ignores_a_stale_symlink_naming_a_live_pid(tmp_path, monkeypatch)
     monkeypatch.setattr(zen, "MAC", False)
     (tmp_path / ".parentlock").touch()
     (tmp_path / "lock").symlink_to(f"127.0.1.1:+{os.getpid()}")  # a Flatpak pid can match any process here
+    assert zen.holder(tmp_path) is None
+
+
+@pytest.mark.parametrize("pid", [0, -1])
+def test_holder_ignores_non_positive_lock_owner_pids(tmp_path, monkeypatch, pid):
+    monkeypatch.setattr(zen, "MAC", False)
+    (tmp_path / ".parentlock").touch()
+    reply = struct.pack("hhqqi0q", fcntl.F_WRLCK, os.SEEK_SET, 0, 0, pid)
+    monkeypatch.setattr(zen.fcntl, "fcntl", lambda f, op, arg: reply)
     assert zen.holder(tmp_path) is None
 
 
